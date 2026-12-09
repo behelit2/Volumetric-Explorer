@@ -3,7 +3,8 @@
 
 A creative volumetric voxel sandbox where you can build and control buoyant watercraft. 
 
-Features:
+# Features:
+
 8X the blocks per volume compared to Minecraft
 
 Procedural world generation
