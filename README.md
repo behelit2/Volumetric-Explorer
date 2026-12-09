@@ -5,11 +5,11 @@ A creative volumetric voxel sandbox where you can build and control buoyant wate
 
 # Features:
 
-8X the blocks per volume compared to Minecraft
-
 Procedural world generation
 
 Multiple biomes
+
+8X the blocks per volume compared to Minecraft
 
 Rivers and drainage simulation
 
