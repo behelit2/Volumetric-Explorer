@@ -3,4 +3,22 @@
 
 A creative volumetric voxel sandbox where you can build and control buoyant watercraft. 
 
-This build features 8X the blocks per volume compared to Minecraft, full day and night system with real time shadows, and realistic buoyancy physics for water tiles that allow for boat construction.
+Features:
+8X the blocks per volume compared to Minecraft
+Procedural world generation
+Multiple biomes
+Rivers and drainage simulation
+Voxel terrain
+Dynamic water simulation
+Buoyancy and floating ships
+Buildable watercraft
+Fish simulation
+Weather systems
+Day and night
+Volumetric cloud rendering
+Save/load system
+Level-of-detail terrain streaming
+Shadow mapping
+Custom WebGL renderer
+Collision detection
+Inventory system
