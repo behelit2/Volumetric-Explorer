@@ -62,7 +62,7 @@ kbd{font:11px ui-monospace,monospace;color:var(--ink);padding:.12em .34em;backgr
     <p class="muted">Start at a coastal timber cabin. Follow the path out toward water, build buoyant watercraft, and take the helm!</p>
     <form id="seedForm">
       <label class="label" for="seed">World seed</label>
-      <div class="seedrow"><input id="seed" maxlength="64" spellcheck="false" autocomplete="off" value="Timberline"><button id="generate" type="submit">Generate</button></div>
+      <div class="seedrow"><input id="seed" maxlength="64" spellcheck="false" autocomplete="off" value="coastal"><button id="generate" type="submit">Generate</button></div>
     </form>
     <div class="row">
       <label class="label" for="distance">View distance</label>
@@ -84,7 +84,8 @@ kbd{font:11px ui-monospace,monospace;color:var(--ink);padding:.12em .34em;backgr
     <p id="checkpointNote" class="help muted" aria-live="polite">Checking local save storage&hellip;</p>
     <p class="help muted">
       <kbd>WASD</kbd> move &nbsp; <kbd>Space</kbd> jump/swim up &nbsp; <kbd>C</kbd> dive &nbsp; <kbd>Shift</kbd> run<br>
-      Left click collect &middot; Right click place &middot; <kbd>Shift</kbd> + right click place wood above water<br>
+      Left click collect blocks, water, or fish &middot; Right click place/release<br>
+      Fish need submerged space; water flows normally. <kbd>Shift</kbd> + right click builds wood above water<br>
       <kbd>L</kbd> launch/moor &nbsp; <kbd>F</kbd> use/leave helm &nbsp; At helm: <kbd>W/S</kbd> thrust/reverse, <kbd>A/D</kbd> steer<br>
       Look toward the bow when placing a helm.<br>
       Wheel or <kbd>Q</kbd>/<kbd>E</kbd> select &nbsp; <kbd>T</kbd> advance time &nbsp; <kbd>Esc</kbd> menu
@@ -101,6 +102,8 @@ const canvas = $("scene");
 const DEFAULT_SEED = "Timberline", GENERATOR_VERSION = 3;
 // tidelands-patch: distant-vegetation-and-directed-helm-v2
 // tidelands-patch: cabin-lod-and-saves-v1
+// tidelands-patch: weather-water-fish-and-settings-v1
+// tidelands-patch: cloud-optics-and-horizon-v2
 // World units are for cameras, people, speeds and boats. Voxel indices are integers.
 const EDGE = .5, HALF = EDGE / 2, N = 16, LEVELS = 14, H = N * LEVELS;
 const SUB = N * EDGE, CHUNK = 16, CN = CHUNK / EDGE;
@@ -1149,12 +1152,23 @@ class Fleet {
     }
   }
 }
+
 class Inventory {
-  constructor() {this.counts=new Map([[B.PLANK,48]]); this.selected=B.PLANK; this.rev=0;}
-  add(id) {
-    this.counts.set(id,(this.counts.get(id)||0)+1);
+  constructor() {
+    this.counts=new Map([[B.PLANK,48]]);
+    this.selected=B.PLANK;
+    this.rev=0;
+  }
+  canAdd(id,n=1) {
+    return isItem(id)&&Number.isSafeInteger(n)&&n>0&&
+      Number.isSafeInteger((this.counts.get(id)||0)+n);
+  }
+  add(id,n=1) {
+    if(!this.canAdd(id,n)) return false;
+    this.counts.set(id,(this.counts.get(id)||0)+n);
     if(!this.selected) this.selected=id;
     this.rev++;
+    return true;
   }
   next(step) {
     const a=[...this.counts.keys()];
@@ -1162,14 +1176,18 @@ class Inventory {
     if(i<0) i=step>0?-1:0;
     for(let j=0;j<a.length;j++) {
       i=(i+step+a.length)%a.length;
-      if(this.counts.get(a[i])>0){this.selected=a[i]; this.rev++; return;}
+      if(this.counts.get(a[i])>0) {
+        this.selected=a[i]; this.rev++; return;
+      }
     }
     this.selected=0; this.rev++;
   }
-  take(id) {
-    this.counts.set(id,this.counts.get(id)-1);
-    if(!this.counts.get(id)) this.next(1);
+  take(id,n=1) {
+    if(!Number.isSafeInteger(n)||n<=0||(this.counts.get(id)||0)<n) return false;
+    this.counts.set(id,this.counts.get(id)-n);
+    if(!this.counts.get(id)&&this.selected===id) this.next(1);
     this.rev++;
+    return true;
   }
 }
 
@@ -1183,6 +1201,8 @@ class Simulation {
     this.inv=new Inventory(); this.actions=[]; this.notice=""; this.noticeVersion=0;
     this.fluidTime=0; this.boatTime=0;
     this.stepLag=0; this.stepLagVelocity=0;
+    this.weather=new Weather(world.seed);
+    this.fish=new FishSystem(this);
   }
   say(text) {this.notice=text; this.noticeVersion++;}
   queue(x) {if(this.actions.length<32) this.actions.push(x);}
@@ -1383,6 +1403,7 @@ class Simulation {
     this.fluidTime+=dt; this.boatTime+=dt;
     if(this.fluidTime+EPS>=1/12) {this.fluidTime-=1/12; this.fluid.tick();}
     if(this.boatTime+EPS>=1/60) {this.boatTime-=1/60; this.fleet.step(this,1/60,keys);}
+    this.fish.step(dt);
     if(p.driver) {p.swim=false; return;}
     const liquid=this.w.surface(p.x,p.y+.32,p.z,0);
     p.swim=!!liquid&&liquid.y>p.y+.34;
@@ -1406,6 +1427,526 @@ class Simulation {
     p.rider=p.ground?this.fleet.overlap(p.x,p.y-.023,p.z,RADIUS,BODY):null;
     if(hit) p.vy=0;
   }
+}
+
+
+// Inventory-only IDs deliberately live outside the Uint8 solid palette.
+const WATER_ITEM=256, FISH_ITEM=257;
+const FISH_NAMES=["Coral Banded Fish","Turquoise Reef Fish","Blue-and-Gold Fish"];
+const FISH_COLORS=[[255,112,31],[26,210,183],[42,102,244]];
+const ITEM_TYPE_COUNT=blocks.length-1+1+FISH_NAMES.length;
+const VIEW_DISTANCES=Object.freeze([48,64,96,160]);
+const VIEW_PREF="pirate-tidelands-view-distance-v1";
+
+const FISH_TICK=1/15, FISH_RADIUS=.145, FISH_HALF_HEIGHT=.085;
+const FISH_ACTIVE_RADIUS=38, FISH_ACTIVE_MAX=128, FISH_AMBIENT_MAX=36;
+const FISH_TOTAL_MAX=4096, FISH_REGION_MAX=8192;
+const CLOUD_BOTTOM=H*EDGE+128, CLOUD_TOP=CLOUD_BOTTOM+76;
+
+function isFishItem(id) {
+  return Number.isSafeInteger(id)&&id>=FISH_ITEM&&id<FISH_ITEM+FISH_NAMES.length;
+}
+function isItem(id) {
+  return Number.isSafeInteger(id)&&
+    ((id>0&&id<blocks.length)||id===WATER_ITEM||isFishItem(id));
+}
+function itemName(id) {
+  return id===WATER_ITEM?"Water":isFishItem(id)?FISH_NAMES[id-FISH_ITEM]:
+    blocks[id]?.name||"Unknown item";
+}
+function itemCount(id,n) {
+  if(id!==WATER_ITEM) return String(n);
+  const whole=Math.floor(n/8),fraction=["","⅛","¼","⅜","½","⅝","¾","⅞"][n%8];
+  return (whole?String(whole):"")+fraction||"0";
+}
+const itemIconCache=new Map();
+function itemPixels(id) {
+  if(itemIconCache.has(id)) return itemIconCache.get(id);
+  let out;
+  if(id>0&&id<blocks.length) {
+    out=new Uint8ClampedArray(tiles[blocks[id].faces[4]]);
+  } else {
+    out=new Uint8ClampedArray(TILE*TILE*4);
+    for(let y=0;y<TILE;y++) for(let x=0;x<TILE;x++) {
+      let rgb=null;
+      if(id===WATER_ITEM) {
+        rgb=(y===1||y===5)&&((x+y)%3!==0)?[135,236,242]:
+          [32+x*3,133+y*5,188+y*4];
+      } else if(isFishItem(id)) {
+        const variant=id-FISH_ITEM;
+        const body=((x-4)/2.65)**2+((y-3.5)/1.75)**2<=1;
+        const tail=x<=2&&Math.abs(y-3.5)<=2-x*.45;
+        const fin=x>=3&&x<=4&&(y===1||y===6);
+        if(body||tail||fin) {
+          rgb=FISH_COLORS[variant];
+          if(tail||fin) rgb=variant===0?[255,172,36]:[255,219,55];
+          if(body&&variant===0&&(x===3||x===5)) rgb=[245,244,220];
+          if(body&&variant===1&&(x===3||x===5)) rgb=[19,48,48];
+          if(x===6&&y===3) rgb=[15,21,25];
+        }
+      }
+      if(rgb) {
+        const i=(x+y*TILE)*4;
+        out[i]=rgb[0]; out[i+1]=rgb[1]; out[i+2]=rgb[2]; out[i+3]=255;
+      }
+    }
+  }
+  itemIconCache.set(id,out);
+  return out;
+}
+function readViewPreference() {
+  try {
+    const n=Number(window.localStorage.getItem(VIEW_PREF));
+    return VIEW_DISTANCES.includes(n)?n:64;
+  } catch(_) {return 64;}
+}
+function rememberViewPreference(n) {
+  try {window.localStorage.setItem(VIEW_PREF,String(n));} catch(_) {}
+}
+
+// Weather is a pure function of this saved seed and the saved world clock.
+// No wall clock or renderer frame count participates in its evolution.
+class Weather {
+  constructor(text,seed=null) {
+    this.seed=seed??seedNumber(text+" / tidelands weather");
+    const a=rnd(3,7,11,this.seed)*TAU;
+    const speed=.8+rnd(9,2,4,this.seed)*1.3;
+    this.wind=[Math.cos(a)*speed,Math.sin(a)*speed];
+    this.offset=[hash(17,0,4,this.seed)&4095,hash(4,0,17,this.seed)&4095];
+  }
+  coverage(k) {
+    const a=rnd(k,37,13,this.seed),b=rnd(k,53,19,this.seed);
+    return a<.22?0:a<.52?.40+b*.12:a<.80?.61+b*.14:.87+b*.10;
+  }
+  sample(clock) {
+    const q=clock/150,k=Math.floor(q),f=smooth(.66,1,q-k);
+    return {
+      cover:lerp(this.coverage(k),this.coverage(k+1),f),
+      wind:this.wind,offset:this.offset
+    };
+  }
+  snapshot() {return {version:1,seed:this.seed};}
+}
+
+// Ray against an actual fractional liquid cuboid. Both entry and exit faces
+// are tested; interfaces with another wet cell are not selectable surfaces.
+function boxRay(origin,dir,lo,hi) {
+  let near=-Infinity,far=Infinity,en=[0,0,0],ex=[0,0,0];
+  for(let axis=0;axis<3;axis++) {
+    const d=dir[axis],o=origin[axis];
+    if(Math.abs(d)<1e-10) {
+      if(o<lo[axis]||o>hi[axis]) return null;
+      continue;
+    }
+    let a=(lo[axis]-o)/d,b=(hi[axis]-o)/d;
+    let na=[0,0,0],nb=[0,0,0];
+    na[axis]=-1; nb[axis]=1;
+    if(a>b) {[a,b]=[b,a];[na,nb]=[nb,na];}
+    if(a>near) {near=a;en=na;}
+    if(b<far) {far=b;ex=nb;}
+    if(near>far) return null;
+  }
+  return {near,far,en,ex};
+}
+function pointWet(w,x,y,z) {
+  const ix=voxel(x),iy=voxel(y),iz=voxel(z),n=w.wet(ix,iy,iz);
+  return n>0&&!w.id(ix,iy,iz)&&y<(iy+n/8)*EDGE-EPS;
+}
+function liquidRay(w,cam,limit=REACH) {
+  const o=[cam.x,cam.y,cam.z],f=cam.f;
+  if(limit<=.02) return null;
+  return ray(o,f,limit,(x,y,z,t,end)=>{
+    const n=w.wet(x,y,z);
+    if(!n||w.id(x,y,z)) return null;
+    const a=boxRay(o,f,[x*EDGE,y*EDGE,z*EDGE],
+      [(x+1)*EDGE,(y+n/8)*EDGE,(z+1)*EDGE]);
+    if(!a) return null;
+    for(const [at,normal] of [[a.near,a.en],[a.far,a.ex]]) {
+      if(at<.02||at<t-EPS||at>end+EPS||at>limit) continue;
+      const p=o.map((v,i)=>v+f[i]*at+normal[i]*.001);
+      if(w.solid(voxel(p[0]),voxel(p[1]),voxel(p[2]))||
+         pointWet(w,p[0],p[1],p[2])) continue;
+      return {kind:"water",water:n,id:WATER_ITEM,t:at,
+        nx:normal[0],ny:normal[1],nz:normal[2]};
+    }
+    return null;
+  });
+}
+function fishDisplay(f,alpha,clock) {
+  const turn=Math.atan2(Math.sin(f.yaw-f.pyaw),Math.cos(f.yaw-f.pyaw));
+  return {
+    x:lerp(f.px,f.x,alpha),y:lerp(f.py,f.y,alpha),z:lerp(f.pz,f.z,alpha),
+    yaw:f.pyaw+turn*alpha,
+    pitch:lerp(f.ppitch,f.pitch,alpha)+(f.state?Math.sin(clock*8+f.phase)*.12:0)
+  };
+}
+
+class FishSystem {
+  constructor(sim) {
+    this.sim=sim; this.w=sim.w;
+    this.entities=new Map(); this.regions=new Map(); this.active=[];
+    this.nextId=1; this.rng=(this.w.gen.s^0x74b19a2d)>>>0||1;
+    this.acc=0; this.spawnTimer=1.8;
+  }
+  random() {
+    let x=this.rng;
+    x^=x<<13; x^=x>>>17; x^=x<<5;
+    this.rng=x>>>0;
+    return this.rng/4294967296;
+  }
+  free(x,y,z) {
+    return Math.abs(x)<=SAVE_COORD&&Math.abs(z)<=SAVE_COORD&&
+      y>=0&&y<=H*EDGE+1&&
+      !this.w.square(x,y-FISH_HALF_HEIGHT,z,FISH_RADIUS,FISH_HALF_HEIGHT*2)&&
+      !this.sim.fleet.overlap(x,y-FISH_HALF_HEIGHT,z,FISH_RADIUS,FISH_HALF_HEIGHT*2);
+  }
+  canSwim(x,y,z) {
+    if(!this.free(x,y,z)) return false;
+    const x0=voxel(x-FISH_RADIUS+EPS),x1=voxel(x+FISH_RADIUS-EPS);
+    const z0=voxel(z-FISH_RADIUS+EPS),z1=voxel(z+FISH_RADIUS-EPS);
+    const low=y-FISH_HALF_HEIGHT,high=y+FISH_HALF_HEIGHT;
+    const y0=voxel(low+EPS),y1=voxel(high-EPS);
+    for(let iz=z0;iz<=z1;iz++) for(let ix=x0;ix<=x1;ix++)
+    for(let iy=y0;iy<=y1;iy++) {
+      const n=this.w.wet(ix,iy,iz);
+      if(!n||(iy+n/8)*EDGE<Math.min(high,(iy+1)*EDGE)-EPS) return false;
+    }
+    return true;
+  }
+  refreshActive() {
+    const p=this.sim.p,rr=FISH_ACTIVE_RADIUS**2;
+    this.active=[...this.entities.values()].filter(f=>
+      (f.x-p.x)**2+(f.z-p.z)**2<=rr&&this.w.col(voxel(f.x),voxel(f.z)));
+    this.active.sort((a,b)=>Number(b.owned)-Number(a.owned)||
+      ((a.x-p.x)**2+(a.z-p.z)**2)-((b.x-p.x)**2+(b.z-p.z)**2));
+    this.active.length=Math.min(this.active.length,FISH_ACTIVE_MAX);
+  }
+  create(x,y,z,variant,owned=true,home=null,slot=null) {
+    if(this.entities.size>=FISH_TOTAL_MAX||this.nextId>=Number.MAX_SAFE_INTEGER-1) return null;
+    const yaw=this.random()*TAU-Math.PI;
+    const f={id:this.nextId++,variant,x,y,z,px:x,py:y,pz:z,
+      vx:0,vy:0,vz:0,yaw,pyaw:yaw,pitch:0,ppitch:0,
+      ux:Math.cos(yaw),uy:0,uz:Math.sin(yaw),
+      timer:.5+this.random()*1.5,phase:this.random()*TAU,
+      owned,home,slot,state:0};
+    this.entities.set(f.id,f);
+    return f;
+  }
+  remove(f) {
+    this.entities.delete(f.id);
+    this.active=this.active.filter(q=>q!==f);
+  }
+  nearbyCount(x,z,r=FISH_ACTIVE_RADIUS) {
+    let n=0;
+    for(const f of this.entities.values())
+      if((f.x-x)**2+(f.z-z)**2<r*r) n++;
+    return n;
+  }
+  trySpawn() {
+    const p=this.sim.p;
+    if(this.entities.size>=FISH_TOTAL_MAX||
+       this.nearbyCount(p.x,p.z)>=FISH_AMBIENT_MAX) return;
+    for(let attempt=0;attempt<8;attempt++) {
+      const angle=this.random()*TAU,d=7+this.random()*23;
+      const x=p.x+Math.cos(angle)*d,z=p.z+Math.sin(angle)*d;
+      if(!this.w.col(voxel(x),voxel(z))) continue;
+      const k=key2(section(voxel(x)),section(voxel(z)));
+      const slot=this.regions.get(k)||0;
+      if(slot>=2||(!this.regions.has(k)&&this.regions.size>=FISH_REGION_MAX)) continue;
+      const profile=this.w.gen.profile(x,z);
+      if((profile.b!==OCEAN&&profile.b!==RIVER)||!profile.w) continue;
+      const surface=this.w.surface(x,profile.w/8*EDGE+.08,z,3);
+      if(!surface) continue;
+      const depth=surface.y-profile.g*EDGE;
+      if(depth<.28) continue;
+      const y=surface.y-.17-this.random()*Math.min(1.35,Math.max(.02,depth-.29));
+      if(!this.canSwim(x,y,z)||this.nearbyCount(x,z,.65)) continue;
+      const f=this.create(x,y,z,Math.floor(this.random()*FISH_NAMES.length),false,k,slot);
+      if(f) {
+        this.regions.set(k,slot+1);
+        this.refreshActive();
+      }
+      return;
+    }
+  }
+  tickFish(f,dt) {
+    f.px=f.x; f.py=f.y; f.pz=f.z; f.pyaw=f.yaw; f.ppitch=f.pitch;
+    const wet=this.canSwim(f.x,f.y,f.z);
+    if(!wet) {
+      f.state=1; f.timer=Math.max(0,f.timer-dt);
+      f.vx*=Math.exp(-dt*3); f.vz*=Math.exp(-dt*3);
+      if(this.free(f.x+f.vx*dt,f.y,f.z)) f.x+=f.vx*dt; else f.vx=0;
+      if(this.free(f.x,f.y,f.z+f.vz*dt)) f.z+=f.vz*dt; else f.vz=0;
+      f.vy=Math.max(-5,f.vy-8*dt);
+      const old=f.y,delta=f.vy*dt;
+      if(this.free(f.x,old+delta,f.z)) f.y+=delta;
+      else {
+        let lo=0,hi=1;
+        for(let i=0;i<7;i++) {
+          const m=(lo+hi)*.5;
+          if(this.free(f.x,old+delta*m,f.z)) lo=m; else hi=m;
+        }
+        f.y=old+delta*lo; f.vy=0;
+      }
+      f.pitch=lerp(f.pitch,0,Math.min(1,dt*3));
+      return;
+    }
+    if(f.state) {f.state=0;f.timer=0;}
+    f.timer=Math.max(0,f.timer-dt);
+    if(!f.timer) {
+      const angle=f.yaw+(this.random()-.5)*2.8;
+      f.ux=Math.cos(angle); f.uz=Math.sin(angle);
+      f.uy=(this.random()-.5)*.38;
+      f.timer=1+this.random()*2.8;
+    }
+    const c=this.w.col(voxel(f.x),voxel(f.z));
+    const flow=c?this.w.current(c,pack(voxel(f.x),voxel(f.y),voxel(f.z))):[0,0];
+    const speed=.24+f.variant*.025,a=Math.min(1,dt*3.2);
+    f.vx=lerp(f.vx,f.ux*speed+flow[0]*.12,a);
+    f.vy=lerp(f.vy,f.uy*speed,a);
+    f.vz=lerp(f.vz,f.uz*speed+flow[1]*.12,a);
+    const speedNow=Math.hypot(f.vx,f.vy,f.vz);
+    if(speedNow>.75) {
+      f.vx*=.75/speedNow; f.vy*=.75/speedNow; f.vz*=.75/speedNow;
+    }
+    const steps=Math.max(1,Math.ceil(Math.hypot(f.vx,f.vy,f.vz)*dt/.035));
+    let blocked=false;
+    for(let i=0;i<steps;i++) {
+      const x=f.x+f.vx*dt/steps,y=f.y+f.vy*dt/steps,z=f.z+f.vz*dt/steps;
+      if(!this.canSwim(x,y,z)) {blocked=true;break;}
+      f.x=x; f.y=y; f.z=z;
+    }
+    if(blocked) {
+      const angle=f.yaw+Math.PI*(.65+this.random()*.7);
+      f.ux=Math.cos(angle); f.uz=Math.sin(angle); f.uy=-f.uy;
+      f.vx*= -.15; f.vy*= -.15; f.vz*= -.15;
+      f.timer=.4+this.random()*.7;
+    }
+    if(Math.hypot(f.vx,f.vz)>.008) f.yaw=Math.atan2(f.vz,f.vx);
+    f.pitch=clamp(Math.atan2(f.vy,Math.hypot(f.vx,f.vz)+.001),-.25,.25);
+  }
+  step(dt) {
+    this.acc+=dt;
+    while(this.acc+EPS>=FISH_TICK) {
+      this.acc-=FISH_TICK;
+      this.refreshActive();
+      this.spawnTimer-=FISH_TICK;
+      if(this.spawnTimer<=0) {
+        this.spawnTimer=2.2+this.random()*3.8;
+        this.trySpawn();
+      }
+      for(const f of this.active) this.tickFish(f,FISH_TICK);
+    }
+  }
+  trace(cam,limit) {
+    let best=null;
+    for(const f of this.active) {
+      const x=cam.x-f.x,y=cam.y-f.y,z=cam.z-f.z;
+      const b=x*cam.f[0]+y*cam.f[1]+z*cam.f[2];
+      const c=x*x+y*y+z*z-.16*.16,disc=b*b-c;
+      if(disc<0) continue;
+      let t=-b-Math.sqrt(disc);
+      if(t<.02) t=-b+Math.sqrt(disc);
+      if(t>=.02&&t<limit-.001) {
+        best={kind:"fish",fish:f,id:FISH_ITEM+f.variant,t};
+        limit=t;
+      }
+    }
+    return best;
+  }
+  snapshot() {
+    const fields=["id","variant","x","y","z","vx","vy","vz","yaw","pitch",
+      "ux","uy","uz","timer","phase","owned","home","slot","state"];
+    return {version:1,nextId:this.nextId,rng:this.rng,acc:this.acc,
+      spawnTimer:this.spawnTimer,regions:[...this.regions],
+      entities:[...this.entities.values()].map(f=>{
+        const out={};
+        for(const k of fields) out[k]=f[k];
+        return out;
+      })};
+  }
+  restore(a) {
+    this.nextId=a.nextId; this.rng=a.rng; this.acc=a.acc;
+    this.spawnTimer=a.spawnTimer; this.regions=new Map(a.regions);
+    this.entities=new Map(a.entities.map(q=>{
+      const f={...q,px:q.x,py:q.y,pz:q.z,pyaw:q.yaw,ppitch:q.pitch};
+      return [f.id,f];
+    }));
+    this.active=[];
+  }
+}
+
+// Preserve the original solid/boat raycaster for building, launch and helm.
+Simulation.prototype.solidTarget=Simulation.prototype.target;
+Simulation.prototype.target=function(cam=this.camera()) {
+  const solid=this.solidTarget(cam);
+  if(solid) solid.kind=solid.ship?"ship":"block";
+  const limit=solid?.t??REACH;
+  const fish=this.fish.trace(cam,limit);
+  if(fish) return fish; // Water is transparent to fish selection.
+  return liquidRay(this.w,cam,Math.max(0,limit-EPS))||solid;
+};
+Simulation.prototype.placeWater=function(cam,solid) {
+  const w=this.w,inv=this.inv,limit=solid?.t??REACH;
+  const wet=liquidRay(w,cam,Math.max(0,limit-EPS));
+  let x,y,z;
+  if(wet) {
+    ({x,y,z}=wet);
+    if(w.wet(x,y,z)===8) {x+=wet.nx;y+=wet.ny;z+=wet.nz;}
+  } else if(solid&&!solid.ship&&(solid.nx||solid.ny||solid.nz)) {
+    x=solid.x+solid.nx;y=solid.y+solid.ny;z=solid.z+solid.nz;
+  } else {
+    const d=Math.min(1.4,Math.max(.1,limit-.1));
+    x=voxel(cam.x+cam.f[0]*d);y=voxel(cam.y+cam.f[1]*d);z=voxel(cam.z+cam.f[2]*d);
+    if(!w.wet(x,y,z)) return this.say("Aim at a block face or a water surface to pour water.");
+  }
+  if(y<0||y>=H||!w.col(x,z)||w.solid(x,y,z)||
+     this.fleet.overlap((x+.5)*EDGE,y*EDGE,(z+.5)*EDGE,HALF,EDGE))
+    return this.say("Water cannot be placed in that occupied space.");
+  const old=w.wet(x,y,z),amount=Math.min(8-old,inv.counts.get(WATER_ITEM)||0);
+  if(!amount) return this.say("That water tile is already full.");
+  if(w.setWet(x,y,z,old+amount)) {
+    this.fluid.wake(x,y,z);
+    inv.take(WATER_ITEM,amount);
+  }
+};
+Simulation.prototype.releaseFish=function(cam,solid) {
+  const inv=this.inv,variant=inv.selected-FISH_ITEM,limit=solid?.t??REACH;
+  if(this.fish.entities.size>=FISH_TOTAL_MAX||
+     this.fish.nearbyCount(this.p.x,this.p.z)>=96)
+    return this.say("There are too many fish nearby. Try a different pool.");
+  const wet=liquidRay(this.w,cam,Math.max(0,limit-EPS)),points=[];
+  if(wet) {
+    const top=(wet.y+wet.water/8)*EDGE;
+    points.push([(wet.x+.5)*EDGE,top-.105,(wet.z+.5)*EDGE]);
+    points.push([cam.x+cam.f[0]*wet.t,top-.105,cam.z+cam.f[2]*wet.t]);
+  }
+  // Allows release while already swimming, without needing an exposed surface.
+  for(const d of [1.0,1.5,2.1,Math.max(.25,limit-.2)]) {
+    if(d>=limit-.02) continue;
+    points.push([cam.x+cam.f[0]*d,cam.y+cam.f[1]*d,cam.z+cam.f[2]*d]);
+  }
+  for(const point of points) for(const dy of [0,-.09,-.18]) {
+    const [x,y0,z]=point,y=y0+dy;
+    if(Math.hypot(x-cam.x,y-cam.y,z-cam.z)>REACH) continue;
+    if(!this.fish.canSwim(x,y,z)) continue;
+    const f=this.fish.create(x,y,z,variant,true);
+    if(!f) return this.say("The persistent fish limit has been reached.");
+    inv.take(FISH_ITEM+variant);
+    this.fish.refreshActive();
+    this.say("Fish released into the water.");
+    return;
+  }
+  this.say("Fish need enough unobstructed water to be fully submerged.");
+};
+Simulation.prototype.edit=function(action) {
+  const cam=this.camera(),inv=this.inv,w=this.w;
+  const solid=this.solidTarget(cam);
+  if(action==="helm") return this.board(solid);
+  if(action==="launch") return this.launchOrMoor(solid);
+
+  if(action==="collect") {
+    const hit=this.target(cam);
+    if(!hit) return this.say("No item within reach.");
+    const amount=hit.water||1;
+    if(!inv.canAdd(hit.id,amount)) return this.say("That inventory stack is full.");
+    if(hit.fish) {
+      if(!this.fish.entities.has(hit.fish.id)) return;
+      this.fish.remove(hit.fish);
+      inv.add(hit.id);
+      return this.say(itemName(hit.id)+" collected. Right click into water to release it.");
+    }
+    if(hit.water) {
+      const n=w.wet(hit.x,hit.y,hit.z);
+      if(n&&w.setWet(hit.x,hit.y,hit.z,0)) {
+        this.fluid.wake(hit.x,hit.y,hit.z);
+        inv.add(WATER_ITEM,n);
+      }
+      return;
+    }
+    if(hit.ship) return this.editBoat(hit,"collect");
+    if(w.setBlock(hit.x,hit.y,hit.z,B.AIR)) {
+      inv.add(hit.id);
+      if(hit.id===B.HELM) this.say("Helm collected. Look toward the bow when placing it.");
+    }
+    return;
+  }
+
+  if(action!=="place"&&action!=="water") return;
+  if(!inv.selected||(inv.counts.get(inv.selected)||0)<=0)
+    return this.say("Collect an item before placing one.");
+
+  const hullPart=isHullPart(inv.selected);
+  // "water" is the original Shift-right-click boat-building action.
+  if(action==="water") {
+    if(!hullPart) return this.say("Select a hull part to build above water.");
+    const a=this.wetTarget(cam,solid?Math.max(0,solid.t-EPS):REACH);
+    if(a) return this.place(a.x,a.y+1,a.z);
+    return this.say("Aim down at open water within reach.");
+  }
+  if(inv.selected===WATER_ITEM) return this.placeWater(cam,solid);
+  if(isFishItem(inv.selected)) return this.releaseFish(cam,solid);
+
+  if(!solid&&hullPart) {
+    const a=this.wetTarget(cam,REACH);
+    if(a) return this.place(a.x,a.y+1,a.z);
+  }
+  if(!solid) return this.say("No block within reach.");
+  if(solid.ship) return this.editBoat(solid,"place");
+  if(solid.nx||solid.ny||solid.nz)
+    this.place(solid.x+solid.nx,solid.y+solid.ny,solid.z+solid.nz);
+};
+
+// Additional save validation. Legacy saves get deterministic defaults.
+function readEnhancements(a,budget) {
+  if(a.version===1) return {viewDistance:64,weatherSeed:null,fish:null};
+  saveOK(saveObject(a.settings)&&VIEW_DISTANCES.includes(a.settings.viewDistance),
+    "Invalid saved view distance.");
+  saveOK(saveObject(a.weather)&&a.weather.version===1&&
+    saveInt(a.weather.seed,0,4294967295),"Invalid saved weather.");
+  const f=a.fish;
+  saveOK(saveObject(f)&&f.version===1&&
+    saveInt(f.nextId,1,Number.MAX_SAFE_INTEGER-1)&&saveInt(f.rng,1,4294967295)&&
+    saveNum(f.acc,-EPS,FISH_TICK+EPS)&&saveNum(f.spawnTimer,0,7)&&
+    Array.isArray(f.regions)&&f.regions.length<=FISH_REGION_MAX&&
+    Array.isArray(f.entities)&&f.entities.length<=FISH_TOTAL_MAX,
+    "Invalid saved fish system.");
+  chargeSave(budget,f.regions.length+f.entities.length);
+  const regions=new Map();
+  for(const row of f.regions) {
+    saveOK(Array.isArray(row)&&row.length===2&&saveColumnKey(row[0])&&
+      !regions.has(row[0])&&saveInt(row[1],1,2),"Invalid fish spawning region.");
+    regions.set(row[0],row[1]);
+  }
+  const ids=new Set(),homes=new Set(),entities=[];
+  for(const q of f.entities) {
+    saveOK(saveObject(q)&&saveInt(q.id,1,f.nextId-1)&&!ids.has(q.id)&&
+      saveInt(q.variant,0,FISH_NAMES.length-1)&&saveBool(q.owned)&&
+      saveInt(q.state,0,1),"Invalid or duplicate fish.");
+    saveOK([q.x,q.z].every(v=>saveNum(v,-SAVE_COORD,SAVE_COORD))&&
+      saveNum(q.y,0,H*EDGE+1)&&
+      [q.vx,q.vy,q.vz].every(v=>saveNum(v,-6,6))&&
+      saveNum(q.yaw,-TAU,TAU)&&saveNum(q.pitch,-.3,.3)&&
+      [q.ux,q.uy,q.uz].every(v=>saveNum(v,-1,1))&&
+      saveNum(q.timer,0,5)&&saveNum(q.phase,0,TAU),
+      "Invalid fish position or movement.");
+    if(q.owned) {
+      saveOK(q.home===null&&q.slot===null,"Invalid released-fish provenance.");
+    } else {
+      saveOK(saveColumnKey(q.home)&&saveInt(q.slot,0,1)&&
+        (regions.get(q.home)||0)>q.slot,"Invalid natural-fish provenance.");
+      const k=q.home+"#"+q.slot;
+      saveOK(!homes.has(k),"Duplicate natural fish spawn.");
+      homes.add(k);
+    }
+    ids.add(q.id);
+    const clean={};
+    for(const k of ["id","variant","x","y","z","vx","vy","vz","yaw","pitch",
+      "ux","uy","uz","timer","phase","owned","home","slot","state"]) clean[k]=q[k];
+    entities.push(clean);
+  }
+  return {viewDistance:a.settings.viewDistance,weatherSeed:a.weather.seed,
+    fish:{nextId:f.nextId,rng:f.rng,acc:f.acc,spawnTimer:f.spawnTimer,regions,entities}};
 }
 
 // Compact indexed quads. Opaque vertices use voxel units; water vertices use
@@ -1736,13 +2277,254 @@ function daylight(phase) {
     ambient:blend([.25,.30,.43],[.64,.68,.74],day),
     shadow:smooth(.035,.21,light[1])};
 }
+
+const ATM_UNIFORMS="uHorizon uZenith uSun uTwilight uUnder uCloudCover";
+const CLOUD_RECEIVER_UNIFORMS=
+  "uCloudShadow uCloudShadowCenter uCloudShadowSpan uCloudLight uCloudStrength "+
+  "uCloudColor uCloudViewport";
+
+// Each field has an independent orientation, scale, and phase.
+// CPU phases are reduced AFTER transforming absolute world coordinates.
+// This avoids the old common 4096-unit repeat and avoids floating-origin seams.
+const CLOUD_NOISE_FRAMES=[
+  [1511,337, .41,.17,.61,.43],
+  [ 967,257,1.19,.53,.29,.79],
+  [ 389,173,-.73,.31,.83,.11],
+  [5527,823,-.19,.71,.37,.59]
+].map(([scale,vertical,angle,x,y,z])=>({
+  xx:Math.cos(angle)/scale,
+  xz:-Math.sin(angle)/scale,
+  zx:Math.sin(angle)/scale,
+  zz:Math.cos(angle)/scale,
+  yy:1/vertical,
+  shift:[x,y,z]
+}));
+
+const CLOUD_FRAME_UNIFORMS=CLOUD_NOISE_FRAMES
+  .map((_,i)=>"uCloudPhase"+i).join(" ");
+
+function cloudFrameGLSL(f,i) {
+  const number=n=>n.toExponential(14);
+  return `
+uniform vec3 uCloudPhase${i};
+vec3 cloudFrame${i}(vec3 p) {
+  return vec3(
+    ${number(f.xx)}*p.x+${number(f.xz)}*p.z,
+    ${number(f.yy)}*(p.y-CLOUD_BASE),
+    ${number(f.zx)}*p.x+${number(f.zz)}*p.z
+  )+uCloudPhase${i};
+}`;
+}
+
+// Shared by sky compositing, water reflections, and the far-fog receivers.
+// RGB remains premultiplied throughout filtering and horizon fading.
+const CLOUD_COMPOSITE=`
+float cloudHorizonMask(vec3 direction) {
+  return smoothstep(.002,.045,direction.y);
+}
+vec4 filteredCloudLayer(vec4 layer,vec3 direction) {
+  float alpha=clamp(layer.a,0.,1.);
+  vec3 rgb=clamp(layer.rgb,vec3(0.),vec3(alpha));
+  return vec4(rgb,alpha)*cloudHorizonMask(direction);
+}
+vec3 compositeCloudLayer(vec3 background,vec4 layer,vec3 direction) {
+  vec4 c=filteredCloudLayer(layer,direction);
+  return background*(1.-c.a)+c.rgb;
+}
+`;
+
+// uCloudCover is declared by ATM in the sky/environment shaders, and
+// explicitly by the cloud-shadow shader. Do not redeclare it here.
+const CLOUD_DENSITY=`
+uniform highp sampler3D uCloudNoise;
+const float CLOUD_BASE=${CLOUD_BOTTOM.toFixed(1)};
+const float CLOUD_CEILING=${CLOUD_TOP.toFixed(1)};
+${CLOUD_NOISE_FRAMES.map(cloudFrameGLSL).join("\n")}
+
+float cloudDensity(vec3 p) {
+  float h=(p.y-CLOUD_BASE)/(CLOUD_CEILING-CLOUD_BASE);
+  if(h<=0.||h>=1.||uCloudCover<.001) return 0.;
+
+  // Four texture samples: regional structure/warping, two independent
+  // cloud-body fields, and fine cellular erosion.
+  vec4 regional=texture(uCloudNoise,cloudFrame3(p));
+  vec3 warp=(regional.rga-.5)*.24;
+
+  vec4 a=texture(uCloudNoise,cloudFrame0(p)+warp);
+  vec4 b=texture(uCloudNoise,cloudFrame1(p)+
+    warp.zxy*.73+vec3(.37,.11,.67));
+  vec4 detail=texture(uCloudNoise,cloudFrame2(p)+warp.yzx*.47);
+
+  float region=regional.b*.60+regional.r*.40;
+  float coverage=clamp(uCloudCover+(region-.5)*.42,0.,1.);
+
+  // Cellular structure adds rounded lobes; the independently transformed
+  // value-noise fields prevent a recognizable repeated "stamp".
+  float structure=a.r*.58+b.r*.27+b.g*.15;
+  structure=clamp((structure-.5)*1.30+.5,0.,1.);
+
+  float threshold=mix(.79,.32,coverage);
+  float crownPenalty=.18*smoothstep(.22,1.,h);
+  float core=smoothstep(threshold,threshold+.17,structure-crownPenalty);
+
+  // Soft bases and shrinking upper cross-sections produce rounded crowns.
+  float vertical=smoothstep(0.,.12,h)*(1.-smoothstep(.84,1.,h));
+  float erosion=(1.-detail.g)*.145+(1.-detail.a)*.025;
+  float density=max(0.,core*vertical-erosion*(1.-core*.76));
+
+  // Actual optical extinction: shadows and sun occlusion still use this
+  // same density. Brightening is primarily a lighting change, not a bypass.
+  return density*.042;
+}
+`;
+
+const CLOUD_RECEIVE=`
+uniform highp sampler2D uCloudShadow;
+uniform vec2 uCloudShadowCenter;
+uniform float uCloudShadowSpan,uCloudStrength;
+uniform vec3 uCloudLight;
+
+uniform highp sampler2D uCloudColor;
+uniform vec2 uCloudViewport;
+
+${CLOUD_COMPOSITE}
+
+float cloudShadowAt(vec3 p) {
+  vec2 projected=p.xz+uCloudLight.xz*
+    ((${CLOUD_BOTTOM.toFixed(1)}-p.y)/max(.08,uCloudLight.y));
+  vec2 uv=(projected-uCloudShadowCenter)/(2.*uCloudShadowSpan)+.5;
+  float edge=min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y));
+  if(edge<=0.||uCloudStrength<.001) return 1.;
+  float transmission=texture(uCloudShadow,uv).r;
+  return mix(1.,transmission,uCloudStrength*smoothstep(0.,.055,edge));
+}
+
+// At the terrain/water render-distance boundary, fade into the same
+// cloud background that the sky pass draws behind the geometry.
+vec3 cloudFogColor(vec3 direction) {
+  vec3 background=fogColor(direction);
+  if(uUnder>.5) return background;
+  vec2 uv=clamp(gl_FragCoord.xy/max(uCloudViewport,vec2(1.)),0.,1.);
+  return compositeCloudLayer(background,texture(uCloudColor,uv),direction);
+}
+`;
+
+const CLOUD_REFLECT=`
+uniform highp sampler2D uCloudEnv;
+vec3 cloudyReflection(vec3 direction,vec3 background) {
+  vec3 d=direction*inversesqrt(max(dot(direction,direction),1e-12));
+  float horizontal=dot(d.xz,d.xz);
+  float longitude=horizontal>1e-10?
+    atan(d.z,d.x)/6.28318530718+.5:.5;
+  vec2 uv=vec2(longitude,
+    asin(clamp(d.y,-1.,1.))/3.14159265359+.5);
+  return compositeCloudLayer(background,texture(uCloudEnv,uv),d);
+}
+`;
+
+const CLOUD_RAY=`
+uniform vec3 uEye,uF,uR,uU,uCloudLight,uCloudAmbient,uCloudDirect;
+uniform vec2 uScale;
+uniform int uCloudSteps;
+
+float cloudOpticalDepth(vec3 p) {
+  float len=min(1200.,
+    max(0.,CLOUD_CEILING-p.y)/max(.08,uCloudLight.y));
+  float optical=0.;
+
+  // Concentrate some of the four lighting samples close to the shading
+  // point. This preserves soft local detail without adding another march.
+  for(int j=0;j<4;j++) {
+    float a=float(j)/4.;
+    float b=(float(j)+1.)/4.;
+    float stepLength=(b*b-a*a)*len;
+    float at=(a*a+b*b)*.5*len;
+    optical+=cloudDensity(p+uCloudLight*at)*stepLength;
+  }
+  return max(0.,optical);
+}
+
+vec3 cloudRadiance(vec3 p,vec3 direction,float phase,float daytime) {
+  float h=clamp((p.y-CLOUD_BASE)/(CLOUD_CEILING-CLOUD_BASE),0.,1.);
+  float optical=cloudOpticalDepth(p);
+  float directTransmission=exp(-optical);
+
+  // Approximate higher-order scattering rather than allowing the
+  // shadowed interior to collapse toward black.
+  float multiple=.32*exp(-optical*.22)+.12*exp(-optical*.055);
+  float single=(.40+.08*phase)*directTransmission;
+
+  vec3 light=uCloudAmbient*mix(.25,1.08,daytime)*(.94+.12*h)+
+    uCloudDirect*mix(.30,1.,daytime)*(single+multiple);
+
+  // Gentle LDR highlight roll-off. Retains bright white tops without
+  // clipping every illuminated part to an identical solid white.
+  vec3 excess=max(light-vec3(.80),vec3(0.));
+  return min(light,vec3(.80))+excess/(vec3(1.)+excess/.19);
+}
+
+vec4 traceClouds(vec3 d,float jitter) {
+  if(d.y<=0.||uCloudCover<.001) return vec4(0.);
+
+  const float farLimit=14000.;
+  float dy=max(.0001,d.y);
+  float begin=max(0.,(CLOUD_BASE-uEye.y)/dy);
+  float end=min(farLimit,(CLOUD_CEILING-uEye.y)/dy);
+  if(end<=begin) return vec4(0.);
+
+  // Fade before either the grazing-angle limit or the finite march limit
+  // can produce an abrupt horizontal silhouette.
+  float visibility=smoothstep(.008,.075,d.y)*
+    (1.-smoothstep(9000.,farLimit,begin));
+  if(visibility<.0001) return vec4(0.);
+
+  float stepLength=(end-begin)/float(max(uCloudSteps,1));
+  float transmission=1.;
+  vec3 scatter=vec3(0.);
+  vec3 atmosphere=clamp(skyColor(d),vec3(0.),vec3(.99));
+  float daytime=smoothstep(-.11,.18,uSun.y);
+
+  float mu=clamp(dot(d,uCloudLight),-1.,1.),g=.55;
+  float phase=(1.-g*g)/
+    pow(max(.035,1.+g*g-2.*g*mu),1.5);
+
+  for(int i=0;i<48;i++) {
+    if(i>=uCloudSteps||transmission<.012) break;
+
+    float at=begin+(float(i)+jitter)*stepLength;
+    vec3 p=uEye+d*at;
+    float density=cloudDensity(p);
+    density*=1.-smoothstep(10500.,farLimit,at);
+    if(density<.00003) continue;
+
+    float opacity=1.-exp(-density*stepLength);
+    vec3 lighting=cloudRadiance(p,d,phase,daytime);
+
+    // Aerial perspective adds atmospheric light; merely reducing alpha
+    // leaves a dark cloud bank at the horizon.
+    float airTransmission=exp(-at*.00038);
+    lighting=mix(atmosphere,lighting,airTransmission);
+
+    scatter+=transmission*opacity*lighting;
+    transmission*=1.-opacity;
+  }
+
+  return vec4(scatter,1.-transmission)*visibility;
+}
+`;
+
 const ATM=`
 uniform vec3 uHorizon,uZenith,uSun;
-uniform float uTwilight,uUnder;
+uniform float uTwilight,uUnder,uCloudCover;
 vec3 skyColor(vec3 d) {
-  vec3 c=mix(uHorizon,uZenith,pow(max(0.,d.y),.57));
+  float elevation=clamp(d.y,0.,1.);
+  float gradient=pow(max(elevation,1e-6),.57)*
+    smoothstep(0.,.035,elevation);
+  vec3 c=mix(uHorizon,uZenith,gradient);
   c+=vec3(.29,.108,.035)*pow(max(0.,dot(d,uSun)),8.)*uTwilight;
-  return c;
+  float overcast=smoothstep(.70,.98,uCloudCover);
+  vec3 gray=vec3(dot(c,vec3(.25,.55,.20)));
+  return mix(c,gray*.94,overcast*.36);
 }
 vec3 fogColor(vec3 d) {
   return mix(skyColor(d),vec3(.053,.234,.274)*(.52+max(0.,uSun.y)*.77),uUnder);
@@ -1760,7 +2542,9 @@ out vec4 color;
 uniform vec3 uF,uR,uU;
 uniform vec2 uScale;
 uniform float uStars;
+uniform highp sampler2D uCloudColor;
 ${ATM}
+${CLOUD_COMPOSITE}
 float star(vec2 p){
   vec3 a=fract(vec3(p.xyx)*.1031);
   a+=dot(a,a.yzx+33.33); return fract((a.x+a.y)*a.z);
@@ -1780,6 +2564,10 @@ void main(){
       float p=1.-smoothstep(.04,.23,length(fract(q)-.5-j));
       col+=vec3(.81,.89,1.)*p*smoothstep(.983,1.,star(i))*uStars*smoothstep(.015,.22,d.y);
     }
+  }
+  if(uUnder<.5) {
+    vec4 cloud=texture(uCloudColor,vNdc*.5+.5);
+    col=compositeCloudLayer(col,cloud,d);
   }
   color=vec4(col,1.);
 }`;
@@ -1819,6 +2607,7 @@ uniform mat4 uLightVP;
 uniform vec3 uEye,uLight,uDirect,uAmbient;
 uniform float uShadowPixel,uShadowRadius,uShadowStrength,uFog;
 ${ATM}
+${CLOUD_RECEIVE}
 float shadow(vec3 d,float ndl){
   vec4 clip=uLightVP*vec4(vPos+vNorm*.015,1.);
   vec3 p=clip.xyz*.5+.5;
@@ -1836,11 +2625,12 @@ void main(){
   if(dist>=uFog) discard;
   float ndl=max(0.,dot(vNorm,uLight));
   float light=ndl>0.&&uShadowStrength>.001?shadow(d,ndl):1.;
+  light*=cloudShadowAt(vPos);
   vec3 tex=texture(uTiles,vec3(vUV,vTile)).rgb;
   vec3 col=tex*vAO*(uAmbient*(.87+.121*vNorm.y+.026*vNorm.z)+uDirect*ndl*light);
   col=mix(col,col*vec3(.56,.89,.92),uUnder);
   float fog=max(smoothstep(uFog*.58,uFog,dist),uUnder*smoothstep(1.4,20.,length(d)));
-  color=vec4(mix(col,fogColor(normalize(d)),fog),1.);
+  color=vec4(mix(col,cloudFogColor(normalize(d)),fog),1.);
 }`;
 const WATER_VS=`#version 300 es
 layout(location=0) in vec3 aPos;
@@ -1863,12 +2653,18 @@ uniform vec3 uEye,uLight,uDirect,uAmbient;
 uniform vec2 uOrigin;
 uniform float uTime,uFog;
 ${ATM}
+${CLOUD_RECEIVE}
+${CLOUD_REFLECT}
 void main(){
   vec3 d=vPos-uEye;
   float dist=length(d.xz);
+  // Derivatives must be evaluated before divergent discard.
+  vec3 normalCross=cross(dFdx(vPos),dFdy(vPos));
   if(dist>=uFog) discard;
   vec3 eye=-normalize(d);
-  vec3 base=normalize(cross(dFdx(vPos),dFdy(vPos)));
+  float normalLength2=dot(normalCross,normalCross);
+  vec3 base=normalLength2>1e-14?
+    normalCross*inversesqrt(normalLength2):vec3(0.,1.,0.);
   if(base.y<0.)base=-base;
   vec2 p=vPos.xz+uOrigin;
   vec2 q=p-vInfo.xy*uTime*.84;
@@ -1879,17 +2675,18 @@ void main(){
   float facing=abs(dot(n,eye)), fresnel=.06+.68*pow(1.-facing,4.);
   vec3 reflectDir=reflect(-eye,n);
   reflectDir.y=abs(reflectDir.y);
-  vec3 reflected=skyColor(reflectDir);
+  vec3 reflected=cloudyReflection(reflectDir,skyColor(reflectDir));
   float depth=smoothstep(.018,.82,vInfo.z);
   vec3 body=mix(vec3(.12,.61,.56),vec3(.038,.28,.365),depth);
-  body*=uAmbient+vec3(.16)+uDirect*.34;
+  float sunlight=cloudShadowAt(vPos);
+  body*=uAmbient+vec3(.16)+uDirect*.34*sunlight;
   float spec=pow(max(0.,dot(reflect(-uLight,n),eye)),63.)*max(0.,n.y);
-  vec3 col=mix(body,reflected,fresnel)+uDirect*spec*.82;
+  vec3 col=mix(body,reflected,fresnel)+uDirect*spec*.82*sunlight;
   float foam=vInfo.w*ripple*smoothstep(1.23,1.98,waves+small);
   col=mix(col,vec3(.72,.86,.82)*(uAmbient+.25),foam*.28);
   col=mix(col,body*1.24,uUnder*.72);
   float fog=max(smoothstep(uFog*.58,uFog,dist),uUnder*smoothstep(1.4,20.,length(d)));
-  color=vec4(mix(col,fogColor(normalize(d)),fog),mix(.37,.79,max(depth*.58,fresnel))+foam*.11);
+  color=vec4(mix(col,cloudFogColor(normalize(d)),fog),mix(.37,.79,max(depth*.58,fresnel))+foam*.11);
 }`;
 const SIMPLE_VS=`#version 300 es
 layout(location=0) in vec3 aPos;
@@ -1922,18 +2719,470 @@ function program(gl,vs,fs,uniforms) {
   return {p,u};
 }
 
+
+const CLOUD_FS=`#version 300 es
+precision highp float;
+in vec2 vNdc;
+out vec4 color;
+${ATM}
+${CLOUD_DENSITY}
+${CLOUD_RAY}
+void main() {
+  vec3 d=normalize(uF+uR*vNdc.x*uScale.x+uU*vNdc.y*uScale.y);
+  float jitter=fract(52.9829189*fract(dot(gl_FragCoord.xy,
+    vec2(.06711056,.00583715))));
+  color=traceClouds(d,.35+.30*jitter);
+}`;
+const CLOUD_ENV_FS=`#version 300 es
+precision highp float;
+in vec2 vNdc;
+out vec4 color;
+${ATM}
+${CLOUD_DENSITY}
+${CLOUD_RAY}
+void main() {
+  vec2 uv=vNdc*.5+.5;
+  float longitude=(uv.x-.5)*6.28318530718,latitude=(uv.y-.5)*3.14159265359;
+  vec3 d=vec3(cos(longitude)*cos(latitude),sin(latitude),
+              sin(longitude)*cos(latitude));
+  color=traceClouds(d,.5);
+}`;
+const CLOUD_SHADOW_FS=`#version 300 es
+precision highp float;
+in vec2 vNdc;
+out vec4 color;
+uniform float uCloudCover;
+${CLOUD_DENSITY}
+uniform vec3 uCloudLight;
+uniform vec2 uCloudShadowCenter;
+uniform float uCloudShadowSpan;
+void main() {
+  if(uCloudCover<.001) {color=vec4(1.);return;}
+  vec2 q=uCloudShadowCenter+vNdc*uCloudShadowSpan;
+  vec3 base=vec3(q.x,CLOUD_BASE,q.y);
+  float len=(CLOUD_CEILING-CLOUD_BASE)/max(.08,uCloudLight.y);
+  float optical=0.;
+  for(int i=0;i<24;i++)
+    optical+=cloudDensity(base+uCloudLight*(float(i)+.5)*(len/24.));
+  float transmission=exp(-optical*len/24.);
+  color=vec4(vec3(transmission),1.);
+}`;
+
+function makeCloudNoise(gl) {
+  const size=64,pixels=new Uint8Array(size*size*size*4);
+  function field(n,seed) {
+    const a=new Float32Array(n*n*n);
+    for(let z=0;z<n;z++) for(let y=0;y<n;y++) for(let x=0;x<n;x++)
+      a[x+n*(y+n*z)]=rnd(x,y,z,seed);
+    return {n,a};
+  }
+  const fields=[field(2,17011),field(4,93251),field(8,77821),field(16,32573)];
+  function sample(f,x,y,z) {
+    const n=f.n,mask=n-1;
+    x*=n;y*=n;z*=n;
+    const ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
+    const u=ease(x-ix),v=ease(y-iy),w=ease(z-iz);
+    const at=(a,b,c)=>f.a[(a&mask)+n*((b&mask)+n*(c&mask))];
+    return lerp(
+      lerp(lerp(at(ix,iy,iz),at(ix+1,iy,iz),u),
+           lerp(at(ix,iy+1,iz),at(ix+1,iy+1,iz),u),v),
+      lerp(lerp(at(ix,iy,iz+1),at(ix+1,iy,iz+1),u),
+           lerp(at(ix,iy+1,iz+1),at(ix+1,iy+1,iz+1),u),v),w);
+  }
+  const cells=new Float32Array(8*8*8*3);
+  for(let z=0;z<8;z++) for(let y=0;y<8;y++) for(let x=0;x<8;x++) {
+    const i=(x+8*(y+8*z))*3;
+    cells[i]=rnd(x,y,z,71231);
+    cells[i+1]=rnd(x,y,z,71237);
+    cells[i+2]=rnd(x,y,z,71249);
+  }
+  function cellular(x,y,z) {
+    x*=8;y*=8;z*=8;
+    const ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
+    let nearest=10;
+    for(let dz=-1;dz<=1;dz++) for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++) {
+      const i=(((ix+dx)&7)+8*(((iy+dy)&7)+8*((iz+dz)&7)))*3;
+      const a=ix+dx+cells[i]-x,b=iy+dy+cells[i+1]-y,c=iz+dz+cells[i+2]-z;
+      nearest=Math.min(nearest,a*a+b*b+c*c);
+    }
+    return clamp(1-Math.sqrt(nearest)/1.3,0,1);
+  }
+  for(let z=0;z<size;z++) for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
+    const u=x/size,v=y/size,w=z/size,i=(x+size*(y+size*z))*4;
+    const fine=sample(fields[3],u,v,w);
+    pixels[i]=Math.round(255*(sample(fields[1],u,v,w)*.60+
+      sample(fields[2],u,v,w)*.28+fine*.12));
+    pixels[i+1]=Math.round(255*cellular(u,v,w));
+    pixels[i+2]=Math.round(255*sample(fields[0],u,v,w));
+    pixels[i+3]=Math.round(255*fine);
+  }
+  const tex=gl.createTexture();
+  gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_3D,tex);
+  gl.texStorage3D(gl.TEXTURE_3D,1,gl.RGBA8,size,size,size);
+  gl.texSubImage3D(gl.TEXTURE_3D,0,0,0,0,size,size,size,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+  gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  for(const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T,gl.TEXTURE_WRAP_R])
+    gl.texParameteri(gl.TEXTURE_3D,p,gl.REPEAT);
+  return tex;
+}
+
+class CloudRenderer {
+  constructor(renderer) {
+    this.r=renderer;this.g=renderer.gl;this.cover=0;
+    const g=this.g;
+    const common=ATM_UNIFORMS+" uCloudNoise "+CLOUD_FRAME_UNIFORMS+
+      " uCloudLight uCloudAmbient uCloudDirect uEye uF uR uU uScale uCloudSteps";
+    this.main=program(g,SKY_VS,CLOUD_FS,common);
+    this.environment=program(g,SKY_VS,CLOUD_ENV_FS,common);
+    this.shadowProgram=program(g,SKY_VS,CLOUD_SHADOW_FS,
+      common+" uCloudShadowCenter uCloudShadowSpan");
+    this.noise=makeCloudNoise(g);
+    this.shadow=this.target(256,256);
+    this.env=this.target(192,96);
+    g.bindTexture(g.TEXTURE_2D,this.env.tex);
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.REPEAT);
+    this.color=null;this.colorKey="";
+    this.shadowAt=this.envAt=-Infinity;
+    this.shadowWorld=[0,0];this.shadowCenter=[0,0];
+    this.shadowLight=[0,1,0];this.span=256;this.strength=0;
+    this.lastSeed=null;this.envPosition=[Infinity,Infinity,Infinity];
+    this.envLight=[0,0,0];
+    g.bindFramebuffer(g.FRAMEBUFFER,null);
+  }
+  target(w,h) {
+    const g=this.g,tex=g.createTexture(),fbo=g.createFramebuffer();
+    g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,tex);
+    g.texStorage2D(g.TEXTURE_2D,1,g.RGBA8,w,h);
+    for(const p of [g.TEXTURE_MIN_FILTER,g.TEXTURE_MAG_FILTER])
+      g.texParameteri(g.TEXTURE_2D,p,g.LINEAR);
+    for(const p of [g.TEXTURE_WRAP_S,g.TEXTURE_WRAP_T])
+      g.texParameteri(g.TEXTURE_2D,p,g.CLAMP_TO_EDGE);
+    g.bindFramebuffer(g.FRAMEBUFFER,fbo);
+    g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,tex,0);
+    g.drawBuffers([g.COLOR_ATTACHMENT0]);
+    if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE) {
+      g.deleteFramebuffer(fbo);g.deleteTexture(tex);
+      throw new Error("Could not create a cloud rendering framebuffer.");
+    }
+    return {tex,fbo,w,h};
+  }
+  discard(t) {
+    if(t) {this.g.deleteFramebuffer(t.fbo);this.g.deleteTexture(t.tex);}
+  }
+  prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under) {
+    const g=this.g,clock=sim.w.clock,state=sim.weather.sample(clock);
+    this.cover=state.cover;
+
+    // The cloud layer receives unobstructed sky illumination. Keep the
+    // existing overcast ambient reduction for objects underneath it.
+    const cloudAmbient=sun.ambient.slice();
+    sun.ambient=sun.ambient.map(v=>v*(1-.13*this.cover));
+
+    const absoluteX=ox+state.offset[0]+state.wind[0]*clock;
+    const absoluteZ=oz+state.offset[1]+state.wind[1]*clock;
+    const fract=x=>x-Math.floor(x);
+    const phaseOffsets=CLOUD_NOISE_FRAMES.map(f=>[
+      fract(f.xx*absoluteX+f.xz*absoluteZ+f.shift[0]),
+      f.shift[1],
+      fract(f.zx*absoluteX+f.zz*absoluteZ+f.shift[2])
+    ]);
+    const scale=Math.min(.5,Math.sqrt(160000/(w*h)));
+    const cw=Math.max(1,Math.ceil(w*scale)),ch=Math.max(1,Math.ceil(h*scale));
+    if(!this.color||this.color.w!==cw||this.color.h!==ch) {
+      this.discard(this.color);this.color=this.target(cw,ch);this.colorKey="";
+    }
+    const seedChanged=this.lastSeed!==sim.weather.seed;
+    const light=sun.light,ly=Math.max(.08,light[1]);
+    const span=Math.ceil((distance+40+
+      Math.min(480,60*Math.hypot(light[0],light[2])/ly))/16)*16;
+    const texel=2*span/this.shadow.w;
+    const projectX=cam.x+light[0]*(CLOUD_BOTTOM-cam.y)/ly;
+    const projectZ=cam.z+light[2]*(CLOUD_BOTTOM-cam.y)/ly;
+    const center=[Math.round(projectX/texel)*texel,Math.round(projectZ/texel)*texel];
+    const needShadow=seedChanged||clock<this.shadowAt||clock-this.shadowAt>=.12||
+      span!==this.span||center[0]!==this.shadowWorld[0]||center[1]!==this.shadowWorld[1]||
+      dot(light,this.shadowLight)<.99998;
+    const needEnv=seedChanged||clock<this.envAt||clock-this.envAt>=.30||
+      Math.hypot(cam.x-this.envPosition[0],cam.y-this.envPosition[1],
+                 cam.z-this.envPosition[2])>6||dot(light,this.envLight)<.99998;
+    const key=[sim.weather.seed,clock,sim.phase,cam.x,cam.y,cam.z,
+      ...cam.f,aspect,under,cw,ch].join(",");
+    const needColor=key!==this.colorKey;
+
+    g.disable(g.BLEND);g.disable(g.DEPTH_TEST);g.disable(g.CULL_FACE);
+    g.depthMask(false);
+    g.bindVertexArray(this.r.skyVao);
+    const begin=(p,target,steps)=>{
+      g.bindFramebuffer(g.FRAMEBUFFER,target.fbo);
+      g.viewport(0,0,target.w,target.h);
+      // Transparent black for premultiplied cloud layers;
+      // white for an empty light-transmittance map.
+      const clear=target===this.shadow?1:0;
+      g.clearColor(clear,clear,clear,clear);
+      g.clear(g.COLOR_BUFFER_BIT);
+      g.useProgram(p.p);
+      g.activeTexture(g.TEXTURE2);g.bindTexture(g.TEXTURE_3D,this.noise);
+      const u=p.u;
+      g.uniform1i(u.uCloudNoise,2);
+      for(let i=0;i<phaseOffsets.length;i++)
+        g.uniform3fv(u["uCloudPhase"+i],phaseOffsets[i]);
+      g.uniform1f(u.uCloudCover,this.cover);g.uniform3fv(u.uCloudLight,light);
+      g.uniform3fv(u.uCloudAmbient,cloudAmbient);g.uniform3fv(u.uCloudDirect,sun.direct);
+      g.uniform3fv(u.uEye,eye);g.uniform3fv(u.uF,cam.f);
+      g.uniform3fv(u.uR,cam.r);g.uniform3fv(u.uU,cam.u);
+      g.uniform2f(u.uScale,tan*aspect,tan);g.uniform1i(u.uCloudSteps,steps);
+      this.r.atmosphere(p,sun,0);
+    };
+    if(needShadow) {
+      this.span=span;this.shadowWorld=center;this.shadowLight=[...light];
+      begin(this.shadowProgram,this.shadow,24);
+      g.uniform2f(this.shadowProgram.u.uCloudShadowCenter,center[0]-ox,center[1]-oz);
+      g.uniform1f(this.shadowProgram.u.uCloudShadowSpan,span);
+      g.drawArrays(g.TRIANGLES,0,3);
+      this.shadowAt=clock;
+    }
+    this.shadowCenter=[this.shadowWorld[0]-ox,this.shadowWorld[1]-oz];
+    this.strength=smooth(.035,.14,light[1]);
+
+    if(needEnv) {
+      begin(this.environment,this.env,20);
+      g.drawArrays(g.TRIANGLES,0,3);
+      this.envAt=clock;this.envPosition=[cam.x,cam.y,cam.z];this.envLight=[...light];
+    }
+    if(needColor) {
+      if(under) {
+        g.bindFramebuffer(g.FRAMEBUFFER,this.color.fbo);
+        g.viewport(0,0,this.color.w,this.color.h);
+        g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT);
+      } else {
+        begin(this.main,this.color,32);
+        g.drawArrays(g.TRIANGLES,0,3);
+      }
+      this.colorKey=key;
+    }
+    this.lastSeed=sim.weather.seed;
+    g.bindVertexArray(null);g.bindFramebuffer(g.FRAMEBUFFER,null);
+    g.clearColor(.05,.08,.11,1);g.depthMask(true);
+    g.enable(g.DEPTH_TEST);g.enable(g.CULL_FACE);
+  }
+  bind(p) {
+    const g=this.g,u=p.u;
+    if(u.uCloudShadow!==undefined) {
+      g.activeTexture(g.TEXTURE3);g.bindTexture(g.TEXTURE_2D,this.shadow.tex);
+      g.uniform1i(u.uCloudShadow,3);
+      g.uniform2fv(u.uCloudShadowCenter,this.shadowCenter);
+      g.uniform1f(u.uCloudShadowSpan,this.span);
+      g.uniform3fv(u.uCloudLight,this.shadowLight);
+      g.uniform1f(u.uCloudStrength,this.strength);
+    }
+    if(u.uCloudEnv!==undefined) {
+      g.activeTexture(g.TEXTURE4);g.bindTexture(g.TEXTURE_2D,this.env.tex);
+      g.uniform1i(u.uCloudEnv,4);
+    }
+    if(u.uCloudColor!==undefined) {
+      g.activeTexture(g.TEXTURE5);g.bindTexture(g.TEXTURE_2D,this.color.tex);
+      g.uniform1i(u.uCloudColor,5);
+    }
+    if(u.uCloudViewport!==undefined) {
+      g.uniform2f(u.uCloudViewport,this.r.canvas.width,this.r.canvas.height);
+    }
+  }
+}
+
+const FISH_VS=`#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in float aPart;
+layout(location=3) in vec3 iPos;
+layout(location=4) in vec4 iPose;
+uniform mat4 uVP;
+uniform float uFishTime;
+out vec3 vPos,vNormal,vLocal;
+flat out float vPart;
+flat out int vVariant;
+vec3 pose(vec3 p) {
+  float c=cos(iPose.x),s=sin(iPose.x),cp=cos(iPose.y),sp=sin(iPose.y);
+  vec3 q=vec3(p.x*cp-p.y*sp,p.x*sp+p.y*cp,p.z);
+  return vec3(c*q.x-s*q.z,q.y,s*q.x+c*q.z);
+}
+void main() {
+  vec3 p=aPos;
+  p.z+=sin(uFishTime+iPose.z)*smoothstep(.012,.13,-p.x)*.018;
+  vPos=iPos+pose(p);vNormal=pose(aNormal);vLocal=aPos;
+  vPart=aPart;vVariant=int(iPose.w+.5);
+  gl_Position=uVP*vec4(vPos,1.);
+}`;
+const FISH_FS=`#version 300 es
+precision highp float;
+in vec3 vPos,vNormal,vLocal;
+flat in float vPart;
+flat in int vVariant;
+out vec4 color;
+uniform vec3 uEye,uLight,uDirect,uAmbient;
+uniform float uFog,uShadowPixel,uShadowRadius,uShadowStrength;
+uniform mat4 uLightVP;
+uniform highp sampler2D uShadow;
+${ATM}
+${CLOUD_RECEIVE}
+float objectShadow(vec3 n,vec3 d,float ndl) {
+  if(uShadowStrength<.001) return 1.;
+  vec3 p=(uLightVP*vec4(vPos+n*.009,1.)).xyz*.5+.5;
+  float edge=min(min(p.x,1.-p.x),min(p.y,1.-p.y));
+  float amount=uShadowStrength*smoothstep(.014,.09,edge)*
+    (1.-smoothstep(uShadowRadius*.6,uShadowRadius*.95,length(d.xz)));
+  if(amount<.001||p.z<=0.||p.z>=1.) return 1.;
+  float depth=p.z-.00012-.00024*(1.-ndl),lit=0.;
+  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
+    lit+=step(depth,texture(uShadow,p.xy+vec2(float(x),float(y))*uShadowPixel).r);
+  return mix(1.,lit/9.,amount);
+}
+void main() {
+  vec3 d=vPos-uEye;
+  float distance=length(d.xz);
+  if(distance>=uFog) discard;
+  vec3 base;
+  if(vVariant==0) {
+    base=vec3(1.,.36,.055);
+    float band=abs(fract((vLocal.x+.12)*17.)-.5);
+    if(band<.15) base=vec3(.96,.96,.85);
+    else if(band<.21) base=vec3(.08,.055,.035);
+  } else if(vVariant==1) {
+    base=vec3(.035,.83,.70);
+    if(sin((vLocal.x+vLocal.y*.5)*142.)>.43) base=vec3(.018,.09,.10);
+  } else {
+    base=vec3(.055,.26,.96);
+    if(vLocal.y<-.012) base=mix(base,vec3(.25,.67,.95),.55);
+  }
+  if(vPart>.5&&vPart<2.5)
+    base=vVariant==0?vec3(1.,.55,.06):vec3(1.,.83,.055);
+  if(vPart>2.5) base=vPart>3.5?vec3(.96,.98,1.):vec3(.012,.018,.025);
+  vec3 n=normalize(vNormal);
+  float ndl=max(0.,dot(n,uLight));
+  float light=objectShadow(n,d,ndl)*cloudShadowAt(vPos);
+  vec3 col=base*(uAmbient*(.82+.15*n.y)+uDirect*ndl*light);
+  col=mix(col,col*vec3(.56,.89,.95),uUnder);
+  float fog=max(smoothstep(uFog*.58,uFog,distance),
+    uUnder*smoothstep(1.4,20.,length(d)));
+  color=vec4(mix(col,cloudFogColor(normalize(d)),fog),1.);
+}`;
+
+function fishMeshVertices() {
+  const data=[];
+  function vertex(p,n,part) {data.push(...p,...n,part);}
+  function sphere(center,radius,part,rows=8,columns=10) {
+    function point(u,v) {
+      const a=Math.PI*u,b=TAU*v,s=Math.sin(a);
+      const q=[Math.cos(a),s*Math.cos(b),s*Math.sin(b)];
+      const p=q.map((x,i)=>center[i]+x*radius[i]);
+      const n=unit(q.map((x,i)=>x/radius[i]));
+      return {p,n};
+    }
+    for(let y=0;y<rows;y++) for(let x=0;x<columns;x++) {
+      const a=point(y/rows,x/columns),b=point((y+1)/rows,x/columns);
+      const c=point((y+1)/rows,(x+1)/columns),d=point(y/rows,(x+1)/columns);
+      for(const q of [a,b,c,a,c,d]) vertex(q.p,q.n,part);
+    }
+  }
+  function prism(a,b,c,thickness,part) {
+    const points=[a,b,c].map(p=>p.map((v,i)=>v-thickness[i]))
+      .concat([a,b,c].map(p=>p.map((v,i)=>v+thickness[i])));
+    const center=[0,1,2].map(i=>points.reduce((s,p)=>s+p[i],0)/6);
+    const faces=[[0,1,2],[3,5,4],[0,3,4],[0,4,1],
+      [1,4,5],[1,5,2],[2,5,3],[2,3,0]];
+    for(const indices of faces) {
+      let [p,q,r]=indices.map(i=>points[i]);
+      let n=cross(q.map((v,i)=>v-p[i]),r.map((v,i)=>v-p[i]));
+      const mid=p.map((v,i)=>(v+q[i]+r[i])/3-center[i]);
+      if(dot(n,mid)<0) {[q,r]=[r,q];n=n.map(v=>-v);}
+      n=unit(n);
+      vertex(p,n,part);vertex(q,n,part);vertex(r,n,part);
+    }
+  }
+  sphere([0,0,0],[.087,.039,.023],0);
+  prism([-.079,0,0],[-.134,-.047,0],[-.134,.047,0],[0,0,.0055],2);
+  prism([.025,.026,0],[-.054,.030,0],[-.034,.065,0],[0,0,.003],1);
+  prism([.008,-.025,0],[-.053,-.026,0],[-.032,-.055,0],[0,0,.003],1);
+  for(const sign of [-1,1]) {
+    prism([.013,0,.019*sign],[-.011,-.012,.021*sign],
+      [-.025,-.020,.046*sign],[0,.002,0],1);
+    sphere([.055,.012,.021*sign],[.008,.008,.004],3,5,7);
+    sphere([.057,.015,.024*sign],[.003,.003,.002],4,4,6);
+  }
+  return new Float32Array(data);
+}
+
+class FishRenderer {
+  constructor(renderer) {
+    const g=this.g=renderer.gl;
+    this.program=program(g,FISH_VS,FISH_FS,ATM_UNIFORMS+" "+CLOUD_RECEIVER_UNIFORMS+
+      " uVP uFishTime uEye uLight uDirect uAmbient uFog uShadow uLightVP "+
+      "uShadowPixel uShadowRadius uShadowStrength");
+    this.vao=g.createVertexArray();this.mesh=g.createBuffer();this.instances=g.createBuffer();
+    const mesh=fishMeshVertices();this.vertexCount=mesh.length/7;
+    this.data=new Float32Array(FISH_ACTIVE_MAX*7);
+    g.bindVertexArray(this.vao);
+    g.bindBuffer(g.ARRAY_BUFFER,this.mesh);g.bufferData(g.ARRAY_BUFFER,mesh,g.STATIC_DRAW);
+    for(const [location,n,offset] of [[0,3,0],[1,3,12],[2,1,24]]) {
+      g.enableVertexAttribArray(location);
+      g.vertexAttribPointer(location,n,g.FLOAT,false,28,offset);
+    }
+    g.bindBuffer(g.ARRAY_BUFFER,this.instances);
+    g.bufferData(g.ARRAY_BUFFER,this.data.byteLength,g.DYNAMIC_DRAW);
+    for(const [location,n,offset] of [[3,3,0],[4,4,12]]) {
+      g.enableVertexAttribArray(location);
+      g.vertexAttribPointer(location,n,g.FLOAT,false,28,offset);
+      g.vertexAttribDivisor(location,1);
+    }
+    g.bindVertexArray(null);
+  }
+  draw(sim,renderer,eye,ox,oz,sun,under,distance,shadow,sr) {
+    const g=this.g,p=this.program,u=p.u;
+    const alpha=clamp(sim.fish.acc/FISH_TICK,0,1);
+    let count=0;
+    for(const f of sim.fish.active) {
+      const d=fishDisplay(f,alpha,sim.w.clock);
+      const x=d.x-ox,z=d.z-oz;
+      if(!visible(renderer.fr,x-.2,d.y-.2,z-.2,x+.2,d.y+.2,z+.2)) continue;
+      if(count>=FISH_ACTIVE_MAX) break;
+      this.data.set([x,d.y,z,d.yaw,d.pitch,f.phase,f.variant],count*7);
+      count++;
+    }
+    if(!count) return;
+    g.useProgram(p.p);renderer.atmosphere(p,sun,under);
+    g.uniformMatrix4fv(u.uVP,false,renderer.vp);
+    g.uniform1f(u.uFishTime,(sim.w.clock*11)%TAU);
+    g.uniform3fv(u.uEye,eye);g.uniform3fv(u.uLight,sun.light);
+    g.uniform3fv(u.uDirect,sun.direct);g.uniform3fv(u.uAmbient,sun.ambient);
+    g.uniform1f(u.uFog,distance-1);
+    g.uniformMatrix4fv(u.uLightVP,false,renderer.lvp);
+    g.uniform1f(u.uShadowPixel,1/renderer.shadowSize);
+    g.uniform1f(u.uShadowRadius,sr);g.uniform1f(u.uShadowStrength,shadow?sun.shadow:0);
+    g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,renderer.shadowTex);
+    g.uniform1i(u.uShadow,1);renderer.clouds.bind(p);
+    g.bindVertexArray(this.vao);g.bindBuffer(g.ARRAY_BUFFER,this.instances);
+    g.bufferSubData(g.ARRAY_BUFFER,0,this.data.subarray(0,count*7));
+    g.drawArraysInstanced(g.TRIANGLES,0,this.vertexCount,count);
+    g.bindVertexArray(null);
+  }
+}
+
+const OUTLINE_VS=SIMPLE_VS
+  .replace("uniform mat4 uVP;","uniform mat4 uVP;\nuniform vec3 uSize;")
+  .replace("aPos*.5","aPos*uSize");
+
 class Renderer {
   constructor(canvas) {
     this.canvas=canvas;
     const g=this.gl=canvas.getContext("webgl2",{alpha:false,antialias:true,depth:true,powerPreference:"high-performance"});
     if(!g) throw new Error("WebGL 2 is unavailable. Try a desktop browser with hardware acceleration enabled.");
-    const atm="uHorizon uZenith uSun uTwilight uUnder";
-    this.sky=program(g,SKY_VS,SKY_FS,atm+" uF uR uU uScale uStars");
+    const atm=ATM_UNIFORMS;
+    this.sky=program(g,SKY_VS,SKY_FS,atm+" uF uR uU uScale uStars uCloudColor");
     this.solid=program(g,WORLD_VS,WORLD_FS,atm+
-      " uOffset uRot uVP uTiles uShadow uLightVP uEye uLight uDirect uAmbient uShadowPixel uShadowRadius uShadowStrength uFog");
-    this.water=program(g,WATER_VS,WATER_FS,atm+" uOffset uVP uEye uLight uDirect uAmbient uOrigin uTime uFog");
+      " uOffset uRot uVP uTiles uShadow uLightVP uEye uLight uDirect uAmbient uShadowPixel uShadowRadius uShadowStrength uFog "+CLOUD_RECEIVER_UNIFORMS);
+    this.water=program(g,WATER_VS,WATER_FS,atm+" uOffset uVP uEye uLight uDirect uAmbient uOrigin uTime uFog "+CLOUD_RECEIVER_UNIFORMS+" uCloudEnv");
     this.depth=program(g,SIMPLE_VS,DEPTH_FS,"uOffset uRot uVP");
-    this.line=program(g,SIMPLE_VS,LINE_FS,"uOffset uRot uVP");
+    this.line=program(g,OUTLINE_VS,LINE_FS,"uOffset uRot uVP uSize");
     this.mesher=new Mesher(); this.v=mat();this.p=mat();this.vp=mat();
     this.lv=mat();this.lp=mat();this.lvp=mat();this.fr=new Float32Array(24);this.lfr=new Float32Array(24);
     this.skyVao=g.createVertexArray();
@@ -1973,6 +3222,8 @@ class Renderer {
     g.bindTexture(g.TEXTURE_2D,null);
     g.clearColor(.05,.08,.11,1);g.clearDepth(1);
     g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.enable(g.CULL_FACE);
+    this.clouds=new CloudRenderer(this);
+    this.fishDraw=new FishRenderer(this);
   }
   makeOutline() {
     const g=this.gl, points=[];
@@ -2033,6 +3284,7 @@ class Renderer {
     const g=this.gl,u=p.u;
     g.uniform3fv(u.uHorizon,s.horizon);g.uniform3fv(u.uZenith,s.zenith);
     g.uniform3fv(u.uSun,s.sun);g.uniform1f(u.uTwilight,s.twilight);g.uniform1f(u.uUnder,under);
+    g.uniform1f(u.uCloudCover,this.clouds.cover);
   }
   draw(sim,stream,cam,hit,distance,now) {
     this.resize();
@@ -2041,6 +3293,7 @@ class Renderer {
     const eye=[cam.x-ox,cam.y,cam.z-oz],sun=daylight(sim.phase);
     const water=sim.w.surface(cam.x,cam.y,cam.z,0);
     const under=water&&water.y>cam.y+.013?1:0;
+    this.clouds.prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under);
     view(this.v,cam.r,cam.u,cam.f.map(x=>-x),eye);
     perspective(this.p,tan,aspect,.055,Math.hypot(distance+18,H*EDGE)+12);
     mul(this.vp,this.p,this.v);planes(this.fr,this.vp);
@@ -2113,6 +3366,7 @@ class Renderer {
     this.atmosphere(this.sky,sun,under);
     g.uniform3fv(this.sky.u.uF,cam.f);g.uniform3fv(this.sky.u.uR,cam.r);g.uniform3fv(this.sky.u.uU,cam.u);
     g.uniform2f(this.sky.u.uScale,tan*aspect,tan);g.uniform1f(this.sky.u.uStars,sun.stars);
+    this.clouds.bind(this.sky);
     g.bindVertexArray(this.skyVao);g.drawArrays(g.TRIANGLES,0,3);g.bindVertexArray(null);
     g.enable(g.DEPTH_TEST);g.enable(g.CULL_FACE);g.depthMask(true);
     const lit=p=>{
@@ -2120,6 +3374,7 @@ class Renderer {
       this.atmosphere(p,sun,under);g.uniformMatrix4fv(u.uVP,false,this.vp);
       g.uniform3fv(u.uEye,eye);g.uniform3fv(u.uLight,sun.light);
       g.uniform3fv(u.uDirect,sun.direct);g.uniform3fv(u.uAmbient,sun.ambient);g.uniform1f(u.uFog,distance-1);
+      this.clouds.bind(p);
     };
     g.useProgram(this.solid.p);lit(this.solid);
     const u=this.solid.u;
@@ -2130,6 +3385,7 @@ class Renderer {
     g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,this.shadowTex);
     g.uniform1i(u.uTiles,0);g.uniform1i(u.uShadow,1);
     draw(this.solid,solids,true);
+    this.fishDraw.draw(sim,this,eye,ox,oz,sun,under,distance,shadow,sr);
 
     if(liquids.length) {
       liquids.sort((a,b)=>b.sort-a.sort);
@@ -2142,10 +3398,21 @@ class Renderer {
       g.depthMask(true);g.disable(g.BLEND);g.enable(g.CULL_FACE);
     }
     if(hit) {
-      const v=hit.ship, line=this.line;
-      const p=v?v.world(hit.x*EDGE,hit.y*EDGE,hit.z*EDGE):[hit.x*EDGE,hit.y*EDGE,hit.z*EDGE];
+      const line=this.line,v=hit.ship;
+      let p,c=v?.c??1,s=v?.s??0,size=[EDGE,EDGE,EDGE];
+      if(hit.fish) {
+        const f=fishDisplay(hit.fish,clamp(sim.fish.acc/FISH_TICK,0,1),sim.w.clock);
+        c=Math.cos(f.yaw);s=Math.sin(f.yaw);size=[.285,.19,.12];
+        const along=-.02-size[0]/2,side=-size[2]/2;
+        p=[f.x+c*along-s*side,f.y-size[1]/2,f.z+s*along+c*side];
+      } else {
+        p=v?v.world(hit.x*EDGE,hit.y*EDGE,hit.z*EDGE):
+          [hit.x*EDGE,hit.y*EDGE,hit.z*EDGE];
+        if(hit.water) size[1]=hit.water/8*EDGE;
+      }
       g.useProgram(line.p);g.uniformMatrix4fv(line.u.uVP,false,this.vp);
-      g.uniform3f(line.u.uOffset,p[0]-ox,p[1],p[2]-oz);g.uniform2f(line.u.uRot,v?.c??1,v?.s??0);
+      g.uniform3f(line.u.uOffset,p[0]-ox,p[1],p[2]-oz);
+      g.uniform2f(line.u.uRot,c,s);g.uniform3fv(line.u.uSize,size);
       g.bindVertexArray(this.outline.vao);g.depthMask(false);
       g.drawArrays(g.LINES,0,this.outline.n);g.depthMask(true);g.bindVertexArray(null);
     }
@@ -2328,7 +3595,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=1;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=2;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -2398,8 +3665,11 @@ function encodeGame(game) {
     chargeSave(budget,map.size);
     for(const items of map.values()) chargeSave(budget,items.size);
   }
+  chargeSave(budget,s.fish.entities.size+s.fish.regions.size);
   const text=JSON.stringify({
     format:SAVE_FORMAT,version:SAVE_VERSION,
+    settings:{viewDistance:game.settings.viewDistance},
+    weather:s.weather.snapshot(),fish:s.fish.snapshot(),
     world:{...w.editSnapshot(),clock:w.clock},
     player:{x:p.x,y:p.y,z:p.z,vy:p.vy,ground:p.ground,swim:p.swim,
       yaw:s.yaw,pitch:s.pitch,rider:link(p.rider),driver:link(p.driver),seat:p.seat},
@@ -2466,7 +3736,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK(a.version===SAVE_VERSION,`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK(a.version===1||a.version===SAVE_VERSION,`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.generatorVersion===GENERATOR_VERSION&&w.blockEdge===EDGE,
@@ -2475,6 +3745,7 @@ function decodeGame(text) {
     saveNum(w.clock,0,Number.MAX_SAFE_INTEGER),"Invalid seed or world clock.");
 
   const budget={left:SAVE_ENTRIES};
+  const enhancements=readEnhancements(a,budget);
   const solids=readGroups(w.solids,"solid edits",budget,e=>{
     saveOK(saveObject(e)&&saveInt(e.base,0,blocks.length-1)&&saveInt(e.id,0,blocks.length-1)&&
       saveBool(e.placed)&&(!e.placed||e.id!==B.AIR),"Invalid block edit.");
@@ -2503,12 +3774,12 @@ function decodeGame(text) {
   saveOK(saveNum(t.phase,0,1)&&t.phase<1&&saveNum(t.fluidTime,-EPS,1/12)&&
     saveNum(t.boatTime,-EPS,1/60),"Invalid simulation timing.");
 
-  saveOK(Array.isArray(inv.counts)&&inv.counts.length<blocks.length,"Invalid inventory.");
+  saveOK(Array.isArray(inv.counts)&&inv.counts.length<=ITEM_TYPE_COUNT,"Invalid inventory.");
   const counts=new Map();
   for(const row of inv.counts) {
     saveOK(Array.isArray(row)&&row.length===2,"Invalid inventory entry.");
     const [id,n]=row;
-    saveOK(saveInt(id,1,blocks.length-1)&&saveInt(n,0,Number.MAX_SAFE_INTEGER)&&!counts.has(id),
+    saveOK(isItem(id)&&(a.version!==1||id<blocks.length)&&saveInt(n,0,Number.MAX_SAFE_INTEGER)&&!counts.has(id),
       "Invalid or duplicate inventory entry.");
     counts.set(id,n);
   }
@@ -2533,7 +3804,7 @@ function decodeGame(text) {
   }
 
   return {seed:w.seed,clock:w.clock,solids,water,player:p,timing:t,counts,selected:inv.selected,
-    ships,todo,edges,currents,loaded,turn:f.turn,cursor:f.cursor};
+    ships,todo,edges,currents,loaded,turn:f.turn,cursor:f.cursor,...enhancements};
 }
 
 // Browser adapter: pointer lock, HUD, save files and the local checkpoint.
@@ -2544,10 +3815,24 @@ let invShown=-1,noticeShown=-1,noticeUntil=0;
 const CHECKPOINT_MS=30_000;
 let localDB=null,localReady=false,head=null,savingLocal=false,saveAgain=false;
 
-function distance() {return Number($("distance").value);}
+function distance() {
+  return session?.settings.viewDistance??Number($("distance").value);
+}
+$("distance").value=String(readViewPreference());
+$("distance").onchange=()=>{
+  const n=Number($("distance").value);
+  if(!VIEW_DISTANCES.includes(n)||busy) return;
+  rememberViewPreference(n);
+  if(session) {
+    session.settings.viewDistance=n;
+    stream.focus(sim.p,n);
+    void saveLocal();
+  }
+};
 function status(text) {$("status").textContent=text;}
 function checkpointNote(text) {$("checkpointNote").textContent=text;}
 function controls() {
+  $("distance").disabled=busy||!running;
   for(const k of ["play","dragPlay","generate","exportSave","importSave","resumeSave"])
     $(k).disabled=busy||!running;
 }
@@ -2576,6 +3861,7 @@ function buildSession(seed,saved=null) {
   const w=new World(seed),f=new Fluid(w),boats=new Fleet(w);
   const s=new Simulation(w,f,boats),st=new Streamer(w,renderer);
   const g={world:w,fluid:f,fleet:boats,sim:s,stream:st,restored:!!saved,
+    settings:{viewDistance:saved?.viewDistance??Number($("distance").value)},
     resumeCurrents:saved?.currents??new Map(),played:false,checkpointAt:Infinity,
     owner:Date.now().toString(36)+"-"+Math.random().toString(36).slice(2),replaceOwner:undefined};
   const priming=saved?.loaded;
@@ -2609,13 +3895,16 @@ function buildSession(seed,saved=null) {
         rider:p.rider===null?null:boats.ships[p.rider],driver:p.driver===null?null:boats.ships[p.driver]};
       s.yaw=p.yaw;s.pitch=p.pitch;s.phase=t.phase;s.fluidTime=t.fluidTime;s.boatTime=t.boatTime;
       s.inv.counts=saved.counts;s.inv.selected=saved.selected;
+      s.weather=new Weather(seed,saved.weatherSeed);
+      if(saved.fish) s.fish.restore(saved.fish);
       s.say("Save restored.");
     } else {
       s.say(w.gen.camp.shoreX===null?"Six helms on the cabin bench.":
         "Six helms inside · the path points toward the coast.");
     }
     st.prime(s.p,!saved);
-    st.focus(s.p,distance());f.focus(s.p);
+    s.fish.refreshActive();
+    st.focus(s.p,g.settings.viewDistance);f.focus(s.p);
     return g;
   } catch(e) {
     disposeSession(g);
@@ -2633,6 +3922,8 @@ function installSession(g,message) {
   if(old) disposeSession(old);
   last=readAt=0;invShown=noticeShown=-1;
   $("seed").value=world.seed;$("play").textContent=g.restored?"Resume":"Play";
+  $("distance").value=String(g.settings.viewDistance);
+  rememberViewPreference(g.settings.viewDistance);
   status(message);
   hud(performance.now(),null);
 }
@@ -2869,18 +4160,18 @@ function hotbar(){
   const sel=stock.findIndex(([id])=>id===inv.selected);
   el.replaceChildren();
   if(sel<0) {
-    const msg=document.createElement("div");msg.className="chip";msg.textContent="Left click to collect a block.";
+    const msg=document.createElement("div");msg.className="chip";msg.textContent="Left click to collect blocks, water, or fish.";
     el.append(msg);$("held").textContent="";return;
   }
-  $("held").textContent=`${blocks[inv.selected].name} × ${stock[sel][1]}${isHullPart(inv.selected)?" · Hull part":""}`;
+  $("held").textContent=`${itemName(inv.selected)} × ${itemCount(inv.selected,stock[sel][1])}${inv.selected===WATER_ITEM?" blocks":isFishItem(inv.selected)?" · Right click into water":isHullPart(inv.selected)?" · Hull part":""}`;
   const start=stock.length>9?clamp(sel-4,0,stock.length-9):0;
   for(const [id,n] of stock.slice(start,start+9)){
     const s=document.createElement("div"),icon=document.createElement("canvas"),count=document.createElement("span");
-    s.className="slot"+(id===inv.selected?" active":"");s.title=blocks[id].name;
+    s.className="slot"+(id===inv.selected?" active":"");s.title=itemName(id);
     icon.width=icon.height=TILE;
     const ctx=icon.getContext("2d");
-    if(ctx)ctx.putImageData(new ImageData(new Uint8ClampedArray(tiles[blocks[id].faces[4]]),TILE,TILE),0,0);
-    count.className="count";count.textContent=n;s.append(icon,count);el.append(s);
+    if(ctx)ctx.putImageData(new ImageData(itemPixels(id),TILE,TILE),0,0);
+    count.className="count";count.textContent=itemCount(id,n);s.append(icon,count);el.append(s);
   }
 }
 function hud(now,hit) {
@@ -2888,8 +4179,12 @@ function hud(now,hit) {
   if(noticeShown!==sim.noticeVersion) {
     noticeShown=sim.noticeVersion;noticeUntil=now+3450;$("notice").textContent=sim.notice;
   } else if(now>=noticeUntil&&$("notice").textContent)$("notice").textContent="";
-  const label=hit?blocks[hit.id].name+(hit.ship?hit.id===B.HELM?
-    (hit.ship.primaryHelm===key3(hit.x,hit.y,hit.z)?" · F to use":" · spare helm"):hit.ship.moored?" · moored":" · afloat":""):"";
+  const label=hit?hit.fish?
+    itemName(hit.id)+" · Left click to collect":hit.water?
+    `Water · ${itemCount(WATER_ITEM,hit.water)} block · Left click to collect`:
+    blocks[hit.id].name+(hit.ship?hit.id===B.HELM?
+    (hit.ship.primaryHelm===key3(hit.x,hit.y,hit.z)?" · F to use":" · spare helm"):
+    hit.ship.moored?" · moored":" · afloat":""):"";
   if($("target").textContent!==label)$("target").textContent=label;
   if(now<readAt)return;
   readAt=now+160;
