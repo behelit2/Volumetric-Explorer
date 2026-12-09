@@ -74,7 +74,14 @@ kbd{font:11px ui-monospace,monospace;color:var(--ink);padding:.12em .34em;backgr
       </select>
       <button id="play" type="button">Play</button><button id="dragPlay" type="button">Drag to look</button>
     </div>
+    <div class="row" role="group" aria-label="Saved games">
+      <button id="exportSave" type="button">Export save&hellip;</button>
+      <button id="importSave" type="button">Import save&hellip;</button>
+      <button id="resumeSave" type="button" hidden>Resume local checkpoint</button>
+      <input id="saveFile" type="file" accept=".json,application/json" hidden>
+    </div>
     <output id="status" aria-live="polite">Preparing the coast&hellip;</output>
+    <p id="checkpointNote" class="help muted" aria-live="polite">Checking local save storage&hellip;</p>
     <p class="help muted">
       <kbd>WASD</kbd> move &nbsp; <kbd>Space</kbd> jump/swim up &nbsp; <kbd>C</kbd> dive &nbsp; <kbd>Shift</kbd> run<br>
       Left click collect &middot; Right click place &middot; <kbd>Shift</kbd> + right click place wood above water<br>
@@ -93,6 +100,7 @@ const $ = id => document.getElementById(id);
 const canvas = $("scene");
 const DEFAULT_SEED = "Timberline", GENERATOR_VERSION = 3;
 // tidelands-patch: distant-vegetation-and-directed-helm-v2
+// tidelands-patch: cabin-lod-and-saves-v1
 // World units are for cameras, people, speeds and boats. Voxel indices are integers.
 const EDGE = .5, HALF = EDGE / 2, N = 16, LEVELS = 14, H = N * LEVELS;
 const SUB = N * EDGE, CHUNK = 16, CN = CHUNK / EDGE;
@@ -398,6 +406,13 @@ class Generator {
     this.camp=this.chooseCamp();
     this.stamps=new Map();
     this.cabin();
+    this.cabinTiles=new Set(Array.from(this.stamps.keys(),k=>{
+      const [cx,cz]=k.split(",").map(Number);
+      return key2(Math.floor(cx/2),Math.floor(cz/2));
+    }));
+  }
+  cabinTile(cx,cz) {
+    return this.cabinTiles.has(key2(Math.floor(cx/2),Math.floor(cz/2)));
   }
   region(rx,rz) {
     const k=key2(rx,rz);
@@ -1438,12 +1453,16 @@ class Mesher {
     this.data=new MeshData(); this.pad=new Uint8Array(PAD**3); this.water=new Uint8Array(PAD**3);
   }
   fill(world,c,sy,wantWater) {
-    const x0=c.cx*N,z0=c.cz*N,y0=sy*N;
-    const table=[];
-    for(let dz=-1;dz<=1;dz++) for(let dx=-1;dx<=1;dx++)
-      table.push(world.cols.get(key2(c.cx+dx,c.cz+dz)));
+    const x0=c.cx*N,z0=c.cz*N,y0=sy*N,table=[];
+    for(let dz=-1;dz<=1;dz++) for(let dx=-1;dx<=1;dx++) {
+      const cx=c.cx+dx,cz=c.cz+dz,k=key2(cx,cz);
+      const col=world.cols.get(k),cabin=!col&&world.gen.cabinTile(cx,cz);
+      table.push({col,stamp:cabin?world.gen.stamps.get(k):null,
+        edits:cabin?world.edits.get(k):null,
+        wet:cabin&&wantWater?world.wetEdits.get(k):null});
+    }
     for(let z=-1;z<=N;z++) for(let x=-1;x<=N;x++) {
-      const col=table[(z<0?0:z>=N?6:3)+(x<0?0:x>=N?2:1)];
+      const {col,stamp,edits,wet}=table[(z<0?0:z>=N?6:3)+(x<0?0:x>=N?2:1)];
       const ghost=col?null:world.gen.profile((x0+x+.5)*EDGE,(z0+z+.5)*EDGE);
       let p=x+1+(z+1)*PZ;
       for(let y=-1;y<=N;y++,p+=PY) {
@@ -1452,8 +1471,12 @@ class Mesher {
         else if(wy>=H) {this.pad[p]=0; if(wantWater) this.water[p]=0;}
         else if(col) {this.pad[p]=get(col.b,i); if(wantWater) this.water[p]=get(col.w,i);}
         else {
-          this.pad[p]=wy<ghost.g?(wy===ghost.g-1?ghost.top:B.STONE):0;
-          if(wantWater) this.water[p]=wy>=ghost.g?clamp(ghost.w-wy*8,0,8):0;
+          // At a detail/proxy seam, read the same cabin overrides on both sides.
+          const id=edits?.get(i)?.id??stamp?.get(i)??
+            (wy<ghost.g?(wy===ghost.g-1?ghost.top:B.STONE):0);
+          this.pad[p]=id;
+          if(wantWater) this.water[p]=id?0:
+            (wet?.get(i)??(wy>=ghost.g?clamp(ghost.w-wy*8,0,8):0));
         }
       }
     }
@@ -1510,6 +1533,7 @@ class Mesher {
     const gen=world.gen,D=CN+2,A=D*D,x0=tx*CN,z0=tz*CN;
     const g=new Array(A),exact=new Array(A),coarse=new Array(A);
     const promote=new Uint8Array(A),fine=new Uint8Array(A);
+    const changed=new Uint8Array(A),overrides=new Map();
     const vox=(this.farPlants??=new Uint8Array(A*H)),cells=[];
     vox.fill(0);
 
@@ -1519,9 +1543,15 @@ class Mesher {
       const a=x-((x-1)&1),b=z-((z-1)&1);
       return a+1+(b+1)*D;
     };
+    const emit=(x,y,z,dx,dy,dz,f,tex,tint)=>{
+      if(d.si+4*SOL>d.s.length) {
+        flushSolids(d.s,d.si);
+        d.si=0;
+      }
+      d.solid(x,y,z,dx,dy,dz,f,tex,tint);
+    };
 
-    // Use the same plants as detailed columns, with a one-voxel halo.
-    // Only voxels inside this tile will be drawn by this tile.
+    // Rebuild vegetation with the same one-voxel halo as before.
     gen.plants(x0-1,z0-1,(wx,y,wz,id)=>{
       const x=wx-x0,z=wz-z0;
       if(x<-1||x>CN||z<-1||z>CN||y<0||y>=H) return;
@@ -1533,18 +1563,39 @@ class Mesher {
       if(x>0&&x<CN-1&&z>0&&z<CN-1) promote[group(x,z)]=1;
     },D);
 
-    // Apply edits after generation so removing an overlapping plant voxel
-    // cannot reveal a different plant that lost the original placement.
     if(world.edits.size) for(const j of cells) {
       const y=(j/A)|0,i=j-y*A,x=i%D-1,z=((i/D)|0)-1;
       const edit=world.blockEdit(x0+x,y,z0+z);
       if(edit&&edit.id!==vox[j]) vox[j]=0;
     }
 
+    // Cabin stamps override terrain and plants. Player edits override stamps.
+    // Keep AIR entries: zero is an override, not a missing entry.
+    for(let cz=section(z0-1);cz<=section(z0+CN);cz++)
+    for(let cx=section(x0-1);cx<=section(x0+CN);cx++) {
+      if(!gen.cabinTile(cx,cz)) continue;
+      const k=key2(cx,cz);
+      const overlay=(entries,edits)=>{
+        if(!entries) return;
+        for(const [p,value] of entries) {
+          const x=cx*N+(p&15)-x0,z=cz*N+((p>>4)&15)-z0;
+          if(x<-1||x>CN||z<-1||z>CN) continue;
+          const i=x+1+(z+1)*D;
+          changed[i]=1;
+          overrides.set(i+(p>>8)*A,edits?value.id:value);
+        }
+      };
+      overlay(gen.stamps.get(k),false);
+      overlay(world.edits.get(k),true);
+    }
+    if(overrides.size) for(let z=0;z<CN;z++) for(let x=0;x<CN;x++) {
+      const i=x+1+(z+1)*D;
+      if(changed[i]||changed[i-1]||changed[i+1]||changed[i-D]||changed[i+D])
+        promote[group(x,z)]=1;
+    }
+
     for(let z=-1;z<=CN;z++) for(let x=-1;x<=CN;x++) {
       const i=x+1+(z+1)*D;
-      // Keep the original fine perimeter and use exact heights under plants.
-      // Promote whole 2x2 groups so coarse terrain tops stay contiguous.
       fine[i]=x<=0||z<=0||x>=CN-1||z>=CN-1||promote[group(x,z)];
       if(fine[i]) g[i]=exactAt(x,z,i);
       else {
@@ -1553,21 +1604,63 @@ class Mesher {
       }
     }
 
+    const at=(i,y)=>{
+      if(y<0) return B.BASALT;
+      if(y>=H) return B.AIR;
+      const j=i+y*A;
+      if(changed[i]) {
+        const id=overrides.get(j);
+        if(id!==undefined) return id;
+      }
+      const p=g[i];
+      return y<p.g?(y===p.g-1?p.top:B.STONE):vox[j];
+    };
+    const sides=[[0,1],[1,-1],[4,D],[5,-D]];
+
     for(let z=0;z<CN;z++) for(let x=0;x<CN;x++) {
       const i=x+1+(z+1)*D,p=g[i],side=fine[i]?1:2;
       const top=fine[i]||((x&1)&&(z&1)),faces=blocks[p.top].faces;
       const tone=247+hash(x0+x,0,z0+z,293)%8;
       const depth=clamp(Math.round((p.w/8-p.g)*EDGE*24),14,255);
       if(top) {
-        d.solid(x,p.g-1,z,side,1,side,2,faces[2],tone);
+        // Edited/stamped columns emit their ground and structure together below.
+        if(!changed[i]) emit(x,p.g-1,z,side,1,side,2,faces[2],tone);
         if(p.w) d.water(x*8,p.w,z*8,side*8,side*8,2,p.w,p.fx,p.fz,depth,depth<43?90:0);
       }
-      for(const [f,off] of [[0,1],[1,-1],[4,D],[5,-D]]) {
+      for(const [f,off] of sides) {
         const q=g[i+off];
-        if(q.g<p.g)
-          d.solid(x,q.g,z,1,p.g-q.g,1,f,p.g-q.g>5?stone:faces[f],tone-9);
+        if(!changed[i]) {
+          if(changed[i+off]) {
+            // Emit the terrain faces exposed by a cut in the adjoining column.
+            for(let lo=0;lo<p.g;) {
+              if(at(i+off,lo)) {lo++;continue;}
+              let hi=lo+1;
+              while(hi<p.g&&!at(i+off,hi)) hi++;
+              emit(x,lo,z,1,hi-lo,1,f,hi-lo>5?stone:faces[f],tone-9);
+              lo=hi;
+            }
+          } else if(q.g<p.g) {
+            emit(x,q.g,z,1,p.g-q.g,1,f,p.g-q.g>5?stone:faces[f],tone-9);
+          }
+        }
         const low=Math.max(q.g*8,q.w,p.g*8);
         if(p.w>low) d.water(x*8,low,z*8,8,8,f,p.w,p.fx,p.fz,depth,104);
+      }
+    }
+
+    if(overrides.size) for(let z=0;z<CN;z++) for(let x=0;x<CN;x++) {
+      const i=x+1+(z+1)*D;
+      if(!changed[i]) continue;
+      for(let y=0;y<H;y++) {
+        const id=at(i,y);
+        if(!id) continue;
+        const bow=id===B.HELM?world.blockEdit(x0+x,y,z0+z)?.bow:null;
+        const faces=HELM_FACES[bow]||blocks[id].faces;
+        const tint=240+hash(x0+x,y,z0+z,911)%16;
+        for(let f=0;f<6;f++) {
+          const [dx,dy,dz]=ADJ[f];
+          if(!at(i+dx+dz*D,y+dy)) emit(x,y,z,1,1,1,f,faces[f],tint);
+        }
       }
     }
 
@@ -1575,16 +1668,11 @@ class Mesher {
       const id=vox[j];
       if(!id) continue;
       const y=(j/A)|0,i=j-y*A,x=i%D-1,z=((i/D)|0)-1;
-      if(x<0||x>=CN||z<0||z>=CN) continue;
+      if(changed[i]||x<0||x>=CN||z<0||z>=CN) continue;
       const tint=240+hash(x0+x,y,z0+z,911)%16,faces=blocks[id].faces;
       for(let f=0;f<6;f++) {
-        const [dx,dy,dz]=ADJ[f],q=i+dx+dz*D,ny=y+dy;
-        if(ny<g[q].g||(ny<H&&vox[q+ny*A])) continue;
-        if(d.si+4*SOL>d.s.length) {
-          flushSolids(d.s,d.si);
-          d.si=0;
-        }
-        d.solid(x,y,z,1,1,1,f,faces[f],tint);
+        const [dx,dy,dz]=ADJ[f];
+        if(!at(i+dx+dz*D,y+dy)) emit(x,y,z,1,1,1,f,faces[f],tint);
       }
     }
     return d;
@@ -2134,15 +2222,27 @@ class Streamer {
     if(p.initial) p.c.initial--;
     this.ready(p.c.tile);
   }
-  prime(p) {
+  prime(p,includeCamp=true) {
     const set=new Map();
     const take=(cx,cz)=>{
       const x=Math.floor(cx/2),z=Math.floor(cz/2);
       set.set(key2(x,z),[x,z]);
     };
-    for(const k of this.w.gen.stamps.keys()) take(...k.split(",").map(Number));
+    if(includeCamp)
+      for(const k of this.w.gen.stamps.keys()) take(...k.split(",").map(Number));
     const cx=section(voxel(p.x)),cz=section(voxel(p.z));
     for(let z=-1;z<=1;z++) for(let x=-1;x<=1;x++) take(cx+x,cz+z);
+
+    // Prime collision columns around an occupied vessel as well as the player.
+    const ship=p.driver||p.rider;
+    if(ship) {
+      take(section(voxel(ship.x)),section(voxel(ship.z)));
+      for(const q of ship.list) {
+        const [x,,z]=ship.world((q.x+.5)*EDGE,q.y*EDGE,(q.z+.5)*EDGE);
+        for(const dx of [-EDGE,EDGE]) for(const dz of [-EDGE,EDGE])
+          take(section(voxel(x+dx)),section(voxel(z+dz)));
+      }
+    }
     for(const [x,z] of set.values()) for(let j=0;j<2;j++) for(let i=0;i<2;i++) this.load(x*2+i,z*2+j);
     for(const job of this.pending.values()) this.build(job);
   }
@@ -2227,12 +2327,230 @@ class Streamer {
   }
 }
 
-// Browser adapter: pointer lock and drag fallback, HUD, fixed time step.
+// Portable save format. Procedural terrain and renderer resources are never saved.
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=1;
+const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
+const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
+const SAVE_PACKED=N*N*H-1;
+const saveNum=(v,a,b)=>Number.isFinite(v)&&v>=a&&v<=b;
+const saveInt=(v,a,b)=>Number.isSafeInteger(v)&&v>=a&&v<=b;
+const saveObject=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+const saveBool=v=>typeof v==="boolean";
+const saveBow=v=>v===0||v===1||v===4||v===5;
+const liveCurrent=(clock,r)=>(clock-r.time)*.66<1;
+function saveOK(ok,message) {
+  if(!ok) throw new Error(message);
+}
+function chargeSave(budget,n) {
+  budget.left-=n;
+  saveOK(budget.left>=0,"The save has too many world or fluid records.");
+}
+function saveColumnKey(k) {
+  if(typeof k!=="string"||k.length>32) return false;
+  const parts=k.split(",");
+  if(parts.length!==2) return false;
+  const [x,z]=parts.map(Number);
+  return saveInt(x,-SAVE_SECTION,SAVE_SECTION)&&saveInt(z,-SAVE_SECTION,SAVE_SECTION)&&key2(x,z)===k;
+}
+const packGroups=map=>Array.from(map,([k,items])=>[k,[...items]]);
+
+// readValue is null for ordered sets of packed indices.
+function readGroups(rows,label,budget,readValue=null,max=SAVE_PACKED+1) {
+  saveOK(Array.isArray(rows),`Missing or invalid ${label}.`);
+  chargeSave(budget,rows.length);
+  const result=new Map();
+  for(const row of rows) {
+    saveOK(Array.isArray(row)&&row.length===2,`Invalid ${label} column.`);
+    const [k,list]=row;
+    saveOK(saveColumnKey(k)&&!result.has(k)&&Array.isArray(list)&&list.length<=max,
+      `Invalid or duplicate ${label} column.`);
+    chargeSave(budget,list.length);
+    const items=readValue?new Map():new Set();
+    for(const item of list) {
+      const i=readValue?(Array.isArray(item)&&item.length===2?item[0]:-1):item;
+      saveOK(saveInt(i,0,SAVE_PACKED)&&!items.has(i),`Invalid or duplicate cell in ${label}.`);
+      if(readValue) items.set(i,readValue(item[1]));
+      else items.add(i);
+    }
+    result.set(k,items);
+  }
+  return result;
+}
+
+function encodeGame(game) {
+  const {world:w,fluid:f,fleet,sim:s,resumeCurrents}=game,p=s.p;
+  const ids=new Map(fleet.ships.map((v,i)=>[v,i]));
+  const link=v=>{
+    if(!v) return null;
+    saveOK(ids.has(v),"The player refers to a missing ship.");
+    return ids.get(v);
+  };
+  const currents=new Map(),budget={left:SAVE_ENTRIES};
+  const keep=(k,records)=>{
+    const live=new Map();
+    for(const [i,r] of records) if(liveCurrent(w.clock,r)) live.set(i,r);
+    if(live.size) currents.set(k,live);
+  };
+  for(const [k,records] of resumeCurrents) keep(k,records);
+  for(const [k,c] of w.cols) keep(k,c.ripples);
+  chargeSave(budget,w.cols.size);
+  for(const map of [w.edits,w.wetEdits,f.todo,f.edges,currents]) {
+    chargeSave(budget,map.size);
+    for(const items of map.values()) chargeSave(budget,items.size);
+  }
+  const text=JSON.stringify({
+    format:SAVE_FORMAT,version:SAVE_VERSION,
+    world:{...w.editSnapshot(),clock:w.clock},
+    player:{x:p.x,y:p.y,z:p.z,vy:p.vy,ground:p.ground,swim:p.swim,
+      yaw:s.yaw,pitch:s.pitch,rider:link(p.rider),driver:link(p.driver),seat:p.seat},
+    timing:{phase:s.phase,fluidTime:s.fluidTime,boatTime:s.boatTime},
+    inventory:{counts:[...s.inv.counts],selected:s.inv.selected},
+    // Array indices are save-local ship IDs; order also preserves fleet stepping order.
+    ships:fleet.ships.map(v=>({
+      x:v.x,y:v.y,z:v.z,px:v.px,pz:v.pz,yaw:v.yaw,
+      vx:v.vx,vy:v.vy,vz:v.vz,turn:v.turn,moored:v.moored,aground:v.aground,
+      primaryHelm:v.primaryHelm,cells:[...v.cells.values()]
+    })),
+    fluid:{turn:f.turn,cursor:f.cursor,todo:packGroups(f.todo),edges:packGroups(f.edges),
+      currents:packGroups(currents),loaded:[...w.cols.keys()]}
+  });
+  const blob=new Blob([text],{type:"application/json"});
+  saveOK(blob.size<=SAVE_BYTES,"The save exceeds the 32 MiB file limit.");
+  return {text,blob};
+}
+
+function readSavedShip(v) {
+  saveOK(saveObject(v)&&Array.isArray(v.cells)&&v.cells.length>=1&&v.cells.length<=MAX_HULL,
+    "Invalid ship or hull size.");
+  saveOK([v.x,v.y,v.z].every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
+    [v.px,v.pz].every(n=>saveNum(n,HALF,24*HALF))&&
+    saveNum(v.yaw,-1e9,1e9)&&saveNum(v.vx,-5.6,5.6)&&saveNum(v.vz,-5.6,5.6)&&
+    saveNum(v.vy,-8,5)&&saveNum(v.turn,-1.35,1.35)&&saveBool(v.moored)&&saveBool(v.aground),
+    "Invalid ship position or motion.");
+
+  const cells=new Map(),lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+  let hasHelm=false;
+  for(const q of v.cells) {
+    saveOK(saveObject(q)&&saveInt(q.id,1,blocks.length-1)&&isHullPart(q.id),
+      "Invalid hull material.");
+    const xyz=[q.x,q.y,q.z];
+    saveOK(xyz.every(n=>saveInt(n,-SAVE_COORD/EDGE,SAVE_COORD/EDGE)),
+      "Invalid hull coordinates.");
+    const k=key3(...xyz),helm=q.id===B.HELM;
+    saveOK(!cells.has(k)&&(helm?saveBow(q.bow):q.bow===undefined),
+      "Invalid or duplicate hull cell.");
+    for(let i=0;i<3;i++) {lo[i]=Math.min(lo[i],xyz[i]);hi[i]=Math.max(hi[i],xyz[i]);}
+    const cell={x:q.x,y:q.y,z:q.z,id:q.id};
+    if(helm) {cell.bow=q.bow;hasHelm=true;}
+    cells.set(k,cell);
+  }
+  saveOK(hi[0]-lo[0]<24&&hi[1]-lo[1]<18&&hi[2]-lo[2]<24,"Hull exceeds its size limit.");
+  saveOK(v.primaryHelm===null?!hasHelm:
+    (typeof v.primaryHelm==="string"&&cells.get(v.primaryHelm)?.id===B.HELM),
+    "A ship's primary helm is missing or invalid.");
+  const [first,cell]=cells.entries().next().value,seen=new Set([first]),todo=[cell];
+  for(let i=0;i<todo.length;i++) {
+    const q=todo[i];
+    for(const [dx,dy,dz] of ADJ) {
+      const k=key3(q.x+dx,q.y+dy,q.z+dz);
+      if(!seen.has(k)&&cells.has(k)) {seen.add(k);todo.push(cells.get(k));}
+    }
+  }
+  saveOK(seen.size===cells.size,"A saved hull is disconnected.");
+  return {record:v,cells};
+}
+
+function decodeGame(text) {
+  saveOK(typeof text==="string"&&text.length<=SAVE_BYTES,"Missing or oversized save data.");
+  let a;
+  try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
+  catch(_) {throw new Error("The file is not valid JSON.");}
+  saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
+  saveOK(a.version===SAVE_VERSION,`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
+  saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
+  saveOK(w.generatorVersion===GENERATOR_VERSION&&w.blockEdge===EDGE,
+    "This save uses an incompatible terrain generator or block size.");
+  saveOK(typeof w.seed==="string"&&w.seed.length>0&&w.seed.length<=64&&
+    saveNum(w.clock,0,Number.MAX_SAFE_INTEGER),"Invalid seed or world clock.");
+
+  const budget={left:SAVE_ENTRIES};
+  const solids=readGroups(w.solids,"solid edits",budget,e=>{
+    saveOK(saveObject(e)&&saveInt(e.base,0,blocks.length-1)&&saveInt(e.id,0,blocks.length-1)&&
+      saveBool(e.placed)&&(!e.placed||e.id!==B.AIR),"Invalid block edit.");
+    const helm=e.placed&&e.id===B.HELM;
+    saveOK(helm?saveBow(e.bow):e.bow===undefined,"Invalid placed helm orientation.");
+    const edit={base:e.base,id:e.id,placed:e.placed};
+    if(helm) edit.bow=e.bow;
+    return edit;
+  });
+  const water=readGroups(w.water,"water edits",budget,n=>{
+    saveOK(saveInt(n,0,8),"Invalid water level.");
+    return n;
+  });
+
+  saveOK(Array.isArray(a.ships)&&a.ships.length<=MAX_SHIPS,"Invalid fleet size.");
+  const ships=a.ships.map(readSavedShip);
+  const shipLink=v=>v===null||saveInt(v,0,ships.length-1);
+  saveOK([p.x,p.z].every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
+    saveNum(p.y,-EDGE,H*EDGE+96)&&saveNum(p.vy,-24,8)&&saveNum(p.yaw,-TAU,TAU)&&
+    saveNum(p.pitch,-1.55,1.55)&&saveBool(p.ground)&&saveBool(p.swim)&&
+    shipLink(p.rider)&&shipLink(p.driver),"Invalid player position, movement, or ship reference.");
+  saveOK(p.driver===null?p.seat===null:
+    (p.rider===p.driver&&ships[p.driver].record.primaryHelm!==null&&
+     Array.isArray(p.seat)&&p.seat.length===3&&p.seat.every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))),
+    "Invalid player helm seat.");
+  saveOK(saveNum(t.phase,0,1)&&t.phase<1&&saveNum(t.fluidTime,-EPS,1/12)&&
+    saveNum(t.boatTime,-EPS,1/60),"Invalid simulation timing.");
+
+  saveOK(Array.isArray(inv.counts)&&inv.counts.length<blocks.length,"Invalid inventory.");
+  const counts=new Map();
+  for(const row of inv.counts) {
+    saveOK(Array.isArray(row)&&row.length===2,"Invalid inventory entry.");
+    const [id,n]=row;
+    saveOK(saveInt(id,1,blocks.length-1)&&saveInt(n,0,Number.MAX_SAFE_INTEGER)&&!counts.has(id),
+      "Invalid or duplicate inventory entry.");
+    counts.set(id,n);
+  }
+  saveOK(inv.selected===0?![...counts.values()].some(n=>n>0):counts.get(inv.selected)>0,
+    "Invalid selected inventory item.");
+
+  saveOK(saveInt(f.turn,0,Number.MAX_SAFE_INTEGER)&&saveInt(f.cursor,0,Number.MAX_SAFE_INTEGER),
+    "Invalid fluid scheduler.");
+  const todo=readGroups(f.todo,"pending fluid work",budget);
+  const edges=readGroups(f.edges,"fluid boundary work",budget);
+  const currents=readGroups(f.currents,"local currents",budget,r=>{
+    saveOK(saveObject(r)&&saveNum(r.x,-2,2)&&saveNum(r.z,-2,2)&&saveNum(r.time,0,w.clock),
+      "Invalid local current.");
+    return {x:r.x,z:r.z,time:r.time};
+  },220);
+  saveOK(Array.isArray(f.loaded),"Invalid loaded-column references.");
+  chargeSave(budget,f.loaded.length);
+  const loaded=new Set();
+  for(const k of f.loaded) {
+    saveOK(saveColumnKey(k)&&!loaded.has(k),"Invalid or duplicate loaded-column reference.");
+    loaded.add(k);
+  }
+
+  return {seed:w.seed,clock:w.clock,solids,water,player:p,timing:t,counts,selected:inv.selected,
+    ships,todo,edges,currents,loaded,turn:f.turn,cursor:f.cursor};
+}
+
+// Browser adapter: pointer lock, HUD, save files and the local checkpoint.
 const keys=new Set();
-let renderer,world,fluid,fleet,sim,stream;
-let running=false,mode="menu",drag=null,acc=0,last=0,readAt=0,wheelAt=0;
+let renderer,session,world,sim,stream;
+let running=false,busy=false,mode="menu",drag=null,acc=0,last=0,readAt=0,wheelAt=0;
 let invShown=-1,noticeShown=-1,noticeUntil=0;
+const CHECKPOINT_MS=30_000;
+let localDB=null,localReady=false,head=null,savingLocal=false,saveAgain=false;
+
 function distance() {return Number($("distance").value);}
+function status(text) {$("status").textContent=text;}
+function checkpointNote(text) {$("checkpointNote").textContent=text;}
+function controls() {
+  for(const k of ["play","dragPlay","generate","exportSave","importSave","resumeSave"])
+    $(k).disabled=busy||!running;
+}
 function setMode(next) {
   mode=next;keys.clear();drag=null;acc=0;wheelAt=0;
   if(sim) sim.actions.length=0;
@@ -2240,56 +2558,265 @@ function setMode(next) {
   if(mode!=="menu") canvas.focus({preventScroll:true});
 }
 function pause() {
+  if(mode==="menu") return;
   setMode("menu");
   if(document.pointerLockElement===canvas) document.exitPointerLock();
   $("play").textContent="Resume";
-  $("status").textContent="Paused. Generate starts a fresh session.";
+  status("Paused. Export a JSON save to keep or move this session.");
+  void saveLocal();
 }
-function reset(text) {
-  const seed=String(text).trim().slice(0,64)||DEFAULT_SEED;
-  if(stream) stream.clear();
-  if(fleet) for(const v of fleet.ships) renderer.drop(v.mesh);
-  world=new World(seed);fluid=new Fluid(world);fleet=new Fleet(world);
-  sim=new Simulation(world,fluid,fleet);stream=new Streamer(world,renderer);
-  world.onLoad=c=>fluid.loaded(c);
-  world.onWet=(x,y,z)=>stream.dirty(x,y,z,2);
-  world.onBlock=(x,y,z)=>{stream.dirty(x,y,z,3);fluid.wake(x,y,z);};
-  fleet.onDrop=v=>renderer.drop(v.mesh);
-  stream.prime(sim.p);stream.focus(sim.p,distance());fluid.focus(sim.p);
-  $("seed").value=seed;$("play").textContent="Play";readAt=0;invShown=noticeShown=-1;
-  $("status").textContent=renderer.shadowOK?
-    "Cabin ready. Six helms on the bench inside; follow the path out toward the water.":
-    "Cabin ready. Shadow mapping is unavailable on this GPU; direct lighting is active.";
-  const q=world.gen.camp;
-  sim.say(q.shoreX===null?"Six helms on the cabin bench.":"Six helms inside · the path points toward the coast.");
+
+function disposeSession(g) {
+  g.stream.clear();
+  for(const v of g.fleet.ships) renderer.drop(v.mesh);
+  g.world.cols.clear();
+}
+
+function buildSession(seed,saved=null) {
+  const w=new World(seed),f=new Fluid(w),boats=new Fleet(w);
+  const s=new Simulation(w,f,boats),st=new Streamer(w,renderer);
+  const g={world:w,fluid:f,fleet:boats,sim:s,stream:st,restored:!!saved,
+    resumeCurrents:saved?.currents??new Map(),played:false,checkpointAt:Infinity,
+    owner:Date.now().toString(36)+"-"+Math.random().toString(36).slice(2),replaceOwner:undefined};
+  const priming=saved?.loaded;
+  w.onLoad=c=>{
+    const k=key2(c.cx,c.cz);
+    // Rebuilding an already-loaded column during hydration is not a new spring wakeup.
+    if(!priming?.has(k)) f.loaded(c);
+    const currents=g.resumeCurrents.get(k);
+    if(currents) {
+      for(const [i,r] of currents) if(liveCurrent(w.clock,r)) c.ripples.set(i,r);
+      g.resumeCurrents.delete(k);
+    }
+  };
+  w.onWet=(x,y,z)=>st.dirty(x,y,z,2);
+  w.onBlock=(x,y,z)=>{st.dirty(x,y,z,3);f.wake(x,y,z);};
+  boats.onDrop=v=>renderer.drop(v.mesh);
+  try {
+    if(saved) {
+      // Install the deltas and scheduler before loading any gameplay columns.
+      w.edits=saved.solids;w.wetEdits=saved.water;w.clock=saved.clock;
+      f.todo=saved.todo;f.edges=saved.edges;f.turn=saved.turn;f.cursor=saved.cursor;
+      for(const {record:r,cells} of saved.ships) {
+        const v=new Ship(r.x,r.y,r.z,cells,r.px,r.pz);
+        v.primaryHelm=r.primaryHelm;v.refresh();v.setYaw(r.yaw);
+        v.vx=r.vx;v.vy=r.vy;v.vz=r.vz;v.turn=r.turn;
+        v.moored=r.moored;v.aground=r.aground;
+        boats.ships.push(v);
+      }
+      const p=saved.player,t=saved.timing;
+      s.p={x:p.x,y:p.y,z:p.z,vy:p.vy,ground:p.ground,swim:p.swim,seat:p.seat,
+        rider:p.rider===null?null:boats.ships[p.rider],driver:p.driver===null?null:boats.ships[p.driver]};
+      s.yaw=p.yaw;s.pitch=p.pitch;s.phase=t.phase;s.fluidTime=t.fluidTime;s.boatTime=t.boatTime;
+      s.inv.counts=saved.counts;s.inv.selected=saved.selected;
+      s.say("Save restored.");
+    } else {
+      s.say(w.gen.camp.shoreX===null?"Six helms on the cabin bench.":
+        "Six helms inside · the path points toward the coast.");
+    }
+    st.prime(s.p,!saved);
+    st.focus(s.p,distance());f.focus(s.p);
+    return g;
+  } catch(e) {
+    disposeSession(g);
+    throw e;
+  } finally {
+    priming?.clear();
+  }
+}
+
+function installSession(g,message) {
+  const old=session;
+  session=g;world=g.world;sim=g.sim;stream=g.stream;
+  setMode("menu");
+  if(document.pointerLockElement===canvas) document.exitPointerLock();
+  if(old) disposeSession(old);
+  last=readAt=0;invShown=noticeShown=-1;
+  $("seed").value=world.seed;$("play").textContent=g.restored?"Resume":"Play";
+  status(message);
   hud(performance.now(),null);
+}
+function reset(text,replaceOwner=undefined) {
+  const seed=String(text).trim().slice(0,64)||DEFAULT_SEED;
+  const g=buildSession(seed);
+  g.replaceOwner=replaceOwner;
+  installSession(g,renderer.shadowOK?
+    "Cabin ready. Six helms on the bench inside; follow the path out toward the water.":
+    "Cabin ready. Shadow mapping is unavailable on this GPU; direct lighting is active.");
 }
 function fatal(e) {
   console.error(e);running=false;setMode("menu");
   if(document.pointerLockElement===canvas) document.exitPointerLock();
-  $("status").textContent=e?.message||String(e);
-  for(const k of ["play","dragPlay","generate"]) $(k).disabled=true;
+  status(e?.message||String(e));controls();
 }
+function failed(action,e) {
+  console.warn(action,e);
+  status(`${action}: ${e?.message||String(e)}`);
+}
+function confirmReplacement(action,replaceCheckpoint) {
+  const notes=[];
+  if(session?.played) notes.push("This replaces the current session. Export it first if you want to keep it.");
+  if(replaceCheckpoint&&head) notes.push("Playing the new session can replace the browser's local checkpoint.");
+  return !notes.length||window.confirm(`${action}?\n\n${notes.join("\n")}`);
+}
+
+// The slot is optional. The JSON download/upload path does not depend on IndexedDB.
+const ownerOf=row=>typeof row?.owner==="string"?row.owner:null;
+function rememberLocal(row,message="") {
+  head=row?{owner:ownerOf(row),seed:typeof row.seed==="string"?row.seed:"unknown world"}:null;
+  const button=$("resumeSave");
+  button.hidden=!head;button.title=head?`Local checkpoint: ${head.seed}`:"";
+  checkpointNote(message||(head?
+    `Local checkpoint: ${head.seed}. The startup world won't overwrite it.`:
+    "Local checkpoints are saved on pause and about every 30 seconds of play."));
+}
+
+function openLocal() {
+  return new Promise((resolve,reject)=>{
+    const req=window.indexedDB.open("pirate-tidelands-checkpoint",1);
+    let blocked=false;
+    req.onupgradeneeded=()=>req.result.createObjectStore("saves");
+    req.onblocked=()=>{blocked=true;reject(new Error("Local save storage is busy."));};
+    req.onerror=()=>reject(req.error||new Error("Local save storage could not be opened."));
+    req.onsuccess=()=>{
+      if(blocked) req.result.close(); else resolve(req.result);
+    };
+  });
+}
+
+// Read and conditionally replace in a single transaction. An unconfirmed
+// session cannot silently overwrite a checkpoint created in another tab.
+function localSlot(write=null,replaceOwner=undefined) {
+  return new Promise((resolve,reject)=>{
+    const tx=localDB.transaction("saves",write?"readwrite":"readonly");
+    const store=tx.objectStore("saves"),get=store.get("latest");
+    let result=null;
+    get.onsuccess=()=>{
+      result=get.result??null;
+      const owner=ownerOf(result);
+      if(write&&(!result||owner===write.owner||(replaceOwner!==undefined&&owner===replaceOwner))) {
+        try {store.put(write,"latest");result=write;}
+        catch(e) {reject(e);tx.abort();}
+      }
+    };
+    tx.oncomplete=()=>resolve(result);
+    tx.onabort=tx.onerror=()=>reject(tx.error||new Error("The local save transaction failed."));
+  });
+}
+
+async function initLocal() {
+  try {
+    localDB=await openLocal();
+    const row=await localSlot();
+    localReady=true;rememberLocal(row);
+    if(mode==="menu") void saveLocal();
+  } catch(e) {
+    localDB?.close();localDB=null;localReady=false;
+    checkpointNote("Local save storage is unavailable here. Export and import JSON files instead.");
+  }
+}
+
+async function saveLocal() {
+  const g=session;
+  if(!running||busy||!g?.played||!localReady) return;
+  if(head&&head.owner!==g.owner&&head.owner!==g.replaceOwner) return;
+  if(savingLocal) {saveAgain=true;return;}
+  savingLocal=true;
+  g.checkpointAt=performance.now()+CHECKPOINT_MS;
+  try {
+    const {text}=encodeGame(g);
+    const row={owner:g.owner,seed:g.world.seed,at:Date.now(),json:text};
+    const stored=await localSlot(row,g.replaceOwner);
+    if(stored===row) {
+      g.replaceOwner=undefined;
+      rememberLocal(row,`Local checkpoint saved: ${row.seed}.`);
+    } else {
+      rememberLocal(stored,"The existing local checkpoint was kept. You can still export this session.");
+    }
+  } catch(e) {
+    checkpointNote(`Local checkpoint not saved: ${e?.message||String(e)} JSON export is still available.`);
+  } finally {
+    savingLocal=false;
+    if(saveAgain) {saveAgain=false;void saveLocal();}
+  }
+}
+
+async function loadSave(read,fromLocal=false) {
+  if(!running||busy||mode!=="menu") return;
+  busy=true;controls();status("Reading save…");
+  try {
+    const row=await read();
+    if(!running) return;
+    if(fromLocal) saveOK(row&&ownerOf(row)!==null,"No usable local checkpoint was found.");
+    const saved=decodeGame(row.json);
+    if(!confirmReplacement(fromLocal?"Restore the local checkpoint":"Import this save",!fromLocal)) {
+      status("Load canceled. The current session was kept.");
+      return;
+    }
+    const g=buildSession(saved.seed,saved);
+    if(fromLocal) {g.owner=row.owner;rememberLocal(row);}
+    else g.replaceOwner=head?.owner;
+    installSession(g,`Loaded ${saved.seed}. Ready to resume.`);
+  } catch(e) {
+    if(running) failed("Could not load save",e);
+  } finally {
+    busy=false;controls();
+  }
+}
+
+$("exportSave").onclick=()=>{
+  if(!running||busy||mode!=="menu") return;
+  try {
+    const {blob}=encodeGame(session);
+    const seed=world.seed.replace(/[^a-z0-9_-]+/gi,"-").slice(0,48)||"world";
+    const stamp=new Date().toISOString().slice(0,19).replace(/[:T]/g,"-");
+    const link=document.createElement("a"),url=URL.createObjectURL(blob);
+    link.href=url;link.download=`tidelands-${seed}-${stamp}.json`;link.hidden=true;
+    document.body.append(link);
+    try {link.click();}
+    finally {link.remove();setTimeout(()=>URL.revokeObjectURL(url),10_000);}
+    status("JSON save download requested.");
+  } catch(e) {failed("Could not export save",e);}
+};
+$("importSave").onclick=()=>{
+  if(running&&!busy&&mode==="menu") $("saveFile").click();
+};
+$("saveFile").onchange=()=>{
+  const input=$("saveFile"),file=input.files?.[0];
+  input.value="";
+  if(file) void loadSave(async()=>{
+    saveOK(file.size<=SAVE_BYTES,"The file exceeds the 32 MiB save limit.");
+    return {json:await file.text()};
+  });
+};
+$("resumeSave").onclick=()=>{if(localReady) void loadSave(()=>localSlot(),true);};
+
 function lockFailed() {
-  if(running&&mode==="menu") $("status").textContent="Mouse capture was blocked. Try Drag to look, or open the HTML in its own tab.";
+  if(running&&!busy&&mode==="menu")
+    status("Mouse capture was blocked. Try Drag to look, or open the HTML in its own tab.");
 }
 $("play").onclick=()=>{
-  if(!running) return;
+  if(!running||busy) return;
   if(!canvas.requestPointerLock) return lockFailed();
   try {canvas.requestPointerLock()?.catch?.(lockFailed);} catch(_) {lockFailed();}
 };
-$("dragPlay").onclick=()=>{if(running)setMode("drag");};
+$("dragPlay").onclick=()=>{if(running&&!busy)setMode("drag");};
 $("seedForm").onsubmit=e=>{
   e.preventDefault();
-  if(running) {try {reset($("seed").value);} catch(err) {fatal(err);}}
+  if(!running||busy||!confirmReplacement("Generate a fresh session",true)) return;
+  try {reset($("seed").value,head?.owner);}
+  catch(err) {failed("Could not generate the world",err);}
 };
 document.addEventListener("pointerlockchange",()=>{
   if(!running)return;
-  if(document.pointerLockElement===canvas)setMode("lock"); else if(mode==="lock")pause();
+  if(document.pointerLockElement===canvas) {
+    if(busy) document.exitPointerLock(); else setMode("lock");
+  } else if(mode==="lock") pause();
 });
 document.addEventListener("pointerlockerror",lockFailed);
-canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();fatal(new Error("WebGL context lost. Reload to restart."));});
-
+canvas.addEventListener("webglcontextlost",e=>{
+  e.preventDefault();fatal(new Error("WebGL context lost. Reload to restart."));
+});
 const shortcuts={Space:"jump",KeyQ:"prev",KeyE:"next",KeyT:"time",KeyF:"helm",KeyL:"launch"};
 const gameKeys=new Set([...Object.keys(shortcuts),"KeyW","KeyA","KeyS","KeyD","KeyC",
   "ShiftLeft","ShiftRight","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]);
@@ -2302,7 +2829,9 @@ window.addEventListener("keydown",e=>{
 });
 window.addEventListener("keyup",e=>keys.delete(e.code));
 window.addEventListener("blur",()=>{keys.clear();drag=null;});
-document.addEventListener("visibilitychange",()=>{if(document.hidden){keys.clear();drag=null;}});
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden){keys.clear();drag=null;void saveLocal();}
+});
 document.addEventListener("mousemove",e=>{if(mode==="lock")sim.turn(e.movementX*.0024,-e.movementY*.0024);});
 document.addEventListener("mousedown",e=>{
   if(mode!=="lock"||(e.button!==0&&e.button!==2))return;
@@ -2381,8 +2910,15 @@ function frame(now){
   try {
     const dt=last?Math.min(.05,(now-last)/1000):0;last=now;
     if(mode!=="menu"){
+      if(!session.played) {
+        session.played=true;session.checkpointAt=now+CHECKPOINT_MS;
+      }
       acc+=dt;
       while(acc>=DT){sim.step(DT,keys);acc-=DT;}
+      if(now>=session.checkpointAt) {
+        session.checkpointAt=now+CHECKPOINT_MS;
+        void saveLocal();
+      }
     }
     const d=distance();
     stream.focus(sim.p,d);stream.pump(mode==="menu"?6.5:3.8);
@@ -2395,7 +2931,8 @@ function frame(now){
 try {
   renderer=new Renderer(canvas);
   const seed=new URLSearchParams(location.search).get("seed");
-  reset(seed||DEFAULT_SEED);running=true;requestAnimationFrame(frame);
+  reset(seed||DEFAULT_SEED);running=true;controls();requestAnimationFrame(frame);
+  void initLocal();
 } catch(e) {fatal(e);}
 })();
 </script>
