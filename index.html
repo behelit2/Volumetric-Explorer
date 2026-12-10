@@ -46,6 +46,29 @@ kbd{font:11px ui-monospace,monospace;color:var(--ink);padding:.12em .34em;backgr
 .slot canvas{width:58%;aspect-ratio:1;image-rendering:pixelated}
 .count{position:absolute;bottom:0;right:3px;font:bold 11px ui-monospace,monospace}
 @media(max-width:620px){#topbar{flex-wrap:wrap}.chip{font-size:11px}}
+#workshop{position:fixed;z-index:5;inset:0;display:grid;place-items:center;
+  padding:12px;background:#0c141bb0;overflow:auto}
+#workshop .panel{width:min(690px,100%);max-height:calc(100dvh - 24px);overflow:auto}
+#workshop h2{margin:.1em 0 .4em;font:600 30px Georgia,serif}
+.workhead{display:flex;justify-content:space-between;align-items:center;gap:12px}
+#workGrid{display:grid;grid-template-columns:repeat(2,50px);gap:5px}
+#workGrid.storage{grid-template-columns:repeat(3,50px)}
+#workGrid .slot{width:50px;padding:0}
+#workGrid .slot:hover,#workGrid .slot[aria-pressed=true]{border-color:var(--accent)}
+#workGrid .slot canvas,#workItems canvas{image-rendering:pixelated}
+#workItems{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:5px;
+  max-height:13rem;overflow:auto;padding:3px}
+#workItems button{display:flex;gap:7px;align-items:center;text-align:left;font-size:12px}
+#workItems button[aria-pressed=true]{border-color:var(--accent)}
+#workItems canvas{width:21px;height:21px;flex:none}
+#workItems span{flex:1}
+#workHelp{margin:.65rem 0;overflow:auto}
+#workHelp table{border-collapse:collapse;width:100%;font-size:12px}
+#workHelp td,#workHelp th{padding:.32rem;border-bottom:1px solid var(--line);text-align:left}
+#workMsg{display:block;min-height:1.4em;color:#ffdc90;font-size:13px}
+#recapture{position:fixed;z-index:3;left:50%;top:70px;transform:translateX(-50%);
+  background:#17252c;color:var(--ink)}
+body.work-open #crosshair,body.work-open #target{visibility:hidden}
 </style>
 </head>
 <body>
@@ -88,11 +111,34 @@ kbd{font:11px ui-monospace,monospace;color:var(--ink);padding:.12em .34em;backgr
       Fish need submerged space; water flows normally. <kbd>Shift</kbd> + right click builds wood above water<br>
       <kbd>L</kbd> launch/moor &nbsp; <kbd>F</kbd> use/leave helm &nbsp; At helm: <kbd>W/S</kbd> thrust/reverse, <kbd>A/D</kbd> steer<br>
       Look toward the bow when placing a helm.<br>
-      Wheel or <kbd>Q</kbd>/<kbd>E</kbd> select &nbsp; <kbd>T</kbd> advance time &nbsp; <kbd>Esc</kbd> menu
+      Wheel or <kbd>Q</kbd>/<kbd>R</kbd> select &nbsp; <kbd>E</kbd> craft (live) &nbsp; <kbd>F</kbd> use helm/chest/bed<br>
+      <kbd>T</kbd> advance time &nbsp; <kbd>Esc</kbd> menu
     </p>
   </main>
 </div>
 
+<div id="workshop" role="dialog" aria-modal="true" aria-labelledby="workTitle" hidden>
+  <section class="panel">
+    <div class="workhead"><h2 id="workTitle">Crafting</h2>
+      <button id="workClose" type="button">Close</button></div>
+    <p id="workInstructions" class="muted"></p>
+    <div class="row">
+      <div id="workGrid" role="group" aria-label="Crafting inputs"></div>
+      <div id="workActions">
+        <div id="workOutput" aria-live="polite"></div>
+        <div class="row">
+          <button id="workCraft" type="button">Craft</button>
+          <button id="workHelpButton" type="button" aria-expanded="false">Crafting Help</button>
+        </div>
+      </div>
+    </div>
+    <section id="workHelp" hidden></section>
+    <div class="label">Inventory</div>
+    <div id="workItems" role="group" aria-label="Available inventory"></div>
+    <output id="workMsg" aria-live="polite"></output>
+  </section>
+</div>
+<button id="recapture" type="button" hidden>Click to recapture the mouse</button>
 <script>
 (() => {
 "use strict";
@@ -104,6 +150,7 @@ const DEFAULT_SEED = "Timeline", GENERATOR_VERSION = 3;
 // tidelands-patch: cabin-lod-and-saves-v1
 // tidelands-patch: weather-water-fish-and-settings-v1
 // tidelands-patch: cloud-optics-and-horizon-v2
+// tidelands-patch: watertight-hulls-and-live-crafting-v1
 // World units are for cameras, people, speeds and boats. Voxel indices are integers.
 const EDGE = .5, HALF = EDGE / 2, N = 16, LEVELS = 14, H = N * LEVELS;
 const SUB = N * EDGE, CHUNK = 16, CN = CHUNK / EDGE;
@@ -160,7 +207,7 @@ const B = Object.freeze({
   AIR:0,GRASS:1,DIRT:2,STONE:3,SAND:4,SANDSTONE:5,CLAY:6,GRAVEL:7,
   SNOW:8,BASALT:9,COAL:10,COPPER:11,IRON:12,QUARTZ:13,OAK:14,
   PLANK:15,LEAF:16,PINE:17,PINE_PLANK:18,NEEDLE:19,CACTUS:20,
-  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25
+  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29
 });
 // Raw logs, milled wood, cabin timber, and helm hardware.
 const HULL_DENSITY = Object.freeze({
@@ -170,6 +217,8 @@ const HULL_DENSITY = Object.freeze({
   [B.PINE_PLANK]: .42,
   [B.BEAM]: .59,
   [B.HELM]: .72,
+  [B.SAIL]: .14,
+  [B.CHEST]: .61,
 });
 const isHullPart = id => (HULL_DENSITY[id] ?? 0) > 0;
 const TILE=8, tiles=[], blocks=[{name:"Air",density:0}];
@@ -248,6 +297,24 @@ material(B.TERRA,"Terracotta",terra);
 material(B.BEAM,"Hewn Timber",beam,oak,oak);
 material(B.HELM,"Ship's Helm",wheel,pinePlank,oakPlank);
 
+const sailTile=tile([225,217,182],(x,y,n)=>x===0||y===0?[160,141,102]:
+  (x===3||x===4)&&n>115?[242,234,201]:null);
+const chestSide=tile([139,83,45],(x,y)=>y===4&&(x===3||x===4)?[233,184,77]:
+  y===0||y===5||x===0||x===7?[76,51,31]:null);
+const chestTop=tile([170,110,61],(x,y)=>x===0||x===7||y===0||y===7?[88,58,35]:null);
+const fireSide=tile([94,83,78],(x,y,n)=>{
+  if(y<3)return (x+y)%3?[128,118,108]:[83,76,73];
+  if(Math.abs(x-3.5)<(8-y)*.62&&n>28)return y>5?[243,107,25]:[255,176,54];
+  return [70,46,33];
+});
+const fireTop=tile([112,98,86],(x,y,n)=>Math.hypot(x-3.5,y-3.5)<2.7?
+  (n>100?[253,151,42]:[194,63,22]):null);
+const bedSide=tile([167,63,58],(x,y)=>y<2?[107,66,43]:y===7?[204,108,91]:null);
+const bedTop=tile([176,57,54],(x,y)=>y>=5?[236,223,190]:x===1||x===6?[210,96,83]:null);
+material(B.SAIL,"Sail Block",sailTile);
+material(B.CHEST,"Storage Chest",chestSide,chestTop,oakPlank);
+material(B.CAMPFIRE,"Campfire",fireSide,fireTop,stone);
+material(B.BED,"Bed",bedSide,bedTop,oakPlank);
 const MEADOW=0,WOOD=1,TAIGA=2,DUNES=3,BADLANDS=4,ALPINE=5,BEACH=6,OCEAN=7,RIVER=8;
 const BIOMES=["Meadow","Oakwood","Pine Taiga","Dunes","Red Badlands","Alpine","Beach","Ocean","River"];
 
@@ -672,9 +739,10 @@ class World {
   load(cx,cz) {
     const k=key2(cx,cz);
     if(this.cols.has(k)) return this.cols.get(k);
-    const c=this.gen.column(cx,cz);
+    const c=this.gen.column(cx,cz);c.fires=new Set();
     for(const [i,e] of this.edits.get(k)||[]) {
       write(c.b,i,e.id); if(e.id) write(c.w,i,0);
+      if(e.id===B.CAMPFIRE)c.fires.add(i);
     }
     for(const [i,v] of this.wetEdits.get(k)||[]) if(!get(c.b,i)) write(c.w,i,v);
     this.cols.set(k,c);
@@ -717,10 +785,13 @@ class World {
       if(!patch) this.edits.set(k,patch=new Map());
       const edit={base,id,placed:!!id&&placed};
       if(edit.placed&&id===B.HELM) edit.bow=bow??DEFAULT_BOW;
+      if(edit.placed&&id===B.CHEST) edit.storage=emptyChest();
       patch.set(i,edit);
     }
     if(id&&get(c.w,i)) this.setWet(x,y,z,0);
     write(c.b,i,id);
+    if(old===B.CAMPFIRE)c.fires.delete(i);
+    if(id===B.CAMPFIRE)c.fires.add(i);
     this.onBlock?.(x,y,z);
     return true;
   }
@@ -1005,6 +1076,8 @@ class Ship {
     this.groups=[...groups.values()];
     for(const g of this.groups) g.low=Math.min(...g.ys);
     this.shell=shell;
+    this.sailArea=squareSailArea(this);
+    this.hold=makeHold(this,this.hold);
   }
   overlap(x,y,z,r,h,c=1,s=0) {
     if(y+h<=this.y+this.min[1]*EDGE+EPS||y>=this.y+(this.max[1]+1)*EDGE-EPS||
@@ -1023,7 +1096,7 @@ class Ship {
 }
 
 class Fleet {
-  constructor(world) {this.w=world; this.ships=[]; this.onDrop=null;}
+  constructor(world) {this.w=world; world.fleet=this; this.ships=[]; this.onDrop=null;}
   overlap(x,y,z,r,h,c=1,s=0,ignore=null) {
     for(const v of this.ships) if(v!==ignore&&v.overlap(x,y,z,r,h,c,s)) return v;
     return null;
@@ -1070,15 +1143,20 @@ class Fleet {
       }
     }
     if(!nearWater) return "Build the hull at the waterline before launching.";
+    if(!todo.some(([x,y,z])=>watertight(w.id(x,y,z))))
+      return "Attach the furnishings to a wooden hull first.";
     const cells=new Map(), px=(x1-x0+1)*HALF,pz=(z1-z0+1)*HALF;
     for(const [x,y,z] of todo) {
       const i=x-x0,j=y-y0,k=z-z0;
       const cell={x:i,y:j,z:k,id:w.id(x,y,z)};
       if(cell.id===B.HELM) cell.bow=w.blockEdit(x,y,z)?.bow??DEFAULT_BOW;
+      if(cell.id===B.CHEST) cell.storage=w.blockEdit(x,y,z).storage.slice();
       cells.set(key3(i,j,k),cell);
     }
+    const boat=new Ship(x0*EDGE+px,y0*EDGE,z0*EDGE+pz,cells,px,pz);
+    captureLaunchWater(w,boat);
     for(const [x,y,z] of todo) w.setBlock(x,y,z,B.AIR);
-    this.ships.push(new Ship(x0*EDGE+px,y0*EDGE,z0*EDGE+pz,cells,px,pz));
+    this.ships.push(boat);
     return "Launched. An unpiloted raft drifts with the current.";
   }
   blocked(v,p,passenger) {
@@ -1114,11 +1192,15 @@ class Fleet {
       const thrust=driven&&!v.moored?(+keys.has("KeyW")-+keys.has("KeyS")*.65):0;
       const steer=driven&&!v.moored?(+keys.has("KeyD")-+keys.has("KeyA")):0;
       v.vy=clamp(v.vy+(13*(lift/v.mass-1)-v.vy*(1.2+4.8*wet))*dt,-8,5);
-      const drag=.24+1.24*wet+(v.aground?3.1:0), drive=6.7*thrust*wet;
+      const sail=thrust>0&&!v.aground?.5*Math.min(1,v.sailArea/16):0;
+      const drag=.24+1.24*wet+(v.aground?3.1:0),drive=6.7*thrust*wet*(1+sail);
+      const speed=BOAT_SPEED*(1+sail);
+      // On release, keep momentum and let normal drag slow the boat.
+      const cap=(value,old)=>clamp(value,-Math.max(speed,Math.abs(old)),Math.max(speed,Math.abs(old)));
       const [fx,,fz]=ADJ[v.bow];
       const frontX=v.c*fx-v.s*fz,frontZ=v.s*fx+v.c*fz;
-      v.vx=clamp(v.vx+((targetX-v.vx)*drag+frontX*drive)*dt,-5.6,5.6);
-      v.vz=clamp(v.vz+((targetZ-v.vz)*drag+frontZ*drive)*dt,-5.6,5.6);
+      v.vx=cap(v.vx+((targetX-v.vx)*drag+frontX*drive)*dt,v.vx);
+      v.vz=cap(v.vz+((targetZ-v.vz)*drag+frontZ*drive)*dt,v.vz);
       const turnMax=Math.min(1.34,3.1/(v.radius+.5));
       v.turn=lerp(v.turn,steer*wet*turnMax,Math.min(1,dt*5));
       const oldYaw=v.yaw;
@@ -1198,7 +1280,7 @@ class Simulation {
     this.p={x:q.x+x,y:q.g*EDGE+EPS,z:q.z+z,vy:0,ground:true,
       swim:false,rider:null,driver:null,seat:null};
     this.yaw=Math.atan2(-fx,fz); this.pitch=.045; this.phase=8.7/24;
-    this.inv=new Inventory(); this.actions=[]; this.notice=""; this.noticeVersion=0;
+    this.inv=new Inventory(); this.actions=[]; this.uiActions=[]; this.notice=""; this.noticeVersion=0;
     this.fluidTime=0; this.boatTime=0;
     this.stepLag=0; this.stepLagVelocity=0;
     this.weather=new Weather(world.seed);
@@ -1228,14 +1310,9 @@ class Simulation {
     return this.fleet.trace(cam,hit);
   }
   wetTarget(cam,limit) {
-    const dy=cam.f[1];
-    if(dy>=-EPS) return null;
-    return ray([cam.x,cam.y,cam.z],cam.f,limit,(x,y,z,t,end)=>{
-      const wet=this.w.wet(x,y,z);
-      if(!wet||this.w.wet(x,y+1,z)||this.w.solid(x,y+1,z)) return null;
-      const at=((y+wet/8)*EDGE-cam.y)/dy;
-      return at>=t-EPS&&at<=end+EPS?{t:at}:null;
-    });
+    if(cam.f[1]>=-EPS)return null;
+    const h=liquidRay(this.w,cam,limit);
+    return h&&!h.ship&&h.ny===1?h:null;
   }
   box(x,y,z,ignore=null) {
     return this.w.square(x,y,z,RADIUS,BODY)||this.fleet.overlap(x,y,z,RADIUS,BODY,1,0,ignore);
@@ -1288,6 +1365,9 @@ class Simulation {
     if(!v.moored) return this.say("Moor the raft with L before editing it.");
     if(action==="collect") {
       const k=key3(h.x,h.y,h.z), cell=v.cells.get(k);
+      if(cell.storage?.some(Boolean))return this.say("Empty the chest before collecting it.");
+      if(v.cells.size>1&&watertight(cell.id)&&!v.list.some(q=>q!==cell&&watertight(q.id)))
+        return this.say("Remove the furnishings before taking the last hull block.");
       if(v.cells.size>1) {
         const omitted=k, first=[...v.cells.keys()].find(k=>k!==omitted), list=[v.cells.get(first)];
         const seen=new Set([first,omitted]);
@@ -1309,7 +1389,7 @@ class Simulation {
       return;
     }
     const id=inv.selected;
-    if(!isHullPart(id)) return this.say("Only logs, planks, timber, or a helm can join the hull.");
+    if(!isHullPart(id)) return this.say("Use logs, planks, timber, a helm, sails, or a chest on the hull.");
     const x=h.x+h.nx,y=h.y+h.ny,z=h.z+h.nz, coords=[x,y,z];
     if(v.id(x,y,z)||v.cells.size>=MAX_HULL||
       coords.some((a,i)=>Math.max(a,v.max[i])-Math.min(a,v.min[i])>=(i===1?18:24)))
@@ -1320,6 +1400,7 @@ class Simulation {
       return this.say("That space is occupied.");
     const cell={x,y,z,id};
     if(id===B.HELM) cell.bow=placementBow(this.yaw,v);
+    if(id===B.CHEST) cell.storage=emptyChest();
     v.cells.set(key3(x,y,z),cell); v.refresh(); inv.take(id);
   }
   edit(action) {
@@ -1348,6 +1429,8 @@ class Simulation {
     if(y<0||y>=H||this.w.solid(x,y,z)||!this.w.col(x,z)||
       this.playerOverlaps(wx,wy,wz)||this.fleet.overlap(wx,wy,wz,HALF,EDGE))
       return this.say("That space is occupied.");
+    if((id===B.CAMPFIRE||id===B.BED)&&(!this.w.id(x,y-1,z)||this.w.wet(x,y,z)))
+      return this.say("Place it on dry ground with a solid block underneath.");
     if(!this.fluid.displace(x,y,z)) return this.say("There’s nowhere for the trapped water to go.");
     const bow=id===B.HELM?placementBow(this.yaw):null;
     if(this.w.setBlock(x,y,z,id,true,bow)) this.inv.take(id);
@@ -1399,13 +1482,16 @@ class Simulation {
       else this.edit(action);
     }
     this.actions.length=0;
+    this.runUi();
     this.fluid.focus(p);
     this.fluidTime+=dt; this.boatTime+=dt;
-    if(this.fluidTime+EPS>=1/12) {this.fluidTime-=1/12; this.fluid.tick();}
+    if(this.fluidTime+EPS>=1/12) {
+      this.fluidTime-=1/12;this.fluid.tick();this.fleet.waterTick(p);
+    }
     if(this.boatTime+EPS>=1/60) {this.boatTime-=1/60; this.fleet.step(this,1/60,keys);}
     this.fish.step(dt);
     if(p.driver) {p.swim=false; return;}
-    const liquid=this.w.surface(p.x,p.y+.32,p.z,0);
+    const liquid=this.fleet.playSurface(p.x,p.y+.32,p.z);
     p.swim=!!liquid&&liquid.y>p.y+.34;
     if(jump&&p.ground&&!p.swim) p.vy=7.35;
     const f=+keys.has("KeyW")-+keys.has("KeyS"),r=+keys.has("KeyD")-+keys.has("KeyA");
@@ -1549,12 +1635,18 @@ function boxRay(origin,dir,lo,hi) {
   return {near,far,en,ex};
 }
 function pointWet(w,x,y,z) {
-  const ix=voxel(x),iy=voxel(y),iz=voxel(z),n=w.wet(ix,iy,iz);
-  return n>0&&!w.id(ix,iy,iz)&&y<(iy+n/8)*EDGE-EPS;
+  const ix=voxel(x),iy=voxel(y),iz=voxel(z);
+  if(w.id(ix,iy,iz))return false;
+  const a=w.fleet?.waterCell(x,y,z);
+  if(a)return a.level>0&&y<a.top-EPS;
+  const n=w.wet(ix,iy,iz);
+  return n>0&&y<(iy+n/8)*EDGE-EPS;
 }
 function liquidRay(w,cam,limit=REACH) {
   const o=[cam.x,cam.y,cam.z],f=cam.f;
   if(limit<=.02) return null;
+  const aboard=w.fleet?.traceWater(cam,limit);
+  if(aboard)limit=aboard.t;
   return ray(o,f,limit,(x,y,z,t,end)=>{
     const n=w.wet(x,y,z);
     if(!n||w.id(x,y,z)) return null;
@@ -1564,13 +1656,15 @@ function liquidRay(w,cam,limit=REACH) {
     for(const [at,normal] of [[a.near,a.en],[a.far,a.ex]]) {
       if(at<.02||at<t-EPS||at>end+EPS||at>limit) continue;
       const p=o.map((v,i)=>v+f[i]*at+normal[i]*.001);
+      const inner=o.map((v,i)=>v+f[i]*at-normal[i]*.001);
+      if(w.fleet?.waterCell(...inner))continue;
       if(w.solid(voxel(p[0]),voxel(p[1]),voxel(p[2]))||
          pointWet(w,p[0],p[1],p[2])) continue;
       return {kind:"water",water:n,id:WATER_ITEM,t:at,
         nx:normal[0],ny:normal[1],nz:normal[2]};
     }
     return null;
-  });
+  })||aboard||null;
 }
 function fishDisplay(f,alpha,clock) {
   const turn=Math.atan2(Math.sin(f.yaw-f.pyaw),Math.cos(f.yaw-f.pyaw));
@@ -1602,6 +1696,13 @@ class FishSystem {
   }
   canSwim(x,y,z) {
     if(!this.free(x,y,z)) return false;
+    if(this.sim.fleet.ships.some(v=>Math.hypot(x-v.x,z-v.z)<v.radius+EDGE)){
+      // Near a rotated hull, query actual positions, not raw terrain voxels.
+      const a=FISH_RADIUS-.001,b=FISH_HALF_HEIGHT-.001;
+      for(const dx of [-a,0,a])for(const dz of [-a,0,a])for(const dy of [-b,0,b])
+        if(!pointWet(this.w,x+dx,y+dy,z+dz))return false;
+      return true;
+    }
     const x0=voxel(x-FISH_RADIUS+EPS),x1=voxel(x+FISH_RADIUS-EPS);
     const z0=voxel(z-FISH_RADIUS+EPS),z1=voxel(z+FISH_RADIUS-EPS);
     const low=y-FISH_HALF_HEIGHT,high=y+FISH_HALF_HEIGHT;
@@ -1790,6 +1891,7 @@ Simulation.prototype.placeWater=function(cam,solid) {
   const w=this.w,inv=this.inv,limit=solid?.t??REACH;
   const wet=liquidRay(w,cam,Math.max(0,limit-EPS));
   let x,y,z;
+  if(wet?.ship)return this.say("Pour into open water or onto shore, not into the moving hull.");
   if(wet) {
     ({x,y,z}=wet);
     if(w.wet(x,y,z)===8) {x+=wet.nx;y+=wet.ny;z+=wet.nz;}
@@ -1801,6 +1903,7 @@ Simulation.prototype.placeWater=function(cam,solid) {
     if(!w.wet(x,y,z)) return this.say("Aim at a block face or a water surface to pour water.");
   }
   if(y<0||y>=H||!w.col(x,z)||w.solid(x,y,z)||
+     this.fleet.waterCell((x+.5)*EDGE,(y+.5)*EDGE,(z+.5)*EDGE)||
      this.fleet.overlap((x+.5)*EDGE,y*EDGE,(z+.5)*EDGE,HALF,EDGE))
     return this.say("Water cannot be placed in that occupied space.");
   const old=w.wet(x,y,z),amount=Math.min(8-old,inv.counts.get(WATER_ITEM)||0);
@@ -1818,8 +1921,9 @@ Simulation.prototype.releaseFish=function(cam,solid) {
   const wet=liquidRay(this.w,cam,Math.max(0,limit-EPS)),points=[];
   if(wet) {
     const top=(wet.y+wet.water/8)*EDGE;
-    points.push([(wet.x+.5)*EDGE,top-.105,(wet.z+.5)*EDGE]);
-    points.push([cam.x+cam.f[0]*wet.t,top-.105,cam.z+cam.f[2]*wet.t]);
+    const p=[(wet.x+.5)*EDGE,top-.105,(wet.z+.5)*EDGE];
+    points.push(wet.ship?wet.ship.world(...p):p);
+    points.push([cam.x+cam.f[0]*wet.t,top+(wet.ship?.y??0)-.105,cam.z+cam.f[2]*wet.t]);
   }
   // Allows release while already swimming, without needing an exposed surface.
   for(const d of [1.0,1.5,2.1,Math.max(.25,limit-.2)]) {
@@ -1842,7 +1946,7 @@ Simulation.prototype.releaseFish=function(cam,solid) {
 Simulation.prototype.edit=function(action) {
   const cam=this.camera(),inv=this.inv,w=this.w;
   const solid=this.solidTarget(cam);
-  if(action==="helm") return this.board(solid);
+  if(action==="helm") return this.useFixture(solid);
   if(action==="launch") return this.launchOrMoor(solid);
 
   if(action==="collect") {
@@ -1857,6 +1961,11 @@ Simulation.prototype.edit=function(action) {
       return this.say(itemName(hit.id)+" collected. Right click into water to release it.");
     }
     if(hit.water) {
+      if(hit.ship){
+        const n=this.fleet.takeAboardWater(hit);
+        if(n)inv.add(WATER_ITEM,n);
+        return;
+      }
       const n=w.wet(hit.x,hit.y,hit.z);
       if(n&&w.setWet(hit.x,hit.y,hit.z,0)) {
         this.fluid.wake(hit.x,hit.y,hit.z);
@@ -1865,6 +1974,8 @@ Simulation.prototype.edit=function(action) {
       return;
     }
     if(hit.ship) return this.editBoat(hit,"collect");
+    if(hit.id===B.CHEST&&w.blockEdit(hit.x,hit.y,hit.z)?.storage?.some(Boolean))
+      return this.say("Empty the chest before collecting it.");
     if(w.setBlock(hit.x,hit.y,hit.z,B.AIR)) {
       inv.add(hit.id);
       if(hit.id===B.HELM) this.say("Helm collected. Look toward the bow when placing it.");
@@ -1876,7 +1987,7 @@ Simulation.prototype.edit=function(action) {
   if(!inv.selected||(inv.counts.get(inv.selected)||0)<=0)
     return this.say("Collect an item before placing one.");
 
-  const hullPart=isHullPart(inv.selected);
+  const hullPart=watertight(inv.selected);
   // "water" is the original Shift-right-click boat-building action.
   if(action==="water") {
     if(!hullPart) return this.say("Select a hull part to build above water.");
@@ -2593,6 +2704,59 @@ void main(){
   vUV=aUV; vAO=aMat.z/255.; vTile=aMat.x; vNorm=rotated(N[int(aMat.y)]);
   gl_Position=uVP*vec4(vPos,1.);
 }`;
+const FIRE_LIGHT_UNIFORMS=
+  "uFireCount uFirePos[0] uFirePower[0] uFireMap0 uFireMap1";
+const HULL_WATER_UNIFORMS=
+  "uHullCount uHullOrigin[0] uHullTurn[0] uHullSize[0] uHullMask uAboardWater";
+const FIRE_RECEIVE=`
+uniform int uFireCount;
+uniform vec4 uFirePos[2];
+uniform vec2 uFirePower[2];
+uniform highp samplerCube uFireMap0,uFireMap1;
+vec3 fireLight(vec3 p,vec3 n) {
+  vec3 light=vec3(0.);
+  for(int i=0;i<2;i++){
+    if(i>=uFireCount)break;
+    vec4 lamp=uFirePos[i];
+    vec3 delta=p-lamp.xyz;
+    float d=length(delta);
+    if(d>=lamp.w||d<.002)continue;
+    float facing=max(0.,dot(n,-delta/d));
+    if(facing<=0.)continue;
+    float lit=1.;
+    if(uFirePower[i].y>.5){
+      vec3 ray=delta+n*.018;
+      float stored=i==0?texture(uFireMap0,ray).r:texture(uFireMap1,ray).r;
+      lit=step((length(ray)-.021)/lamp.w,stored);
+    }
+    float falloff=(1.-smoothstep(.6,lamp.w,d))/(1.+.34*d*d);
+    light+=vec3(1.,.48,.18)*uFirePower[i].x*falloff*facing*lit;
+  }
+  return light;
+}`;
+const HULL_WATER_RECEIVE=`
+uniform int uHullCount,uAboardWater;
+uniform vec4 uHullOrigin[${MAX_SHIPS}];
+uniform vec2 uHullTurn[${MAX_SHIPS}];
+uniform ivec3 uHullSize[${MAX_SHIPS}];
+uniform highp usampler2D uHullMask;
+bool replacedWater(vec3 p){
+  if(uAboardWater!=0)return false;
+  // Water tops lie on the boundary of the cell they belong to.
+  p.y-=.00015;
+  for(int i=0;i<${MAX_SHIPS};i++){
+    if(i>=uHullCount)break;
+    vec3 d=p-uHullOrigin[i].xyz;
+    vec2 r=uHullTurn[i];
+    vec3 q=vec3(r.x*d.x+r.y*d.z,d.y,-r.y*d.x+r.x*d.z)*2.;
+    ivec3 size=uHullSize[i];
+    if(any(lessThan(q,vec3(0.)))||any(greaterThanEqual(q,vec3(size))))continue;
+    ivec3 a=ivec3(floor(q));
+    int j=int(uHullOrigin[i].w)+a.x+size.x*(a.z+size.z*a.y);
+    if(texelFetch(uHullMask,ivec2(j&255,j>>8),0).r!=0u)return true;
+  }
+  return false;
+}`;
 const WORLD_FS=`#version 300 es
 precision highp float;
 in vec3 vPos;
@@ -2608,6 +2772,7 @@ uniform vec3 uEye,uLight,uDirect,uAmbient;
 uniform float uShadowPixel,uShadowRadius,uShadowStrength,uFog;
 ${ATM}
 ${CLOUD_RECEIVE}
+${FIRE_RECEIVE}
 float shadow(vec3 d,float ndl){
   vec4 clip=uLightVP*vec4(vPos+vNorm*.015,1.);
   vec3 p=clip.xyz*.5+.5;
@@ -2627,7 +2792,9 @@ void main(){
   float light=ndl>0.&&uShadowStrength>.001?shadow(d,ndl):1.;
   light*=cloudShadowAt(vPos);
   vec3 tex=texture(uTiles,vec3(vUV,vTile)).rgb;
-  vec3 col=tex*vAO*(uAmbient*(.87+.121*vNorm.y+.026*vNorm.z)+uDirect*ndl*light);
+  vec3 col=tex*vAO*(uAmbient*(.87+.121*vNorm.y+.026*vNorm.z)+uDirect*ndl*light+fireLight(vPos,vNorm));
+  if((vTile==${fireSide.toFixed(1)}||vTile==${fireTop.toFixed(1)})&&tex.r>.55&&tex.r>1.2*tex.g)
+    col+=tex*vec3(.36,.21,.07);
   col=mix(col,col*vec3(.56,.89,.92),uUnder);
   float fog=max(smoothstep(uFog*.58,uFog,dist),uUnder*smoothstep(1.4,20.,length(d)));
   color=vec4(mix(col,cloudFogColor(normalize(d)),fog),1.);
@@ -2635,12 +2802,12 @@ void main(){
 const WATER_VS=`#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec4 aInfo;
-uniform vec3 uOffset;
+${TRANS}
 uniform mat4 uVP;
 out vec3 vPos;
 out vec4 vInfo;
 void main(){
-  vPos=aPos*.0625+uOffset;
+  vPos=rotated(aPos*.0625)+uOffset;
   vInfo=vec4((aInfo.xy-128.)/76.,aInfo.zw/255.);
   gl_Position=uVP*vec4(vPos,1.);
 }`;
@@ -2655,12 +2822,14 @@ uniform float uTime,uFog;
 ${ATM}
 ${CLOUD_RECEIVE}
 ${CLOUD_REFLECT}
+${FIRE_RECEIVE}
+${HULL_WATER_RECEIVE}
 void main(){
   vec3 d=vPos-uEye;
   float dist=length(d.xz);
   // Derivatives must be evaluated before divergent discard.
   vec3 normalCross=cross(dFdx(vPos),dFdy(vPos));
-  if(dist>=uFog) discard;
+  if(dist>=uFog||replacedWater(vPos)) discard;
   vec3 eye=-normalize(d);
   float normalLength2=dot(normalCross,normalCross);
   vec3 base=normalLength2>1e-14?
@@ -2679,7 +2848,7 @@ void main(){
   float depth=smoothstep(.018,.82,vInfo.z);
   vec3 body=mix(vec3(.12,.61,.56),vec3(.038,.28,.365),depth);
   float sunlight=cloudShadowAt(vPos);
-  body*=uAmbient+vec3(.16)+uDirect*.34*sunlight;
+  body*=uAmbient+vec3(.16)+uDirect*.34*sunlight+fireLight(vPos,n)*.5;
   float spec=pow(max(0.,dot(reflect(-uLight,n),eye)),63.)*max(0.,n.y);
   vec3 col=mix(body,reflected,fresnel)+uDirect*spec*.82*sunlight;
   float foam=vInfo.w*ripple*smoothstep(1.23,1.98,waves+small);
@@ -3179,8 +3348,8 @@ class Renderer {
     const atm=ATM_UNIFORMS;
     this.sky=program(g,SKY_VS,SKY_FS,atm+" uF uR uU uScale uStars uCloudColor");
     this.solid=program(g,WORLD_VS,WORLD_FS,atm+
-      " uOffset uRot uVP uTiles uShadow uLightVP uEye uLight uDirect uAmbient uShadowPixel uShadowRadius uShadowStrength uFog "+CLOUD_RECEIVER_UNIFORMS);
-    this.water=program(g,WATER_VS,WATER_FS,atm+" uOffset uVP uEye uLight uDirect uAmbient uOrigin uTime uFog "+CLOUD_RECEIVER_UNIFORMS+" uCloudEnv");
+      " uOffset uRot uVP uTiles uShadow uLightVP uEye uLight uDirect uAmbient uShadowPixel uShadowRadius uShadowStrength uFog "+CLOUD_RECEIVER_UNIFORMS+" "+FIRE_LIGHT_UNIFORMS);
+    this.water=program(g,WATER_VS,WATER_FS,atm+" uOffset uRot uVP uEye uLight uDirect uAmbient uOrigin uTime uFog "+CLOUD_RECEIVER_UNIFORMS+" uCloudEnv "+FIRE_LIGHT_UNIFORMS+" "+HULL_WATER_UNIFORMS);
     this.depth=program(g,SIMPLE_VS,DEPTH_FS,"uOffset uRot uVP");
     this.line=program(g,OUTLINE_VS,LINE_FS,"uOffset uRot uVP uSize");
     this.mesher=new Mesher(); this.v=mat();this.p=mat();this.vp=mat();
@@ -3224,6 +3393,7 @@ class Renderer {
     g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.enable(g.CULL_FACE);
     this.clouds=new CloudRenderer(this);
     this.fishDraw=new FishRenderer(this);
+    this.fires=new FireLights(this);this.hullMasks=new HullMasks(g);
   }
   makeOutline() {
     const g=this.gl, points=[];
@@ -3259,7 +3429,7 @@ class Renderer {
       g.bindVertexArray(null);
     }
     g.bindBuffer(g.ARRAY_BUFFER,m.buf);g.bufferData(g.ARRAY_BUFFER,data.subarray(0,len),g.STATIC_DRAW);
-    m.n=len/stride/4*6;
+    m.n=len/stride/4*6;m.revision=(m.revision||0)+1;
     return m;
   }
   rebuild(world,c,sy,mask) {
@@ -3291,7 +3461,7 @@ class Renderer {
     const g=this.gl,w=this.canvas.width,h=this.canvas.height,aspect=w/h,tan=Math.tan(68*Math.PI/360);
     const ox=Math.floor(cam.x/CHUNK)*CHUNK,oz=Math.floor(cam.z/CHUNK)*CHUNK;
     const eye=[cam.x-ox,cam.y,cam.z-oz],sun=daylight(sim.phase);
-    const water=sim.w.surface(cam.x,cam.y,cam.z,0);
+    const water=sim.fleet.playSurface(cam.x,cam.y,cam.z);
     const under=water&&water.y>cam.y+.013?1:0;
     this.clouds.prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under);
     view(this.v,cam.r,cam.u,cam.f.map(x=>-x),eye);
@@ -3309,13 +3479,15 @@ class Renderer {
       mul(this.lvp,this.lp,this.lv);planes(this.lfr,this.lvp);
     }
 
-    const solids=[], liquids=[], casts=[];
-    const add=(m,x,y,z,x0,y0,z0,x1,y1,z1,wet=false,cast=false,c=1,s=0)=>{
+    const solids=[],liquids=[],casts=[],fireCasts=[];
+    const lights=this.fires.choose(sim,cam,ox,oz,sun);
+    const add=(m,x,y,z,x0,y0,z0,x1,y1,z1,wet=false,cast=false,c=1,s=0,aboard=false)=>{
       if(!m) return;
       const main=visible(this.fr,x0,y0,z0,x1,y1,z1);
       const sh=shadow&&cast&&visible(this.lfr,x0,y0,z0,x1,y1,z1);
-      if(!main&&!sh) return;
-      const d={m,x,y,z,c,s,sort:((x0+x1)*.5-eye[0])**2+((z0+z1)*.5-eye[2])**2+((y0+y1)*.5-eye[1])**2};
+      const d={m,x,y,z,c,s,x0,y0,z0,x1,y1,z1,aboard,
+        sort:((x0+x1)*.5-eye[0])**2+((z0+z1)*.5-eye[2])**2+((y0+y1)*.5-eye[1])**2};
+      if(cast&&lights.some(l=>touchesFire(d,l)))fireCasts.push(d);
       if(sh) casts.push(d);
       if(main) (wet?liquids:solids).push(d);
     };
@@ -3342,15 +3514,28 @@ class Renderer {
       const p=v.world(v.min[0]*EDGE,v.min[1]*EDGE,v.min[2]*EDGE),r=v.radius;
       add(v.mesh,p[0]-ox,p[1],p[2]-oz,v.x-ox-r,p[1],v.z-oz-r,
         v.x-ox+r,v.y+(v.max[1]+1)*EDGE,v.z-oz+r,false,true,v.c,v.s);
+      const h=v.hold;
+      if(v.drawnHold!==h||v.drawnLiquid!==h.rev){
+        const d=this.mesher.aboard(v);
+        v.liquidMesh=this.upload(v.liquidMesh,d.w,d.wi,true);
+        v.drawnHold=h;v.drawnLiquid=h.rev;
+      }
+      if(v.liquidMesh){
+        const q=v.world(h.x*EDGE,h.y*EDGE,h.z*EDGE),rr=r+EDGE;
+        add(v.liquidMesh,q[0]-ox,q[1],q[2]-oz,v.x-ox-rr,q[1],v.z-oz-rr,
+          v.x-ox+rr,q[1]+h.ny*EDGE,v.z-oz+rr,true,false,v.c,v.s,true);
+      }
     }
     const draw=(p,list,rot)=>{
       for(const d of list) {
         g.uniform3f(p.u.uOffset,d.x,d.y,d.z);
         if(rot) g.uniform2f(p.u.uRot,d.c,d.s);
+        if(p===this.water)g.uniform1i(p.u.uAboardWater,+d.aboard);
         g.bindVertexArray(d.m.vao);g.drawElements(g.TRIANGLES,d.m.n,g.UNSIGNED_SHORT,0);
       }
       g.bindVertexArray(null);
     };
+    if(lights.length)this.fires.prepare(sim.w,sim.w.clock,fireCasts,ox,oz,draw);
     if(shadow) {
       g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,null);
       g.bindFramebuffer(g.FRAMEBUFFER,this.shadowFbo);
@@ -3376,7 +3561,7 @@ class Renderer {
       g.uniform3fv(u.uDirect,sun.direct);g.uniform3fv(u.uAmbient,sun.ambient);g.uniform1f(u.uFog,distance-1);
       this.clouds.bind(p);
     };
-    g.useProgram(this.solid.p);lit(this.solid);
+    g.useProgram(this.solid.p);lit(this.solid);this.fires.bind(this.solid);
     const u=this.solid.u;
     g.uniformMatrix4fv(u.uLightVP,false,this.lvp);
     g.uniform1f(u.uShadowPixel,1/this.shadowSize);g.uniform1f(u.uShadowRadius,sr);
@@ -3391,10 +3576,11 @@ class Renderer {
       liquids.sort((a,b)=>b.sort-a.sort);
       g.enable(g.BLEND);g.blendFunc(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA);
       g.disable(g.CULL_FACE);g.depthMask(false);
-      g.useProgram(this.water.p);lit(this.water);
+      g.useProgram(this.water.p);lit(this.water);this.fires.bind(this.water);
+      this.hullMasks.bind(this.water,sim.fleet.ships,ox,oz,cam,distance);
       g.uniform2f(this.water.u.uOrigin,ox%4096,oz%4096);
       g.uniform1f(this.water.u.uTime,(now/1000)%4096);
-      draw(this.water,liquids,false);
+      draw(this.water,liquids,true);
       g.depthMask(true);g.disable(g.BLEND);g.enable(g.CULL_FACE);
     }
     if(hit) {
@@ -3595,7 +3781,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=2;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=3;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -3666,6 +3852,12 @@ function encodeGame(game) {
     for(const items of map.values()) chargeSave(budget,items.size);
   }
   chargeSave(budget,s.fish.entities.size+s.fish.regions.size);
+  const holds=new Map();
+  for(const v of fleet.ships){
+    const h=savedHold(v);holds.set(v,h);chargeSave(budget,h.length+v.cells.size);
+    for(const c of v.list)if(c.storage)chargeSave(budget,9);
+  }
+  for(const p of w.edits.values())for(const e of p.values())if(e.storage)chargeSave(budget,9);
   const text=JSON.stringify({
     format:SAVE_FORMAT,version:SAVE_VERSION,
     settings:{viewDistance:game.settings.viewDistance},
@@ -3679,7 +3871,7 @@ function encodeGame(game) {
     ships:fleet.ships.map(v=>({
       x:v.x,y:v.y,z:v.z,px:v.px,pz:v.pz,yaw:v.yaw,
       vx:v.vx,vy:v.vy,vz:v.vz,turn:v.turn,moored:v.moored,aground:v.aground,
-      primaryHelm:v.primaryHelm,cells:[...v.cells.values()]
+      primaryHelm:v.primaryHelm,cells:[...v.cells.values()],hold:holds.get(v)
     })),
     fluid:{turn:f.turn,cursor:f.cursor,todo:packGroups(f.todo),edges:packGroups(f.edges),
       currents:packGroups(currents),loaded:[...w.cols.keys()]}
@@ -3689,19 +3881,21 @@ function encodeGame(game) {
   return {text,blob};
 }
 
-function readSavedShip(v) {
+function readSavedShip(v,version,budget) {
+  const cap=version>=3?SAIL_SPEED:BOAT_SPEED;
   saveOK(saveObject(v)&&Array.isArray(v.cells)&&v.cells.length>=1&&v.cells.length<=MAX_HULL,
     "Invalid ship or hull size.");
   saveOK([v.x,v.y,v.z].every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
     [v.px,v.pz].every(n=>saveNum(n,HALF,24*HALF))&&
-    saveNum(v.yaw,-1e9,1e9)&&saveNum(v.vx,-5.6,5.6)&&saveNum(v.vz,-5.6,5.6)&&
+    saveNum(v.yaw,-1e9,1e9)&&saveNum(v.vx,-cap,cap)&&saveNum(v.vz,-cap,cap)&&
     saveNum(v.vy,-8,5)&&saveNum(v.turn,-1.35,1.35)&&saveBool(v.moored)&&saveBool(v.aground),
     "Invalid ship position or motion.");
 
   const cells=new Map(),lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
   let hasHelm=false;
+  chargeSave(budget,v.cells.length);
   for(const q of v.cells) {
-    saveOK(saveObject(q)&&saveInt(q.id,1,blocks.length-1)&&isHullPart(q.id),
+    saveOK(saveObject(q)&&saveInt(q.id,1,version<3?B.HELM:blocks.length-1)&&isHullPart(q.id),
       "Invalid hull material.");
     const xyz=[q.x,q.y,q.z];
     saveOK(xyz.every(n=>saveInt(n,-SAVE_COORD/EDGE,SAVE_COORD/EDGE)),
@@ -3712,6 +3906,8 @@ function readSavedShip(v) {
     for(let i=0;i<3;i++) {lo[i]=Math.min(lo[i],xyz[i]);hi[i]=Math.max(hi[i],xyz[i]);}
     const cell={x:q.x,y:q.y,z:q.z,id:q.id};
     if(helm) {cell.bow=q.bow;hasHelm=true;}
+    if(cell.id===B.CHEST){cell.storage=savedChest(q.storage);chargeSave(budget,9);}
+    else saveOK(q.storage===undefined,"Storage can only belong to a chest.");
     cells.set(k,cell);
   }
   saveOK(hi[0]-lo[0]<24&&hi[1]-lo[1]<18&&hi[2]-lo[2]<24,"Hull exceeds its size limit.");
@@ -3727,7 +3923,20 @@ function readSavedShip(v) {
     }
   }
   saveOK(seen.size===cells.size,"A saved hull is disconnected.");
-  return {record:v,cells};
+  saveOK([...cells.values()].some(q=>watertight(q.id)),"A ship needs a wooden hull.");
+  const hold=[],wetSeen=new Set();
+  if(version>=3){
+    saveOK(Array.isArray(v.hold)&&v.hold.length<=HOLD_MAX,"Invalid ship water records.");
+    chargeSave(budget,v.hold.length);
+    for(const row of v.hold){
+      saveOK(Array.isArray(row)&&row.length===4&&
+        row.slice(0,3).every((n,i)=>saveInt(n,lo[i],hi[i]))&&saveInt(row[3],1,8),"Invalid hull liquid cell.");
+      const k=key3(row[0],row[1],row[2]);
+      saveOK(!cells.has(k)&&!wetSeen.has(k),"Duplicate or occupied hull liquid cell.");
+      wetSeen.add(k);hold.push(row.slice());
+    }
+  }
+  return {record:v,cells,hold};
 }
 
 function decodeGame(text) {
@@ -3736,7 +3945,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK(a.version===1||a.version===SAVE_VERSION,`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK(a.version===1||a.version===2||a.version===SAVE_VERSION,`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.generatorVersion===GENERATOR_VERSION&&w.blockEdge===EDGE,
@@ -3747,12 +3956,17 @@ function decodeGame(text) {
   const budget={left:SAVE_ENTRIES};
   const enhancements=readEnhancements(a,budget);
   const solids=readGroups(w.solids,"solid edits",budget,e=>{
-    saveOK(saveObject(e)&&saveInt(e.base,0,blocks.length-1)&&saveInt(e.id,0,blocks.length-1)&&
+    const max=a.version<3?B.HELM:blocks.length-1;
+    saveOK(saveObject(e)&&saveInt(e.base,0,max)&&saveInt(e.id,0,max)&&
       saveBool(e.placed)&&(!e.placed||e.id!==B.AIR),"Invalid block edit.");
     const helm=e.placed&&e.id===B.HELM;
     saveOK(helm?saveBow(e.bow):e.bow===undefined,"Invalid placed helm orientation.");
     const edit={base:e.base,id:e.id,placed:e.placed};
     if(helm) edit.bow=e.bow;
+    if(e.id===B.CHEST){
+      saveOK(e.placed,"A chest must be a placed block.");
+      edit.storage=savedChest(e.storage);chargeSave(budget,9);
+    }else saveOK(e.storage===undefined,"Storage can only belong to a chest.");
     return edit;
   });
   const water=readGroups(w.water,"water edits",budget,n=>{
@@ -3761,7 +3975,7 @@ function decodeGame(text) {
   });
 
   saveOK(Array.isArray(a.ships)&&a.ships.length<=MAX_SHIPS,"Invalid fleet size.");
-  const ships=a.ships.map(readSavedShip);
+  const ships=a.ships.map(v=>readSavedShip(v,a.version,budget));
   const shipLink=v=>v===null||saveInt(v,0,ships.length-1);
   saveOK([p.x,p.z].every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
     saveNum(p.y,-EDGE,H*EDGE+96)&&saveNum(p.vy,-24,8)&&saveNum(p.yaw,-TAU,TAU)&&
@@ -3779,7 +3993,8 @@ function decodeGame(text) {
   for(const row of inv.counts) {
     saveOK(Array.isArray(row)&&row.length===2,"Invalid inventory entry.");
     const [id,n]=row;
-    saveOK(isItem(id)&&(a.version!==1||id<blocks.length)&&saveInt(n,0,Number.MAX_SAFE_INTEGER)&&!counts.has(id),
+    const legacyOK=a.version===1?id<=B.HELM:a.version===2?(id<=B.HELM||id>=WATER_ITEM):true;
+    saveOK(isItem(id)&&legacyOK&&saveInt(n,0,Number.MAX_SAFE_INTEGER)&&!counts.has(id),
       "Invalid or duplicate inventory entry.");
     counts.set(id,n);
   }
@@ -3807,6 +4022,571 @@ function decodeGame(text) {
     ships,todo,edges,currents,loaded,turn:f.turn,cursor:f.cursor,...enhancements};
 }
 
+// --- Hull-local hydraulics -------------------------------------------------
+// An exterior head flood is not the terrain Fluid solver. It never clears
+// World.wet under a moving ship. Sills and ownership use only hull topology.
+const HOLD_MAX=26*20*26;
+const HOLD_STRIDE=256;
+const HOLD_ROWS=Math.ceil(MAX_SHIPS*HOLD_MAX/HOLD_STRIDE);
+const BOAT_SPEED=5.6,SAIL_SPEED=BOAT_SPEED*1.5;
+const watertight=id=>isHullPart(id)&&id!==B.SAIL&&id!==B.CHEST;
+const emptyChest=()=>Array(9).fill(0);
+
+function makeHold(v,old){
+  const x=v.min[0]-1,y=v.min[1]-1,z=v.min[2]-1;
+  const nx=v.max[0]-x+2,ny=v.max[1]-y+2,nz=v.max[2]-z+2;
+  const plane=nx*nz,n=plane*ny;
+  const g={x,y,z,nx,ny,nz,plane,n,layer:new Uint8Array(n),
+    near:new Int32Array(n*6),wall:new Uint8Array(n),mask:new Uint8Array(n),
+    sill:new Uint8Array(n),raw:new Uint8Array(n),rawHead:new Uint8Array(n),
+    rock:new Uint8Array(n),head:new Uint8Array(n),fill:new Uint8Array(n),
+    border:[],basins:[],owned:[],wet:false,rev:0,ready:false};
+  g.near.fill(-1);
+  g.sill.fill(255);
+  const rim=Array.from({length:ny},()=>[]);
+  const open=new Uint8Array(n),side=[];
+  for(let j=0;j<ny;j++)for(let k=0;k<nz;k++)for(let i=0;i<nx;i++){
+    const p=i+nx*k+plane*j,id=v.id(x+i,y+j,z+k);
+    const lateral=i===0||i===nx-1||k===0||k===nz-1;
+    g.layer[p]=j;
+    g.wall[p]=+watertight(id);
+    if(id)g.mask[p]=2; // fixtures occupy a cell, but canvas/chests don't seal it
+    for(let f=0;f<6;f++){
+      const [dx,dy,dz]=ADJ[f],a=i+dx,b=j+dy,c=k+dz;
+      if(a>=0&&a<nx&&b>=0&&b<ny&&c>=0&&c<nz)
+        g.near[p*6+f]=a+nx*c+plane*b;
+    }
+    if(lateral){open[p]=1;side.push(p);}
+    if(lateral||j===0||j===ny-1){
+      g.border.push(p);g.sill[p]=j;rim[j].push(p);
+    }
+  }
+  // Lowest spill height of each voxel: minimax of the voxel floor heights
+  // along face-connected paths to any exterior face (including below).
+  for(let h=0;h<ny;h++)for(const p of rim[h]){
+    if(g.sill[p]!==h)continue;
+    for(let f=0;f<6;f++){
+      const q=g.near[p*6+f];
+      if(q<0||g.wall[q])continue;
+      const level=Math.max(h,g.layer[q]);
+      if(level<g.sill[q]){g.sill[q]=level;rim[level].push(q);}
+    }
+  }
+  // A horizontally enclosed cross-section still belongs to the boat if
+  // a floor hole vents it. Keep it in the local solver, not the world mesh.
+  for(let k=0;k<side.length;k++){
+    const p=side[k];
+    for(const f of [0,1,4,5]){
+      const q=g.near[p*6+f];
+      if(q>=0&&!open[q]&&!g.wall[q]){open[q]=1;side.push(q);}
+    }
+  }
+  for(let p=0;p<n;p++){
+    if(g.mask[p])continue;
+    if(g.sill[p]<=g.layer[p]&&open[p])continue;
+    g.mask[p]=1;g.owned.push(p);
+    if(g.sill[p]>g.layer[p])g.basins.push(p);
+    if(!old)continue;
+    const [a,b,c]=holdXYZ(g,p),q=holdIndex(old,a,b,c);
+    if(q<0)continue;
+    if(old.mask[q]===1)g.fill[p]=old.fill[q];
+    else if(!old.mask[q]&&old.ready)
+      g.fill[p]=Math.min(old.raw[q],headFill(old,q));
+    g.wet||=g.fill[p]>0;
+  }
+  return g;
+}
+function holdIndex(g,x,y,z){
+  x-=g.x;y-=g.y;z-=g.z;
+  return x>=0&&x<g.nx&&y>=0&&y<g.ny&&z>=0&&z<g.nz?
+    x+z*g.nx+y*g.plane:-1;
+}
+function holdXYZ(g,i){
+  const j=g.layer[i],p=i-j*g.plane;
+  return [g.x+p%g.nx,g.y+j,g.z+((p/g.nx)|0)];
+}
+function headFill(g,i){return clamp(g.head[i]-g.layer[i]*8,0,8);}
+function sampleHullExterior(w,v){
+  const g=v.hold,base=v.y+g.y*EDGE,y0=voxel(base+EPS);
+  const sub=clamp((base-y0*EDGE)*8/EDGE,0,8);
+  for(let b=0;b<g.nz;b++)for(let a=0;a<g.nx;a++){
+    const [wx,,wz]=v.world((g.x+a+.5)*EDGE,0,(g.z+b+.5)*EDGE);
+    const x=voxel(wx),z=voxel(wz),c=w.col(x,z),u=pack(x,0,z);
+    let above=0;
+    for(let j=g.ny-1;j>=0;j--){
+      const i=a+b*g.nx+j*g.plane,y=y0+j,k=u+y*256,cy=y+(sub>=4?1:0);
+      const rock=!c||cy<0||(cy<H&&!!get(c.b,u+cy*256));
+      g.rock[i]=+rock;
+      let n=0;
+      if(c&&!rock){
+        const low=y>=0&&y<H?get(c.w,k):0;
+        const high=y+1>=0&&y+1<H?get(c.w,k+256):0;
+        n=clamp(Math.round((low===8?low+high:low)-sub),0,8);
+      }
+      g.raw[i]=n;
+      g.rawHead[i]=n?(n===8&&above?above:j*8+n):0;
+      above=g.rawHead[i];
+    }
+  }
+}
+function updateHold(w,v){
+  const g=v.hold;
+  if(!g.owned.length)return;
+  sampleHullExterior(w,v);
+  const bands=Array.from({length:g.ny*8+1},()=>[]);
+  g.head.fill(0);
+  // Only real wet voxels on the padded OUTSIDE may supply pressure.
+  for(const p of g.border){
+    const h=g.rawHead[p];
+    if(h&&!g.wall[p]&&!g.rock[p]){g.head[p]=h;bands[h].push(p);}
+  }
+  for(let h=bands.length-1;h>0;h--)for(const p of bands[h]){
+    if(g.head[p]!==h)continue;
+    for(let f=0;f<6;f++){
+      const q=g.near[p*6+f];
+      if(q<0||g.wall[q]||g.rock[q]||g.head[q]>=h||g.layer[q]*8>=h)continue;
+      g.head[q]=h;bands[h].push(q);
+    }
+  }
+  for(const p of g.owned){
+    const supply=headFill(g,p);
+    // The connected part is hydrostatic; isolated low cells carry finite
+    // volumes. They keep their water below the lowest spill sill.
+    g.fill[p]=g.sill[p]>g.layer[p]?Math.max(supply,g.fill[p]):supply;
+  }
+  const settle=(p,q,down)=>{
+    if(q<0||g.wall[q]||g.rock[q]||g.mask[q]===2)return;
+    const have=g.fill[p],reserve=headFill(g,p);
+    if(have<=reserve)return;
+    const keep=g.mask[q]===1&&g.sill[q]>g.layer[q];
+    const other=keep?g.fill[q]:g.mask[q]===1?headFill(g,q):g.raw[q];
+    const move=Math.min(have-reserve,8-other,down?8:
+      Math.max(0,keep?Math.floor((have-other)/2):have-other));
+    if(move<=0)return;
+    g.fill[p]-=move;
+    if(keep)g.fill[q]+=move;
+  };
+  for(const p of g.basins){
+    if(g.rock[p])continue;
+    settle(p,g.near[p*6+3],true);
+    for(const f of [0,1,4,5])settle(p,g.near[p*6+f],false);
+  }
+  const was=g.wet;
+  g.wet=g.owned.some(p=>g.fill[p]>0);
+  g.ready=true;
+  if(g.wet||was)g.rev++;
+}
+function captureLaunchWater(w,v){
+  const g=v.hold;
+  if(!g.owned.length)return;
+  sampleHullExterior(w,v);
+  for(const p of g.owned)g.fill[p]=g.raw[p];
+  g.wet=g.owned.some(p=>g.fill[p]>0);
+  if(g.wet)g.rev++;
+}
+function savedHold(v){
+  const g=v.hold,out=[];
+  for(const p of g.basins)if(g.fill[p])out.push([...holdXYZ(g,p),g.fill[p]]);
+  return out;
+}
+function installHold(v,rows){
+  const g=v.hold;
+  for(const [x,y,z,n] of rows){
+    const p=holdIndex(g,x,y,z);
+    saveOK(p>=0&&g.mask[p]===1&&g.sill[p]>g.layer[p],"Invalid retained water in a hull.");
+    g.fill[p]=n;
+  }
+  g.wet=rows.length>0;
+  if(g.wet)g.rev++;
+}
+
+Fleet.prototype.waterTick=function(p){
+  for(const v of this.ships)
+    if(Math.hypot(v.x-p.x,v.z-p.z)<36+v.radius&&this.w.col(voxel(v.x),voxel(v.z)))
+      updateHold(this.w,v);
+};
+Fleet.prototype.waterCell=function(x,y,z){
+  for(const v of this.ships){
+    if(Math.abs(x-v.x)>v.radius+EDGE||Math.abs(z-v.z)>v.radius+EDGE)continue;
+    const g=v.hold;
+    if(y<v.y+g.y*EDGE||y>=v.y+(g.y+g.ny)*EDGE)continue;
+    const [lx,ly,lz]=v.local(x,y,z),j=voxel(ly);
+    const i=holdIndex(g,voxel(lx),j,voxel(lz));
+    if(i>=0&&g.mask[i]){
+      const level=g.mask[i]===1?g.fill[i]:0;
+      return {ship:v,i,level,top:v.y+(j+level/8)*EDGE};
+    }
+  }
+  return null;
+};
+Fleet.prototype.playSurface=function(x,y,z){
+  const a=this.waterCell(x,y,z);
+  if(!a){
+    const surface=this.w.surface(x,y,z,0);
+    if(!surface)return null;
+    // Don't pull a swimmer under a hull toward a phantom surface above
+    // its keel. Stop at the first boat-owned air/solid boundary.
+    for(let h=y;h<surface.y;h+=EDGE*.45){
+      const b=this.waterCell(x,h,z);
+      if(b&&!b.level)return {y:h,fx:surface.fx,fz:surface.fz};
+    }
+    return surface;
+  }
+  if(!a.level)return null;
+  const g=a.ship.hold;
+  let p=a.i,n=a.level;
+  while(n===8){
+    const q=g.near[p*6+2];
+    if(q<0||g.mask[q]!==1||!g.fill[q])break;
+    p=q;n=g.fill[p];
+  }
+  return {y:a.ship.y+(g.y+g.layer[p]+n/8)*EDGE,fx:0,fz:0};
+};
+Fleet.prototype.traceWater=function(cam,limit){
+  let best=null;
+  for(const v of this.ships){
+    if(!v.hold.wet||Math.hypot(cam.x-v.x,cam.z-v.z)>limit+v.radius+EDGE)continue;
+    const [x,y,z]=cam.f,o=v.local(cam.x,cam.y,cam.z),d=[v.c*x+v.s*z,y,-v.s*x+v.c*z];
+    const g=v.hold;
+    const h=ray(o,d,limit,(a,b,c,t,end)=>{
+      const i=holdIndex(g,a,b,c),n=i<0?0:g.fill[i];
+      if(!n)return null;
+      const box=boxRay(o,d,[a*EDGE,b*EDGE,c*EDGE],[(a+1)*EDGE,(b+n/8)*EDGE,(c+1)*EDGE]);
+      if(!box)return null;
+      for(const [at,normal] of [[box.near,box.en],[box.far,box.ex]]){
+        if(at<.02||at<t-EPS||at>end+EPS||at>limit)continue;
+        const q=o.map((u,j)=>u+d[j]*at+normal[j]*.001);
+        if(v.id(voxel(q[0]),voxel(q[1]),voxel(q[2])))continue;
+        const p=v.world(...q);
+        if(this.w.solid(voxel(p[0]),voxel(p[1]),voxel(p[2]))||pointWet(this.w,...p))continue;
+        return {kind:"water",water:n,id:WATER_ITEM,t:at,ship:v,
+          nx:normal[0],ny:normal[1],nz:normal[2]};
+      }
+      return null;
+    });
+    if(h){best=h;limit=h.t;}
+  }
+  return best;
+};
+Fleet.prototype.takeAboardWater=function(hit){
+  const g=hit.ship.hold,i=holdIndex(g,hit.x,hit.y,hit.z);
+  if(i<0)return 0;
+  const n=g.fill[i];
+  if(n){
+    g.fill[i]=0;g.rev++;
+    g.wet=g.owned.some(p=>g.fill[p]>0);
+  }
+  return n;
+};
+
+Mesher.prototype.aboard=function(v){
+  const d=this.data,g=v.hold;
+  d.si=d.wi=0;
+  for(const p of g.owned){
+    const n=g.fill[p];
+    if(!n)continue;
+    const j=g.layer[p],i=p-j*g.plane,x=(i%g.nx)*8,z=((i/g.nx)|0)*8,y=j*8;
+    const level=q=>q<0?0:g.mask[q]===1?g.fill[q]:g.mask[q]?0:g.raw[q];
+    const up=g.near[p*6+2];
+    if(n<8||(up>=0&&g.mask[up]!==2&&!level(up)))
+      d.water(x,y+n,z,8,8,2,y+n,0,0,28,0);
+    for(const f of [0,1,4,5]){
+      const q=g.near[p*6+f],b=level(q);
+      if((q<0||g.mask[q]!==2)&&b<n)d.water(x,y+b,z,8,8,f,y+n,0,0,28,0);
+    }
+    const down=g.near[p*6+3];
+    if(down>=0&&g.mask[down]!==2&&!level(down))d.water(x,y,z,8,8,3,y,0,0,28,0);
+  }
+  return d;
+};
+
+class HullMasks {
+  constructor(gl){
+    this.g=gl;this.tex=gl.createTexture();this.last=[];
+    this.data=new Uint8Array(HOLD_STRIDE*HOLD_ROWS);
+    this.origins=new Float32Array(MAX_SHIPS*4);
+    this.turns=new Float32Array(MAX_SHIPS*2);
+    this.sizes=new Int32Array(MAX_SHIPS*3);
+    gl.activeTexture(gl.TEXTURE8);gl.bindTexture(gl.TEXTURE_2D,this.tex);
+    gl.texStorage2D(gl.TEXTURE_2D,1,gl.R8UI,HOLD_STRIDE,HOLD_ROWS);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  }
+  bind(program,ships,ox,oz,cam,distance){
+    const gl=this.g,u=program.u;
+    const list=ships.filter(v=>Math.hypot(v.x-cam.x,v.z-cam.z)<=distance+v.radius);
+    const changed=list.length!==this.last.length||list.some((v,i)=>v.hold!==this.last[i]);
+    let at=0;
+    for(let i=0;i<list.length;i++){
+      const v=list[i],g=v.hold,p=v.world(g.x*EDGE,g.y*EDGE,g.z*EDGE);
+      this.origins.set([p[0]-ox,p[1],p[2]-oz,at],i*4);
+      this.turns.set([v.c,v.s],i*2);
+      this.sizes.set([g.nx,g.ny,g.nz],i*3);
+      if(changed)this.data.set(g.mask,at);
+      at+=g.n;
+    }
+    gl.activeTexture(gl.TEXTURE8);gl.bindTexture(gl.TEXTURE_2D,this.tex);
+    if(changed&&at){
+      const rows=Math.ceil(at/HOLD_STRIDE);
+      gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,HOLD_STRIDE,rows,
+        gl.RED_INTEGER,gl.UNSIGNED_BYTE,this.data.subarray(0,rows*HOLD_STRIDE));
+    }
+    if(changed)this.last=list.map(v=>v.hold);
+    gl.uniform1i(u.uHullMask,8);gl.uniform1i(u.uHullCount,list.length);
+    gl.uniform4fv(u["uHullOrigin[0]"],this.origins);
+    gl.uniform2fv(u["uHullTurn[0]"],this.turns);
+    gl.uniform3iv(u["uHullSize[0]"],this.sizes);
+  }
+}
+
+// --- Sails and crafting transactions -------------------------------------
+function squareSailArea(v){
+  const [fx,,fz]=ADJ[v.bow],planes=new Map(),area=new Set();
+  for(const q of v.list){
+    if(q.id!==B.SAIL)continue;
+    if(v.id(q.x+fx,q.y,q.z+fz)&&v.id(q.x-fx,q.y,q.z-fz))continue;
+    const depth=fx?q.x:q.z,width=fx?q.z:q.x;
+    let m=planes.get(depth);
+    if(!m)planes.set(depth,m=new Map());
+    m.set(key2(width,q.y),[width,q.y]);
+  }
+  for(const m of planes.values())for(const [a,b] of m.values()){
+    if(!m.has(key2(a+1,b))||!m.has(key2(a,b+1))||!m.has(key2(a+1,b+1)))continue;
+    for(let y=b;y<=b+1;y++)for(let x=a;x<=a+1;x++)area.add(key2(x,y));
+  }
+  return area.size;
+}
+
+const INGREDIENTS=Object.freeze({
+  log:[B.OAK,B.PINE],plank:[B.PLANK,B.PINE_PLANK],
+  fiber:[B.LEAF,B.NEEDLE,B.CACTUS],rock:[B.STONE,B.GRAVEL]
+});
+const INGREDIENT_NAMES={log:"Log",plank:"Plank",fiber:"Fiber",rock:"Stone"};
+const RECIPES=[
+  [B.PLANK,4,[B.OAK,0,0,0]],
+  [B.PINE_PLANK,4,[B.PINE,0,0,0]],
+  [B.BEAM,2,["log",0,"log",0]],
+  [B.HELM,1,["plank","plank",B.BEAM,0]],
+  [B.SAIL,1,["fiber","fiber","plank",0]],
+  [B.CHEST,1,["plank","plank","plank","plank"]],
+  [B.CAMPFIRE,1,["log","log","rock","rock"]],
+  [B.BED,1,["fiber","fiber","plank","plank"]]
+];
+function matchCraft(ids){
+  if(!Array.isArray(ids)||ids.length!==4||
+     !ids.every(id=>Number.isInteger(id)&&id>=0&&id<blocks.length))return null;
+  let x=2,y=2;
+  for(let i=0;i<4;i++)if(ids[i]){x=Math.min(x,i&1);y=Math.min(y,i>>1);}
+  if(x===2)return null;
+  const shape=[0,0,0,0];
+  for(let i=0;i<4;i++)if(ids[i])shape[(i&1)-x+2*((i>>1)-y)]=ids[i];
+  return RECIPES.find(([, ,pattern])=>pattern.every((rule,i)=>
+    typeof rule==="number"?rule===shape[i]:INGREDIENTS[rule].includes(shape[i])))||null;
+}
+function ingredients(ids){
+  const n=new Map();
+  for(const id of ids)if(id)n.set(id,(n.get(id)||0)+1);
+  return n;
+}
+function exchange(inv,spent,gain){
+  const after=new Map();
+  for(const [id,n] of spent){
+    const have=inv.counts.get(id)||0;
+    if(have<n)return false;
+    after.set(id,have-n);
+  }
+  for(const [id,n] of gain){
+    const total=(after.get(id)??inv.counts.get(id)??0)+n;
+    if(!isItem(id)||!Number.isSafeInteger(total))return false;
+    after.set(id,total);
+  }
+  for(const [id,n] of after)inv.counts.set(id,n);
+  if(!(inv.counts.get(inv.selected)>0))
+    inv.selected=[...inv.counts].find(([,n])=>n>0)?.[0]??0;
+  inv.rev++;
+  return true;
+}
+function savedChest(value){
+  saveOK(Array.isArray(value)&&value.length===9&&value.every(id=>id===0||isItem(id)),
+    "Invalid chest storage.");
+  return value.slice();
+}
+
+Simulation.prototype.useFixture=function(hit){
+  if(this.p.driver||!hit||(hit.id!==B.CHEST&&hit.id!==B.BED))return this.board(hit);
+  if(hit.t>3.65)return this.say("Move closer to use that block.");
+  if(hit.id===B.CHEST){
+    if(hit.ship&&!hit.ship.moored)return this.say("Moor the boat with L to open its chest.");
+    const ref={x:hit.x,y:hit.y,z:hit.z,ship:hit.ship||null};
+    const slots=this.resolveChest(ref);
+    if(!slots)return this.say("That chest is out of reach.");
+    ref.slots=slots;
+    this.onChest?.(ref);
+    return;
+  }
+  if(hit.ship||!this.w.id(hit.x,hit.y-1,hit.z)||this.p.swim||
+    pointWet(this.w,this.p.x,this.p.y+.4,this.p.z))
+    return this.say("You need a supported bed and a dry place to stand.");
+  if(this.phase>=6/24&&this.phase<18/24)return this.say("You can only sleep at night (18:00–06:00).");
+  this.phase=6.5/24;
+  this.say("You slept until 06:30.");
+};
+Simulation.prototype.resolveChest=function(ref){
+  if(!ref)return null;
+  const {x,y,z,ship}=ref,cam=this.camera();
+  let p,slots;
+  if(ship){
+    if(!ship.moored||!this.fleet.ships.includes(ship))return null;
+    const c=ship.cells.get(key3(x,y,z));
+    if(c?.id!==B.CHEST)return null;
+    slots=c.storage;p=ship.world((x+.5)*EDGE,(y+.5)*EDGE,(z+.5)*EDGE);
+  }else{
+    if(this.w.id(x,y,z)!==B.CHEST)return null;
+    slots=this.w.blockEdit(x,y,z)?.storage;p=[(x+.5)*EDGE,(y+.5)*EDGE,(z+.5)*EDGE];
+  }
+  if(!slots||(ref.slots&&ref.slots!==slots)||Math.hypot(cam.x-p[0],cam.y-p[1],cam.z-p[2])>4.1)
+    return null;
+  return slots;
+};
+Simulation.prototype.submitUi=function(cmd){
+  if(this.uiActions.length>=16)return false;
+  this.uiActions.push(cmd);
+  return true;
+};
+Simulation.prototype.runUi=function(){
+  for(const cmd of this.uiActions.splice(0)){
+    if(cmd.kind==="craft"){
+      const r=matchCraft(cmd.grid);
+      if(!r){this.say("No matching recipe.");continue;}
+      const [id,n]=r;
+      if(!exchange(this.inv,ingredients(cmd.grid),[[id,n]])){
+        this.say("Craft failed: check ingredients and inventory.");continue;
+      }
+      this.say(`Crafted ${n} × ${itemName(id)}.`);
+    }else if(cmd.kind==="chest"){
+      const a=this.resolveChest(cmd.ref),i=cmd.slot;
+      if(!a||!Number.isInteger(i)||i<0||i>8||a[i]!==cmd.before){
+        this.say("That chest slot is no longer available.");continue;
+      }
+      const id=a[i]||cmd.item,n=id===WATER_ITEM?8:1;
+      if(!isItem(id)){this.say("Choose an inventory item first.");continue;}
+      const ok=a[i]?exchange(this.inv,[],[[id,n]]):exchange(this.inv,[[id,n]],[]);
+      if(!ok){this.say("Transfer failed: check inventory.");continue;}
+      a[i]=a[i]?0:id;
+      this.say((a[i]?"Stored ":"Took ")+itemName(id)+".");
+    }
+  }
+};
+
+// --- Local point lights ---------------------------------------------------
+const FIRE_RADIUS=6.5;
+const FIRE_DEPTH_VS=`#version 300 es
+layout(location=0) in vec3 aPos;
+uniform mat4 uVP;
+${TRANS}
+out vec3 vP;
+void main(){vP=rotated(aPos*.5)+uOffset;gl_Position=uVP*vec4(vP,1.);}`;
+const FIRE_DEPTH_FS=`#version 300 es
+precision highp float;
+in vec3 vP;
+uniform vec3 uSource;
+uniform float uRange;
+void main(){gl_FragDepth=min(1.,length(vP-uSource)/uRange);}`;
+const CUBE_AXES=[
+  [[1,0,0],[0,-1,0]],[[-1,0,0],[0,-1,0]],
+  [[0,1,0],[0,0,1]],[[0,-1,0],[0,0,-1]],
+  [[0,0,1],[0,-1,0]],[[0,0,-1],[0,-1,0]]
+].map(([f,up])=>{const r=unit(cross(f,up));return [r,cross(r,f),f.map(n=>-n)];});
+const touchesFire=(d,l)=>d.x0<=l.p[0]+FIRE_RADIUS&&d.x1>=l.p[0]-FIRE_RADIUS&&
+  d.y0<=l.p[1]+FIRE_RADIUS&&d.y1>=l.p[1]-FIRE_RADIUS&&
+  d.z0<=l.p[2]+FIRE_RADIUS&&d.z1>=l.p[2]-FIRE_RADIUS;
+
+class FireLights {
+  constructor(renderer){
+    const g=this.g=renderer.gl;
+    this.r=renderer;this.size=128;
+    this.program=program(g,FIRE_DEPTH_VS,FIRE_DEPTH_FS,"uOffset uRot uVP uSource uRange");
+    this.fbo=g.createFramebuffer();this.v=mat();this.p=mat();this.vp=mat();
+    perspective(this.p,1,1,.05,FIRE_RADIUS);
+    this.fr=new Float32Array(24);this.pos=new Float32Array(8);this.power=new Float32Array(4);
+    this.slots=[];
+    for(let i=0;i<2;i++){
+      const tex=g.createTexture();
+      g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,tex);
+      g.texStorage2D(g.TEXTURE_CUBE_MAP,1,g.DEPTH_COMPONENT24,this.size,this.size);
+      for(const p of [g.TEXTURE_MIN_FILTER,g.TEXTURE_MAG_FILTER])
+        g.texParameteri(g.TEXTURE_CUBE_MAP,p,g.NEAREST);
+      for(const p of [g.TEXTURE_WRAP_S,g.TEXTURE_WRAP_T,g.TEXTURE_WRAP_R])
+        g.texParameteri(g.TEXTURE_CUBE_MAP,p,g.CLAMP_TO_EDGE);
+      g.bindFramebuffer(g.FRAMEBUFFER,this.fbo);
+      g.framebufferTexture2D(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.TEXTURE_CUBE_MAP_POSITIVE_X,tex,0);
+      g.drawBuffers([g.NONE]);g.readBuffer(g.NONE);
+      this.slots.push({tex,ok:g.checkFramebufferStatus(g.FRAMEBUFFER)===g.FRAMEBUFFER_COMPLETE,
+        key:null,drawn:[],at:-Infinity});
+    }
+    g.bindFramebuffer(g.FRAMEBUFFER,null);
+    this.lights=[];
+  }
+  choose(sim,cam,ox,oz,sun){
+    const w=sim.w,night=1-smooth(-.05,.14,sun.sun[1]),list=[];
+    if(night<.001)return this.lights=list;
+    const cx=section(voxel(cam.x)),cz=section(voxel(cam.z));
+    for(let dz=-3;dz<=3;dz++)for(let dx=-3;dx<=3;dx++){
+      const c=w.cols.get(key2(cx+dx,cz+dz));
+      if(!c)continue;
+      for(const i of c.fires){
+        const [x,y,z]=unpack(c,i),wx=(x+.5)*EDGE,wy=(y+1)*EDGE+.145,wz=(z+.5)*EDGE;
+        const d=(wx-cam.x)**2+(wy-cam.y)**2+(wz-cam.z)**2;
+        if(d>23**2||!w.id(x,y-1,z)||pointWet(w,wx,wy,wz))continue;
+        const p=[wx-ox,wy,wz-oz],r=FIRE_RADIUS;
+        if(!visible(this.r.fr,p[0]-r,p[1]-r,p[2]-r,p[0]+r,p[1]+r,p[2]+r))continue;
+        const flicker=1+.045*Math.sin(w.clock*13+i)+.025*Math.sin(w.clock*23+i*.31);
+        list.push({p,d,key:key3(x,y,z),glow:2.6*flicker*night});
+      }
+    }
+    list.sort((a,b)=>a.d-b.d||a.key.localeCompare(b.key));
+    return this.lights=list.slice(0,2);
+  }
+  prepare(world,clock,casters,ox,oz,draw){
+    const g=this.g,p=this.program,u=p.u;
+    for(let i=0;i<this.lights.length;i++){
+      const lamp=this.lights[i],slot=this.slots[i];
+      this.pos.set([...lamp.p,FIRE_RADIUS],i*4);
+      this.power.set([lamp.glow,+slot.ok],i*2);
+      if(!slot.ok)continue;
+      const list=casters.filter(d=>touchesFire(d,lamp));
+      const snap=list.map(d=>[d.m,d.m.revision,d.x,d.y,d.z,d.c,d.s]);
+      const same=slot.key===lamp.key&&slot.world===world&&slot.ox===ox&&slot.oz===oz;
+      const topology=same&&snap.length===slot.drawn.length&&snap.every((q,k)=>
+        q[0]===slot.drawn[k][0]&&q[1]===slot.drawn[k][1]);
+      if(topology&&(snap.every((q,k)=>q.every((n,j)=>n===slot.drawn[k][j]))||
+         clock>=slot.at&&clock-slot.at<.067))continue;
+      slot.key=lamp.key;slot.world=world;slot.ox=ox;slot.oz=oz;slot.drawn=snap;slot.at=clock;
+      g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,null);
+      g.bindFramebuffer(g.FRAMEBUFFER,this.fbo);g.viewport(0,0,this.size,this.size);
+      g.useProgram(p.p);g.uniform3fv(u.uSource,lamp.p);g.uniform1f(u.uRange,FIRE_RADIUS);
+      for(let f=0;f<6;f++){
+        g.framebufferTexture2D(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,
+          g.TEXTURE_CUBE_MAP_POSITIVE_X+f,slot.tex,0);
+        g.clear(g.DEPTH_BUFFER_BIT);
+        view(this.v,...CUBE_AXES[f],lamp.p);mul(this.vp,this.p,this.v);planes(this.fr,this.vp);
+        g.uniformMatrix4fv(u.uVP,false,this.vp);
+        draw(p,list.filter(d=>visible(this.fr,d.x0,d.y0,d.z0,d.x1,d.y1,d.z1)),true);
+      }
+    }
+    g.bindFramebuffer(g.FRAMEBUFFER,null);
+  }
+  bind(p){
+    const g=this.g,u=p.u;
+    g.uniform1i(u.uFireCount,this.lights.length);
+    g.uniform4fv(u["uFirePos[0]"],this.pos);
+    g.uniform2fv(u["uFirePower[0]"],this.power);
+    for(let i=0;i<2;i++){
+      g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,this.slots[i].tex);
+      g.uniform1i(u["uFireMap"+i],6+i);
+    }
+  }
+}
 // Browser adapter: pointer lock, HUD, save files and the local checkpoint.
 const keys=new Set();
 let renderer,session,world,sim,stream;
@@ -3837,7 +4617,9 @@ function controls() {
     $(k).disabled=busy||!running;
 }
 function setMode(next) {
-  mode=next;keys.clear();drag=null;acc=0;wheelAt=0;
+  const old=mode;mode=next;keys.clear();drag=null;wheelAt=0;
+  if(old==="menu"||mode==="menu")acc=0;
+  if(mode==="menu"){hideWork();$("recapture").hidden=true;}
   if(sim) sim.actions.length=0;
   $("hud").hidden=mode==="menu";$("menu").hidden=mode!=="menu";
   if(mode!=="menu") canvas.focus({preventScroll:true});
@@ -3853,7 +4635,7 @@ function pause() {
 
 function disposeSession(g) {
   g.stream.clear();
-  for(const v of g.fleet.ships) renderer.drop(v.mesh);
+  for(const v of g.fleet.ships){renderer.drop(v.mesh);renderer.drop(v.liquidMesh);}
   g.world.cols.clear();
 }
 
@@ -3877,17 +4659,19 @@ function buildSession(seed,saved=null) {
   };
   w.onWet=(x,y,z)=>st.dirty(x,y,z,2);
   w.onBlock=(x,y,z)=>{st.dirty(x,y,z,3);f.wake(x,y,z);};
-  boats.onDrop=v=>renderer.drop(v.mesh);
+  boats.onDrop=v=>{renderer.drop(v.mesh);renderer.drop(v.liquidMesh);};
+  s.onChest=ref=>{if(sim===s)openWork("chest",ref);};
   try {
     if(saved) {
       // Install the deltas and scheduler before loading any gameplay columns.
       w.edits=saved.solids;w.wetEdits=saved.water;w.clock=saved.clock;
       f.todo=saved.todo;f.edges=saved.edges;f.turn=saved.turn;f.cursor=saved.cursor;
-      for(const {record:r,cells} of saved.ships) {
+      for(const {record:r,cells,hold} of saved.ships) {
         const v=new Ship(r.x,r.y,r.z,cells,r.px,r.pz);
         v.primaryHelm=r.primaryHelm;v.refresh();v.setYaw(r.yaw);
         v.vx=r.vx;v.vy=r.vy;v.vz=r.vz;v.turn=r.turn;
         v.moored=r.moored;v.aground=r.aground;
+        installHold(v,hold);
         boats.ships.push(v);
       }
       const p=saved.player,t=saved.timing;
@@ -4100,22 +4884,197 @@ $("seedForm").onsubmit=e=>{
 };
 document.addEventListener("pointerlockchange",()=>{
   if(!running)return;
-  if(document.pointerLockElement===canvas) {
-    if(busy) document.exitPointerLock(); else setMode("lock");
-  } else if(mode==="lock") pause();
+  if(document.pointerLockElement===canvas){
+    if(busy||work){expectedUnlock=true;document.exitPointerLock();}
+    else if(mode!=="menu"||!expectedUnlock){$("recapture").hidden=true;setMode("lock");}
+  }else if(expectedUnlock)expectedUnlock=false;
+  else if(mode==="lock"&&!work)pause();
 });
-document.addEventListener("pointerlockerror",lockFailed);
+document.addEventListener("pointerlockerror",()=>{
+  if(mode==="menu")lockFailed();
+  else if(!work&&mode==="drag")$("recapture").hidden=false;
+});
 canvas.addEventListener("webglcontextlost",e=>{
   e.preventDefault();fatal(new Error("WebGL context lost. Reload to restart."));
 });
-const shortcuts={Space:"jump",KeyQ:"prev",KeyE:"next",KeyT:"time",KeyF:"helm",KeyL:"launch"};
+// This is a local input context, not a new simulation or pause mode.
+let work=null,expectedUnlock=false;
+const workEl=$("workshop"),workGrid=$("workGrid"),workItems=$("workItems");
+function stopPlayInput(){
+  keys.clear();
+  if(drag&&canvas.hasPointerCapture?.(drag.id))canvas.releasePointerCapture(drag.id);
+  drag=null;wheelAt=0;
+  if(sim)sim.actions.length=0;
+}
+function hideWork(){
+  work=null;workEl.hidden=true;document.body.classList.remove("work-open");
+}
+function openWork(kind,ref=null){
+  if(!running||busy||mode==="menu"||work)return;
+  const restoreLock=mode==="lock"||!$("recapture").hidden;
+  work={kind,ref,restoreLock,grid:[0,0,0,0],cursor:-1,item:0,help:false,rev:-1,seen:sim.noticeVersion};
+  stopPlayInput();
+  $("recapture").hidden=true;
+  if(document.pointerLockElement===canvas){
+    expectedUnlock=true;
+    document.exitPointerLock();
+  }
+  document.body.classList.add("work-open");
+  workEl.hidden=false;
+  $("workMsg").textContent="";
+  renderWork(true);
+  $("workClose").focus({preventScroll:true});
+}
+function recapture(){
+  if(work||mode==="menu"||expectedUnlock||!canvas.requestPointerLock)return;
+  const fallback=()=>{if(mode!=="menu"&&!work){
+    $("recapture").hidden=false;
+    sim.say("Mouse capture was blocked. Drag to look, or click to recapture.");
+  }};
+  try{canvas.requestPointerLock()?.catch?.(fallback);}catch(_){fallback();}
+}
+function closeWork(relock=true){
+  if(!work)return;
+  const restore=work.restoreLock;
+  hideWork();stopPlayInput();
+  if(mode==="menu")return;
+  mode=document.pointerLockElement===canvas&&!expectedUnlock?"lock":"drag";
+  canvas.focus({preventScroll:true});
+  $("recapture").hidden=!restore||mode==="lock"||!canvas.requestPointerLock;
+  if(restore&&relock&&mode==="drag")recapture();
+}
+function workIcon(id){
+  const c=document.createElement("canvas");c.width=c.height=TILE;c.setAttribute("aria-hidden","true");
+  const ctx=c.getContext("2d");
+  if(ctx)ctx.putImageData(new ImageData(itemPixels(id),TILE,TILE),0,0);
+  return c;
+}
+function workButton(label,focus,action){
+  const b=document.createElement("button");b.type="button";b.dataset.workFocus=focus;
+  b.setAttribute("aria-label",label);b.title=label;b.onclick=action;return b;
+}
+function fillCraftHelp(){
+  const help=$("workHelp"),table=document.createElement("table");
+  const add=(parent,text,tag="td")=>{
+    const e=document.createElement(tag);e.textContent=text;parent.append(e);
+  };
+  const tr=table.insertRow();
+  for(const text of ["Output","Top row","Bottom row"])add(tr,text,"th");
+  const name=id=>id===0?"-":typeof id==="number"?itemName(id):INGREDIENT_NAMES[id];
+  for(const [id,n,p] of RECIPES){
+    const row=table.insertRow();
+    add(row,n+" × "+itemName(id));
+    add(row,p.slice(0,2).map(name).join(" · "));
+    add(row,p.slice(2).map(name).join(" · "));
+  }
+  const note=document.createElement("p");note.className="muted";
+  note.textContent="Patterns can slide but not rotate. Mix oak or pine logs and planks. "+
+    "Fiber: oak foliage, pine needles, or cactus. Stone: granite or gravel.";
+  help.replaceChildren(table,note);
+}
+fillCraftHelp();
+function renderWork(force=false){
+  if(!work)return;
+  const a=work,inv=sim.inv,craft=a.kind==="craft";
+  const slots=craft?a.grid:sim.resolveChest(a.ref);
+  if(!slots){
+    sim.say("The chest is no longer within reach.");
+    closeWork(false);return;
+  }
+  if(a.seen!==sim.noticeVersion){a.seen=sim.noticeVersion;$("workMsg").textContent=sim.notice;}
+  if(!force&&a.rev===inv.rev)return;
+  a.rev=inv.rev;
+  const active=document.activeElement?.dataset?.workFocus;
+  $("workTitle").textContent=craft?"Crafting":"Storage Chest";
+  $("workInstructions").textContent=craft?
+    "Select an ingredient from inventory. Click a square to choose it or clear it. The world keeps running.":
+    "Select an inventory item, then click an empty slot to store it. Click an occupied slot to take it. Nine single items; water is stored in full blocks.";
+  workGrid.setAttribute("aria-label",craft?"Crafting inputs":"Chest slots");
+  workGrid.classList.toggle("storage",!craft);
+  $("workActions").hidden=!craft;
+  $("workHelpButton").setAttribute("aria-expanded",String(craft&&a.help));
+  $("workHelp").hidden=!craft||!a.help;
+  workGrid.replaceChildren();
+  for(let i=0;i<slots.length;i++){
+    const id=slots[i],b=workButton(`Slot ${i+1}: ${id?itemName(id):"empty"}`,"slot"+i,()=>{
+      if(craft){
+        a.grid[i]=0;a.cursor=i;renderWork(true);
+      }else{
+        if(!sim.submitUi({kind:"chest",ref:a.ref,slot:i,before:id,item:a.item}))
+          $("workMsg").textContent="Wait for the last transfer to finish.";
+      }
+    });
+    b.className="slot";
+    if(craft)b.setAttribute("aria-pressed",String(a.cursor===i));
+    if(id)b.append(workIcon(id));else b.textContent="-";
+    workGrid.append(b);
+  }
+  const used=craft?ingredients(a.grid):new Map();
+  const r=craft?matchCraft(a.grid):null;
+  const ready=r&&[...used].every(([id,n])=>(inv.counts.get(id)||0)>=n);
+  $("workOutput").textContent=r?`${r[1]} × ${itemName(r[0])}${ready?"":" · missing ingredients"}`:
+    "No matching recipe";
+  $("workCraft").disabled=!ready;
+  const scroll=workItems.scrollTop;
+  workItems.replaceChildren();
+  for(const [id,n] of inv.counts){
+    if(n<=0||(craft&&id>=blocks.length))continue;
+    const b=workButton(itemName(id)+" × "+itemCount(id,n),"item"+id,()=>{
+      if(craft){
+        const i=a.cursor>=0&&!a.grid[a.cursor]?a.cursor:a.grid.indexOf(0);
+        if(i<0){$("workMsg").textContent="Clear an input square first.";return;}
+        if((ingredients(a.grid).get(id)||0)>=(inv.counts.get(id)||0)){
+          $("workMsg").textContent="No more of that ingredient.";return;
+        }
+        a.grid[i]=id;a.cursor=-1;
+      }else a.item=id;
+      renderWork(true);
+    });
+    if(!craft)b.setAttribute("aria-pressed",String(a.item===id));
+    b.disabled=craft?(used.get(id)||0)>=n:id===WATER_ITEM&&n<8;
+    const name=document.createElement("span");name.textContent=itemName(id);
+    const count=document.createElement("small");count.textContent=itemCount(id,n);
+    b.append(workIcon(id),name,count);workItems.append(b);
+  }
+  if(!workItems.childElementCount)workItems.textContent="No available items.";
+  workItems.scrollTop=scroll;
+  if(active){
+    const b=[...workEl.querySelectorAll("[data-work-focus]")].find(q=>q.dataset.workFocus===active);
+    if(b&&!b.disabled)b.focus({preventScroll:true});
+    else $("workClose").focus({preventScroll:true});
+  }
+}
+$("workClose").onclick=()=>closeWork();
+$("recapture").onclick=recapture;
+$("workHelpButton").onclick=()=>{if(work){work.help=!work.help;renderWork(true);}};
+$("workCraft").onclick=()=>{
+  if(work?.kind==="craft"&&!sim.submitUi({kind:"craft",grid:work.grid.slice()}))
+    $("workMsg").textContent="Wait for the last craft to finish.";
+};
+const shortcuts={Space:"jump",KeyQ:"prev",KeyR:"next",KeyT:"time",KeyF:"helm",KeyL:"launch"};
 const gameKeys=new Set([...Object.keys(shortcuts),"KeyW","KeyA","KeyS","KeyD","KeyC",
   "ShiftLeft","ShiftRight","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]);
 window.addEventListener("keydown",e=>{
   if(mode==="menu")return;
-  if(e.code==="Escape"){pause();return;}
-  if(!gameKeys.has(e.code)||e.ctrlKey||e.metaKey||e.altKey)return;
-  e.preventDefault();keys.add(e.code);
+  const plain=!e.ctrlKey&&!e.metaKey&&!e.altKey;
+  if(work){
+    if(e.code==="Escape"||(plain&&e.code==="KeyE")){
+      e.preventDefault();if(!e.repeat)closeWork();
+    }else if(e.code==="Tab"){
+      const a=[...workEl.querySelectorAll("button:not(:disabled)")].filter(b=>b.offsetParent);
+      if(a.length&&((e.shiftKey&&document.activeElement===a[0])||
+        (!e.shiftKey&&document.activeElement===a[a.length-1]))){
+        e.preventDefault();a[e.shiftKey?a.length-1:0].focus();
+      }
+    }
+    return;
+  }
+  if(plain&&e.code==="KeyE"){e.preventDefault();if(!e.repeat)openWork("craft");return;}
+  if(e.code==="Escape"){if(!e.repeat)pause();return;}
+  if(!plain||!gameKeys.has(e.code))return;
+  e.preventDefault();
+  if(e.repeat&&!keys.has(e.code))return;
+  keys.add(e.code);
   if(!e.repeat&&shortcuts[e.code])sim.queue(shortcuts[e.code]);
 });
 window.addEventListener("keyup",e=>keys.delete(e.code));
@@ -4123,34 +5082,35 @@ window.addEventListener("blur",()=>{keys.clear();drag=null;});
 document.addEventListener("visibilitychange",()=>{
   if(document.hidden){keys.clear();drag=null;void saveLocal();}
 });
-document.addEventListener("mousemove",e=>{if(mode==="lock")sim.turn(e.movementX*.0024,-e.movementY*.0024);});
+document.addEventListener("mousemove",e=>{if(mode==="lock"&&!work&&document.pointerLockElement===canvas)
+  sim.turn(e.movementX*.0024,-e.movementY*.0024);});
 document.addEventListener("mousedown",e=>{
-  if(mode!=="lock"||(e.button!==0&&e.button!==2))return;
+  if(work||mode!=="lock"||document.pointerLockElement!==canvas||(e.button!==0&&e.button!==2))return;
   e.preventDefault();sim.queue(e.button===0?"collect":e.shiftKey?"water":"place");
 });
 canvas.addEventListener("pointerdown",e=>{
-  if(mode!=="drag")return;
+  if(work||mode!=="drag")return;
   if(e.button===0) {
     e.preventDefault();drag={id:e.pointerId,x:e.clientX,y:e.clientY,d:0};
     canvas.setPointerCapture(e.pointerId);
   } else if(e.button===2){e.preventDefault();sim.queue(e.shiftKey?"water":"place");}
 });
 canvas.addEventListener("pointermove",e=>{
-  if(!drag||e.pointerId!==drag.id||mode!=="drag")return;
+  if(work||!drag||e.pointerId!==drag.id||mode!=="drag")return;
   const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
   drag.x=e.clientX;drag.y=e.clientY;drag.d+=Math.abs(dx)+Math.abs(dy);
   if(drag.d>3)sim.turn(dx*.0041,-dy*.0041);
 });
 canvas.addEventListener("pointerup",e=>{
   if(!drag||e.pointerId!==drag.id)return;
-  if(mode==="drag"&&drag.d<=3&&e.button===0)sim.queue("collect");
+  if(!work&&mode==="drag"&&drag.d<=3&&e.button===0)sim.queue("collect");
   drag=null;
 });
 canvas.addEventListener("pointercancel",()=>{drag=null;});
 canvas.addEventListener("lostpointercapture",()=>{drag=null;});
-window.addEventListener("contextmenu",e=>{if(mode!=="menu")e.preventDefault();});
+window.addEventListener("contextmenu",e=>{if(mode!=="menu"&&!work)e.preventDefault();});
 window.addEventListener("wheel",e=>{
-  if(mode==="menu")return;
+  if(mode==="menu"||work)return;
   e.preventDefault();const now=performance.now();
   if(e.deltaY&&now>=wheelAt){wheelAt=now+68;sim.queue(e.deltaY>0?"next":"prev");}
 },{passive:false});
@@ -4182,7 +5142,8 @@ function hud(now,hit) {
   const label=hit?hit.fish?
     itemName(hit.id)+" · Left click to collect":hit.water?
     `Water · ${itemCount(WATER_ITEM,hit.water)} block · Left click to collect`:
-    blocks[hit.id].name+(hit.ship?hit.id===B.HELM?
+    blocks[hit.id].name+(hit.id===B.CHEST?(hit.ship&&!hit.ship.moored?" · L to moor":" · F to open"):
+    hit.id===B.BED?" · F to sleep":hit.ship?hit.id===B.HELM?
     (hit.ship.primaryHelm===key3(hit.x,hit.y,hit.z)?" · F to use":" · spare helm"):
     hit.ship.moored?" · moored":" · afloat":""):"";
   if($("target").textContent!==label)$("target").textContent=label;
@@ -4198,7 +5159,7 @@ function hud(now,hit) {
   $("hint").textContent=v?
     `${v.moored?"Moored":v.aground?"Aground":Math.hypot(v.vx,v.vz).toFixed(1)+" u/s"} · WASD helm · L anchor · F leave`:
     p.swim?"Space swim up · C dive · F helm":
-    mode==="drag"?"Drag / arrows look · L launch or moor · Esc menu":"L launch or moor · F helm · Esc menu";
+    mode==="drag"?"Drag / arrows look · E craft · L launch or moor · Esc menu":"E craft · L launch or moor · F use · Esc menu";
 }
 function frame(now){
   if(!running)return;
@@ -4217,7 +5178,8 @@ function frame(now){
     }
     const d=distance();
     stream.focus(sim.p,d);stream.pump(mode==="menu"?6.5:3.8);
-    const cam=sim.camera(),hit=mode!=="menu"?sim.target(cam):null;
+    if(work)renderWork();
+    const cam=sim.camera(),hit=mode!=="menu"&&!work?sim.target(cam):null;
     renderer.draw(sim,stream,cam,hit,d,now);
     if(mode!=="menu")hud(now,hit);
     requestAnimationFrame(frame);
