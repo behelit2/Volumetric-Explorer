@@ -1,5 +1,5 @@
 # Volumetric-Explorer
-<img width="2560" height="1291" alt="image" src="https://github.com/user-attachments/assets/f6b973a0-7ebc-4a96-bc69-2d87be621e3c" />
+<img width="2551" height="1291" alt="image" src="https://github.com/user-attachments/assets/cbb828d6-b96f-4945-baa5-89cf492cbf41" />
 
 A creative volumetric voxel sandbox where you can build and control buoyant watercraft. 
 
