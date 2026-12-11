@@ -1,7 +1,7 @@
 # Volumetric-Explorer
-<img width="1536" height="781" alt="image" src="https://github.com/user-attachments/assets/39cc1da9-843d-4bf8-9294-02dc278892ba" />
+<img width="1536" height="780" alt="image" src="https://github.com/user-attachments/assets/8dbed76f-636e-4b3f-843d-af75f15bf3b3" />
 
-A creative volumetric voxel sandbox where you can build and control buoyant watercraft. 
+A creative volumetric voxel sandbox where you can build and control pirate ships. 
 
 # Features:
 
