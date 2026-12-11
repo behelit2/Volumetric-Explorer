@@ -151,11 +151,12 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
     <p class="help muted">
       <kbd>WASD</kbd> move &nbsp; <kbd>Space</kbd> jump/swim up &nbsp; <kbd>C</kbd> dive &nbsp; <kbd>Shift</kbd> run<br>
       Left click collect blocks, water, or fish &middot; Right click place/release<br>
-      Bed: click or <kbd>F</kbd> to lie down/get up; <kbd>Shift</kbd> + left click to collect it<br>
+      Bed (land or boat): click or <kbd>F</kbd> to lie down/get up; <kbd>Shift</kbd> + left click to collect it<br>
       Fish need submerged space; water flows normally. <kbd>Shift</kbd> + right click builds wood above water<br>
       <kbd>L</kbd> launch/moor &nbsp; <kbd>F</kbd> use/leave helm &nbsp; At helm: <kbd>W/S</kbd> thrust/reverse, <kbd>A/D</kbd> steer<br>
       Look toward the bow when placing a helm. Mount it one block above the deck and leave standing room aft.<br>
-      Small Cannon: place the breech looking toward the muzzle. At the helm, look toward a battery, hold <kbd>Space</kbd> to charge, then release to fire.<br>
+      Small / Large Cannon: place the breech looking toward the muzzle. At the helm, look toward a battery, hold <kbd>Space</kbd> to charge, then release to fire. Each group reloads for 1 second.<br>
+      Copper Lanterns travel with boats. Moor before placing or collecting fittings.<br>
       Wheel or <kbd>Q</kbd>/<kbd>R</kbd> select &nbsp; <kbd>E</kbd> craft (live) &nbsp; <kbd>F</kbd> use helm/chest/bed<br>
       <kbd>V</kbd> switch view &nbsp; <kbd>T</kbd> advance time &nbsp; <kbd>Esc</kbd> menu
     </p>
@@ -240,6 +241,7 @@ const DEFAULT_SEED = "Timeline", GENERATOR_VERSION = 4, LEGACY_GENERATOR = 3;
 // tidelands-patch: cloud-optics-and-horizon-v2
 // tidelands-patch: watertight-hulls-and-live-crafting-v1
 // tidelands-patch: raised-helm-small-cannon-v1 207d50aa16df1f87a408ac896806a1d30614a5166aac4bd0ed1688225d482559
+// tidelands-patch: naval-reload-large-lantern-beds-v1 source-sha256=35ffbfb22fda55aa22cfebfe6aaec23d2b0861b0660df6f5bc86b1631e4e90a7
 // World units are for cameras, people, speeds and boats. Voxel indices are integers.
 const EDGE = .5, HALF = EDGE / 2, N = 16, LEVELS = 14, H = N * LEVELS;
 const SUB = N * EDGE, CHUNK = 16, CN = CHUNK / EDGE;
@@ -296,7 +298,7 @@ const B = Object.freeze({
   AIR:0,GRASS:1,DIRT:2,STONE:3,SAND:4,SANDSTONE:5,CLAY:6,GRAVEL:7,
   SNOW:8,BASALT:9,COAL:10,COPPER:11,IRON:12,QUARTZ:13,OAK:14,
   PLANK:15,LEAF:16,PINE:17,PINE_PLANK:18,NEEDLE:19,CACTUS:20,
-  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29,SMALL_CANNON:30
+  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29,SMALL_CANNON:30,LARGE_CANNON:31,COPPER_LANTERN:32
 });
 // Raw logs, milled wood, cabin timber, and helm hardware.
 const HULL_DENSITY = Object.freeze({
@@ -309,6 +311,9 @@ const HULL_DENSITY = Object.freeze({
   [B.SAIL]: .14,
   [B.CHEST]: .61,
   [B.SMALL_CANNON]: 1.08,
+  [B.LARGE_CANNON]: 1.08,
+  [B.COPPER_LANTERN]: .72,
+  [B.BED]: .45,
 });
 const isHullPart = id => (HULL_DENSITY[id] ?? 0) > 0;
 const TILE=8, tiles=[], blocks=[{name:"Air",density:0}];
@@ -433,7 +438,15 @@ const bedFaces=BED_HEAD.map(head=>bedMattress.map((top,i)=>{
 }));
 
 // One inventory item, four occupied voxels. Part 0 is the breech.
-const GUN=B.SMALL_CANNON, GUN_LENGTH=4;
+const GUN=B.SMALL_CANNON, LARGE_GUN=B.LARGE_CANNON, GUN_LENGTH=4;
+const GUN_SPECS=Object.freeze({
+  [GUN]:Object.freeze({length:4,width:1,height:1,ball:.085,blast:EDGE}),
+  [LARGE_GUN]:Object.freeze({length:4,width:2,height:2,ball:.17,blast:2*EDGE})
+});
+function isCannon(id){return id===GUN||id===LARGE_GUN;}
+function isLightBlock(id){return id===B.CAMPFIRE||id===B.COPPER_LANTERN;}
+// Visible emitters are not restricted to the two expensive shadow maps.
+const FIXTURE_LIGHT_MAX=24, FIXTURE_SHADOWS=2;
 const gunIcon=tile([49,52,55],(x,y)=>{
   if(y===1&&(x===2||x===5))return [89,58,34];
   if(y===2&&x>=1&&x<=6)return [142,94,48];
@@ -465,6 +478,75 @@ const gunFaceSets=ADJ.map((_,dir)=>gunSides.map((side,i)=>{
   if(i===GUN_LENGTH-1)f[dir]=gunMouth;
   return f;
 }));
+
+
+// Large Cannon: coherent two-by-two end caps, not four little muzzles.
+const largeGunIcon=tile([48,54,61],(x,y)=>{
+  if(y<2&&x>0&&x<7)return [139,91,47];
+  if(y>=2&&y<=6&&x>=1)return y===6?[136,146,150]:[78,87,94];
+  return null;
+});
+const largeGunSides=Array.from({length:8},(_,k)=>{
+  const part=k&3,h=k>>2;
+  return tile([74,84,92],(x,y)=>{
+    const Y=h*TILE+y;
+    if(Y<3&&part<2)return Y===0?[84,53,31]:[151,99,52];
+    if(Y===15)return [137,146,151];
+    if(Y===3)return [49,59,66];
+    if(x===0||x===7)return part===3?[112,123,129]:[54,65,73];
+    return null;
+  });
+});
+const largeGunTops=Array.from({length:8},(_,k)=>{
+  const part=k&3,u=k>>2;
+  return tile([96,108,117],(x,y)=>{
+    const X=u*TILE+x;
+    if(X===0||X===15)return [57,68,77];
+    if(y===0||y===7)return part===3?[134,143,148]:[66,77,84];
+    if(X===7||X===8)return [116,127,134];
+    return null;
+  });
+});
+const largeGunMouth=Array.from({length:4},(_,i)=>
+  tile([110,121,129],(x,y)=>{
+    const X=(i&1)*TILE+x,Y=(i>>1)*TILE+y;
+    const r=Math.hypot(X-7.5,Y-7.5);
+    return r<5.3?[19,24,29]:r<7.1?[68,80,89]:[117,128,135];
+  })
+);
+const largeGunBreech=Array.from({length:4},(_,i)=>
+  tile([69,79,87],(x,y)=>{
+    const X=(i&1)*TILE+x,Y=(i>>1)*TILE+y;
+    if(Y<3)return [130,86,47];
+    return Math.hypot(X-7.5,Y-7.5)<3.1?[110,118,122]:null;
+  })
+);
+material(LARGE_GUN,"Large Cannon",largeGunIcon,largeGunTops[0],oakPlank);
+const largeGunFaceSets=ADJ.map((_,dir)=>
+  Array.from({length:16},(_,k)=>{
+    const i=k&3,u=(k>>2)&1,h=k>>3,side=largeGunSides[i+4*h];
+    const f=[side,side,largeGunTops[i+4*u],i<2?oakPlank:side,side,side];
+    if(i===0)f[dir^1]=largeGunBreech[u+2*h];
+    if(i===3)f[dir]=largeGunMouth[(1-u)+2*h];
+    return f;
+  })
+);
+
+const lanternSide=tile([162,93,47],(x,y)=>{
+  if(x===0||x===7||y===0||y===7)return [107,64,36];
+  if(x===1||x===6||y===1||y===6)return [195,123,63];
+  if(x===3||x===4)return [255,225,142];
+  return [247,188,91];
+});
+const lanternTop=tile([167,101,54],(x,y)=>{
+  const r=Math.hypot(x-3.5,y-3.5);
+  return r<1.5?[91,57,35]:r<3?[207,133,67]:null;
+});
+const lanternBase=tile([128,76,43],(x,y)=>
+  x===0||x===7||y===0||y===7?[81,52,34]:null);
+material(B.COPPER_LANTERN,"Copper Lantern",lanternSide,lanternTop,lanternBase);
+
+if(tiles.length>256)throw new Error("The voxel texture palette exceeds its byte format.");
 
 const MEADOW=0,WOOD=1,TAIGA=2,DUNES=3,BADLANDS=4,ALPINE=5,BEACH=6,OCEAN=7,RIVER=8;
 const BIOMES=["Meadow","Oakwood","Pine Taiga","Dunes","Red Badlands","Alpine","Beach","Ocean","River"];
@@ -621,13 +703,23 @@ class Region {
 
 const orient=(x,z,r)=>r===0?[x,z]:r===1?[z,-x]:r===2?[-x,-z]:[-z,x];
 
-// A part stores [rotation, local width coordinate, local length coordinate].
+// Bed part coordinates are relative to the fixture, in its containing grid.
+// The grid may be World or Ship; neither stores absolute fixture anchors.
+function fixtureRecord(grid,x,y,z){
+  return grid.cells?grid.cells.get(key3(x,y,z)):grid.blockEdit(x,y,z);
+}
+function bedPartOK(part){
+  return Array.isArray(part)&&part.length===3&&
+    Number.isInteger(part[0])&&part[0]>=0&&part[0]<4&&
+    Number.isInteger(part[1])&&part[1]>=0&&part[1]<BED_WIDTH&&
+    Number.isInteger(part[2])&&part[2]>=0&&part[2]<BED_LENGTH;
+}
 function bedPartIs(part,r,u,v){
   return !!part&&part[0]===r&&part[1]===u&&part[2]===v;
 }
-function bedAnchor(w,x,y,z){
-  const part=w.blockEdit(x,y,z)?.bed;
-  if(!part)return null; // Legacy single-cell bed.
+function bedAnchor(grid,x,y,z){
+  const part=fixtureRecord(grid,x,y,z)?.bed;
+  if(!part)return null; // Preserve legacy single-cell beds.
   const [r,u,v]=part,[dx,dz]=orient(u,v,r);
   return [x-dx,y,z-dz,r];
 }
@@ -639,14 +731,50 @@ function bedFootprint(x,y,z,r){
   }
   return out;
 }
-function bedCellsAt(w,x,y,z){
-  const a=bedAnchor(w,x,y,z);
+function bedCellsAt(grid,x,y,z){
+  const a=bedAnchor(grid,x,y,z);
   return a?bedFootprint(...a):[[x,y,z,null]];
 }
-function hasBedPart(w,x,y,z,part){
-  if(w.id(x,y,z)!==B.BED)return false;
-  const actual=w.blockEdit(x,y,z)?.bed;
+function hasBedPart(grid,x,y,z,part){
+  if(grid.id(x,y,z)!==B.BED)return false;
+  const actual=fixtureRecord(grid,x,y,z)?.bed;
   return part?bedPartIs(actual,...part):!actual;
+}
+function bedSetSavedPart(dest,src,version,aboard=false){
+  if(dest.id!==B.BED){
+    saveOK(src.bed===undefined,"Bed metadata can only belong to a bed.");
+    return;
+  }
+  saveOK(!aboard||version>=7,"This save version cannot contain a ship bed.");
+  if(version<4){
+    saveOK(src.bed===undefined,"Invalid legacy bed.");
+    dest.bed=null;
+  }else{
+    saveOK(src.bed===null||bedPartOK(src.bed),"Invalid bed part.");
+    dest.bed=src.bed?.slice()??null;
+  }
+}
+function bedCheckPart(x,y,z,q,at){
+  if(q.id!==B.BED||q.bed===null)return;
+  const part=q.bed;
+  saveOK(bedPartOK(part),"Invalid bed metadata.");
+  const [r,u,v]=part,[dx,dz]=orient(u,v,r),ax=x-dx,az=z-dz;
+  const matches=(a,b,c,p)=>{
+    const n=at(a,b,c);
+    return n?.id===B.BED&&bedPartIs(n.bed,...p);
+  };
+  saveOK(matches(ax,y,az,[r,0,0]),"A bed has no matching anchor.");
+  if(u||v)return;
+  for(const [a,b,c,p] of bedFootprint(ax,y,az,r))
+    saveOK(matches(a,b,c,p),"A bed is incomplete or has mismatched parts.");
+}
+function fixtureFitsHull(v,parts){
+  if(v.cells.size+parts.length>MAX_HULL)return false;
+  const lo=v.min.slice(),hi=v.max.slice();
+  for(const q of parts)for(let i=0;i<3;i++){
+    lo[i]=Math.min(lo[i],q[i]);hi[i]=Math.max(hi[i],q[i]);
+  }
+  return hi.every((n,i)=>n-lo[i]<HULL_BOX[i]);
 }
 
 // Horizontal world units. One accepted site per square, with
@@ -1110,6 +1238,7 @@ class World {
   constructor(seed,generatorVersion=GENERATOR_VERSION) {
     this.seed=seed; this.gen=new Generator(seed,generatorVersion);
     this.cols=new Map(); this.edits=new Map(); this.wetEdits=new Map();
+    this.lampCols=new Map();
     this.clock=0; this.onBlock=null; this.onWet=null; this.onLoad=null;
   }
   col(x,z) {return this.cols.get(key2(section(x),section(z)));}
@@ -1152,7 +1281,7 @@ class World {
     return !!this.blockEdit(x,y,z)?.placed;
   }
   setBlock(x,y,z,id,placed=false,bow=null,bed=null,cannon=null,column=null) {
-    if(y<0||y>=H||!blocks[id]||(id===GUN&&(!placed||!gunPartOK(cannon)))) return false;
+    if(y<0||y>=H||!blocks[id]||(isCannon(id)&&(!placed||!gunPartOK(cannon,id)))) return false;
     const k=key2(section(x),section(z)),c=this.cols.get(k)??column;
     if(!c) return false;
     const i=pack(x,y,z), old=get(c.b,i);
@@ -1167,11 +1296,12 @@ class World {
       if(edit.placed&&id===B.HELM) edit.bow=bow??DEFAULT_BOW;
       if(edit.placed&&id===B.CHEST) edit.storage=emptyChest();
       if(edit.placed&&id===B.BED) edit.bed=bed;
-      if(edit.placed&&id===GUN) edit.cannon=cannon.slice();
+      if(edit.placed&&isCannon(id)) edit.cannon=cannon.slice();
       patch.set(i,edit);
     }
     if(id&&get(c.w,i)) this.setWet(x,y,z,0,c);
     write(c.b,i,id);
+    this.noteLightBlock(x,y,z,id);
     if(old===B.CAMPFIRE)c.fires.delete(i);
     if(id===B.CAMPFIRE)c.fires.add(i);
     this.onBlock?.(x,y,z);
@@ -1184,6 +1314,7 @@ class World {
     const i=pack(x,y,z), u=i&255;
     if((n&&get(c.b,i))||get(c.w,i)===n) return false;
     write(c.w,i,n);
+    const lamps=this.lampCols.get(k);if(lamps)lamps.rev++;
     // A generated wreck solid starts dry in this voxel. If mined and
     // refilled, retain that water as a delta, even after the column reloads.
     const base=c.structure?.get(i)||y<c.g[u]?0:clamp(c.top[u]-y*8,0,8);
@@ -1408,7 +1539,11 @@ const HELM_FACES=ADJ.map((_,bow)=>blocks[B.HELM].faces.map((surface,f)=>
   f===2||f===3?surface:f===(bow^1)?wheel:f===bow?beam:pinePlank));
 
 function fixtureFaces(id,edit){
-  if(id===GUN&&edit?.cannon)return gunFaceSets[edit.cannon[0]][edit.cannon[1]];
+  if(isCannon(id)&&gunPartOK(edit?.cannon,id)){
+    const p=edit.cannon;
+    return id===GUN?gunFaceSets[p[0]][p[1]]:
+      largeGunFaceSets[p[0]][gunPartIndex(p,id)];
+  }
   if(id===B.BED&&edit?.bed){
     const [r,u,v]=edit.bed;
     return bedFaces[r][u+BED_WIDTH*v];
@@ -1423,7 +1558,18 @@ function placementBow(yaw,ship=null) {
   return Math.abs(lx)>=Math.abs(lz)?(lx>=0?0:1):(lz>=0?4:5);
 }
 
-const MAX_HULL=320, MAX_SHIPS=12;
+// tidelands-patch: large-hulls-3200-128x64x128-v1
+const MAX_HULL = 3_200;
+const MAX_SHIPS = 12;
+
+// Maximum occupied dimensions in cells: X, Y, Z.
+// With EDGE=.5, this is a 64 x 32 x 64 world-unit box.
+const HULL_BOX = Object.freeze([128, 64, 128]);
+
+// Hydraulics include one padding cell on each side.
+const HOLD_MAX = HULL_BOX.reduce((volume, span) => volume * (span + 2), 1);
+const HOLD_STRIDE = 4096;
+const HOLD_ROWS = Math.ceil(MAX_SHIPS * HOLD_MAX / HOLD_STRIDE);
 class Ship {
   constructor(x,y,z,cells,sx,sz,priorHold=null) {
     this.x=x; this.y=y; this.z=z; this.px=sx; this.pz=sz;
@@ -1444,6 +1590,8 @@ class Ship {
   refresh() {
     this.rev++;
     this.list=[...this.cells.values()];
+    this.reloadUntil??=new Float64Array(6);
+    this.lamps=this.list.filter(q=>q.id===B.COPPER_LANTERN);
     // Additional helms do not change the bow while the primary remains.
     if(this.cells.get(this.primaryHelm)?.id!==B.HELM) {
       const first=this.list.filter(q=>q.id===B.HELM)
@@ -1452,7 +1600,7 @@ class Ship {
     }
     this.bow=this.cells.get(this.primaryHelm)?.bow??DEFAULT_BOW;
     this.batteries=Array.from({length:6},()=>[]);
-    for(const q of this.list)if(q.id===GUN&&q.cannon?.[1]===0)
+    for(const q of this.list)if(gunIsRoot(q))
       this.batteries[q.cannon[0]].push(q);
     this.min=[Infinity,Infinity,Infinity]; this.max=[-Infinity,-Infinity,-Infinity];
     this.mass=0; this.radius=0;
@@ -1527,8 +1675,14 @@ class Fleet {
       const [x,y,z]=todo[i];
       x0=Math.min(x0,x); x1=Math.max(x1,x); y0=Math.min(y0,y); y1=Math.max(y1,y);
       z0=Math.min(z0,z); z1=Math.max(z1,z);
-      if(todo.length>MAX_HULL||x1-x0>=24||z1-z0>=24||y1-y0>=18)
-        return "Hull limit: 320 blocks, within a 24 × 18 × 24 cell box.";
+      if(
+        todo.length>MAX_HULL||
+        x1-x0>=HULL_BOX[0]||
+        y1-y0>=HULL_BOX[1]||
+        z1-z0>=HULL_BOX[2]
+      ){
+        return `Hull limit: ${MAX_HULL} blocks, within a ${HULL_BOX.join(" × ")} cell box.`;
+      }
       for(let d=0;d<=2;d++) if(w.wet(x,y-d,z)) nearWater=true;
       for(const [dx,dy,dz] of ADJ) {
         const u=x+dx,v=y+dy,t=z+dz,k=key3(u,v,t);
@@ -1547,7 +1701,8 @@ class Fleet {
       const cell={x:i,y:j,z:k,id:w.id(x,y,z)};
       if(cell.id===B.HELM) cell.bow=w.blockEdit(x,y,z)?.bow??DEFAULT_BOW;
       if(cell.id===B.CHEST) cell.storage=copyChest(w.blockEdit(x,y,z).storage);
-      if(cell.id===GUN) cell.cannon=w.blockEdit(x,y,z).cannon.slice();
+      if(isCannon(cell.id))cell.cannon=w.blockEdit(x,y,z).cannon.slice();
+      if(cell.id===B.BED)cell.bed=w.blockEdit(x,y,z)?.bed?.slice()??null;
       cells.set(key3(i,j,k),cell);
     }
     const boat=new Ship(x0*EDGE+px,y0*EDGE,z0*EDGE+pz,cells,px,pz);
@@ -1572,7 +1727,7 @@ class Fleet {
     const p=sim.p;
     for(const v of this.ships) {
       const driven=p.driver===v;
-      if(!driven&&Math.hypot(v.x-p.x,v.z-p.z)>31) continue;
+      if(!driven&&Math.hypot(v.x-p.x,v.z-p.z)>31+v.radius) continue;
       if(!this.w.col(voxel(v.x),voxel(v.z))) continue;
       const passenger=driven&&p.seat?p.seat:p.rider===v?v.local(p.x,p.y,p.z):null;
       let lift=0,flowX=0,flowZ=0;
@@ -1754,7 +1909,8 @@ class Simulation {
     const h=hit,v=h.ship,inv=this.inv,p=this.p;
     if(!v.moored) return this.say("Moor the raft with L before editing it.");
     if(action==="collect") {
-      if(h.id===GUN)return gunCollect(this,v,h.x,h.y,h.z);
+      if(isCannon(h.id))return gunCollect(this,v,h.x,h.y,h.z);
+      if(h.id===B.BED)return this.collectBed(h);
       const k=key3(h.x,h.y,h.z), cell=v.cells.get(k);
       if(cell.storage?.some(Boolean))return this.say("Empty the chest before collecting it.");
       if(v.cells.size>1&&watertight(cell.id)&&!v.list.some(q=>q!==cell&&watertight(q.id)))
@@ -1780,11 +1936,12 @@ class Simulation {
       return;
     }
     const id=inv.selected;
-    if(id===GUN)return gunPlace(this,v,h.x+h.nx,h.y+h.ny,h.z+h.nz);
+    if(isCannon(id))return gunPlace(this,v,h.x+h.nx,h.y+h.ny,h.z+h.nz);
+    if(id===B.BED)return this.placeBed(h.x+h.nx,h.y+h.ny,h.z+h.nz,v);
     if(!isHullPart(id)) return this.say("Select a hull part or ship fitting.");
     const x=h.x+h.nx,y=h.y+h.ny,z=h.z+h.nz, coords=[x,y,z];
     if(v.id(x,y,z)||v.cells.size>=MAX_HULL||
-      coords.some((a,i)=>Math.max(a,v.max[i])-Math.min(a,v.min[i])>=(i===1?18:24)))
+      coords.some((a,i)=>Math.max(a,v.max[i])-Math.min(a,v.min[i])>=HULL_BOX[i]))
       return this.say("No room there, or the hull is at its size limit.");
     const [wx,wy,wz]=v.world((x+.5)*EDGE,y*EDGE,(z+.5)*EDGE);
     if(this.playerOverlaps(wx,wy,wz,v.c,v.s)||this.w.square(wx,wy,wz,HALF,EDGE,v.c,v.s)||
@@ -1818,7 +1975,7 @@ class Simulation {
   }
   place(x,y,z) {
     const id=this.inv.selected;
-    if(id===GUN)return gunPlace(this,null,x,y,z);
+    if(isCannon(id))return gunPlace(this,null,x,y,z);
     if(id===B.BED)return this.placeBed(x,y,z);
     const wx=(x+.5)*EDGE,wy=y*EDGE,wz=(z+.5)*EDGE;
     if(y<0||y>=H||this.w.solid(x,y,z)||!this.w.col(x,z)||
@@ -2369,7 +2526,7 @@ Simulation.prototype.edit=function(action) {
 
   if(action==="primary"||action==="collect") {
     const hit=this.target(cam);
-    if(action==="primary"&&hit?.id===B.BED&&!hit.ship){
+    if(action==="primary"&&hit?.id===B.BED){
       if(this.p.driver)return this.say("Release the helm before using a bed.");
       return this.useFixture(hit);
     }
@@ -2396,7 +2553,7 @@ Simulation.prototype.edit=function(action) {
       return;
     }
     if(hit.ship) return this.editBoat(hit,"collect");
-    if(hit.id===GUN)return gunCollect(this,null,hit.x,hit.y,hit.z);
+    if(isCannon(hit.id))return gunCollect(this,null,hit.x,hit.y,hit.z);
     if(hit.id===B.BED) return this.collectBed(hit);
     if(hit.id===B.CHEST&&w.blockEdit(hit.x,hit.y,hit.z)?.storage?.some(Boolean))
       return this.say("Empty the chest before collecting it.");
@@ -2567,7 +2724,7 @@ class Mesher {
       const p=x+1+(z+1)*PZ+(y+1)*PY,id=pad[p];
       if(id&&(mask&1)) {
         const wx=c.cx*N+x,wy=sy*N+y,wz=c.cz*N+z;
-        const edit=(id===B.HELM||id===B.BED||id===GUN)?world.blockEdit(wx,wy,wz):null;
+        const edit=(id===B.HELM||id===B.BED||isCannon(id))?world.blockEdit(wx,wy,wz):null;
         const faces=fixtureFaces(id,edit);
         const tint=240+hash(wx,wy,wz,911)%16;
         for(let f=0;f<6;f++) {
@@ -2730,7 +2887,7 @@ class Mesher {
       for(let y=0;y<H;y++) {
         const id=at(i,y);
         if(!id) continue;
-        const edit=(id===B.HELM||id===B.BED||id===GUN)?world.blockEdit(x0+x,y,z0+z):null;
+        const edit=(id===B.HELM||id===B.BED||isCannon(id))?world.blockEdit(x0+x,y,z0+z):null;
         const faces=fixtureFaces(id,edit);
         const tint=240+hash(x0+x,y,z0+z,911)%16;
         for(let f=0;f<6;f++) {
@@ -2761,7 +2918,7 @@ class Mesher {
       const [dx,dy,dz]=ADJ[f];
       if(!v.id(b.x+dx,b.y+dy,b.z+dz))
         d.solid(b.x-x,b.y-y,b.z-z,1,1,1,f,
-          fixtureFaces(b.id,b)[f],249);
+          fixtureFaces(b.id,b)[f],249,f===2?(b.bed?.[0]??0):0);
     }
     return d;
   }
@@ -3130,35 +3287,37 @@ void main(){
   gl_Position=uVP*vec4(vPos,1.);
 }`;
 const FIRE_LIGHT_UNIFORMS=
-  "uFireCount uFirePos[0] uFirePower[0] uFireMap0 uFireMap1";
+  "uFireCount uFirePos[0] uFirePower[0] uFireColor[0] uFireMap0 uFireMap1";
 const HULL_WATER_UNIFORMS=
   "uHullCount uHullOrigin[0] uHullTurn[0] uHullSize[0] uHullMask uAboardWater";
 const FIRE_RECEIVE=`
 uniform int uFireCount;
-uniform vec4 uFirePos[2];
-uniform vec2 uFirePower[2];
+uniform vec4 uFirePos[${FIXTURE_LIGHT_MAX}];
+uniform vec2 uFirePower[${FIXTURE_LIGHT_MAX}];
+uniform vec3 uFireColor[${FIXTURE_LIGHT_MAX}];
 uniform highp samplerCube uFireMap0,uFireMap1;
 vec3 fireLight(vec3 p,vec3 n) {
   vec3 light=vec3(0.);
-  for(int i=0;i<2;i++){
+  for(int i=0;i<${FIXTURE_LIGHT_MAX};i++){
     if(i>=uFireCount)break;
     vec4 lamp=uFirePos[i];
     vec3 delta=p-lamp.xyz;
-    float d=length(delta);
-    if(d>=lamp.w||d<.002)continue;
-    float facing=max(0.,dot(n,-delta/d));
+    float d2=dot(delta,delta);
+    if(d2>=lamp.w*lamp.w||d2<.000004)continue;
+    float d=sqrt(d2),facing=max(0.,dot(n,-delta/d));
     if(facing<=0.)continue;
-    float lit=1.;
-    if(uFirePower[i].y>.5){
+    float lit=1.,slot=uFirePower[i].y;
+    if(slot>=-.5){
       vec3 ray=delta+n*.018;
-      float stored=i==0?texture(uFireMap0,ray).r:texture(uFireMap1,ray).r;
+      float stored=slot<.5?texture(uFireMap0,ray).r:texture(uFireMap1,ray).r;
       lit=step((length(ray)-.021)/lamp.w,stored);
     }
-    float falloff=(1.-smoothstep(.6,lamp.w,d))/(1.+.34*d*d);
-    light+=vec3(1.,.48,.18)*uFirePower[i].x*falloff*facing*lit;
+    float falloff=(1.-smoothstep(.6,lamp.w,d))/(1.+.34*d2);
+    light+=uFireColor[i]*uFirePower[i].x*falloff*facing*lit;
   }
   return light;
 }`;
+
 const HULL_WATER_RECEIVE=`
 uniform int uHullCount,uAboardWater;
 uniform vec4 uHullOrigin[${MAX_SHIPS}];
@@ -3178,7 +3337,7 @@ bool replacedWater(vec3 p){
     if(any(lessThan(q,vec3(0.)))||any(greaterThanEqual(q,vec3(size))))continue;
     ivec3 a=ivec3(floor(q));
     int j=int(uHullOrigin[i].w)+a.x+size.x*(a.z+size.z*a.y);
-    if(texelFetch(uHullMask,ivec2(j&255,j>>8),0).r!=0u)return true;
+    if(texelFetch(uHullMask,ivec2(j % ${HOLD_STRIDE}, j / ${HOLD_STRIDE}),0).r!=0u)return true;
   }
   return false;
 }`;
@@ -3218,8 +3377,11 @@ void main(){
   light*=cloudShadowAt(vPos);
   vec3 tex=texture(uTiles,vec3(vUV,vTile)).rgb;
   vec3 col=tex*vAO*(uAmbient*(.87+.121*vNorm.y+.026*vNorm.z)+uDirect*ndl*light+fireLight(vPos,vNorm));
-  if((vTile==${fireSide.toFixed(1)}||vTile==${fireTop.toFixed(1)})&&tex.r>.55&&tex.r>1.2*tex.g)
-    col+=tex*vec3(.36,.21,.07);
+  // Smooth emission masks survive mipmapping at distant LODs.
+  if(vTile==${fireSide.toFixed(1)}||vTile==${fireTop.toFixed(1)})
+    col+=tex*vec3(.50,.28,.09)*smoothstep(.12,.48,tex.r-tex.b*.3);
+  if(vTile==${lanternSide.toFixed(1)})
+    col+=tex*vec3(.48,.38,.18)*smoothstep(.25,.65,tex.g);
   col=mix(col,col*vec3(.56,.89,.92),uUnder);
   float fog=max(smoothstep(uFog*.58,uFog,dist),uUnder*smoothstep(1.4,20.,length(d)));
   color=vec4(mix(col,cloudFogColor(normalize(d)),fog),1.);
@@ -3911,14 +4073,14 @@ class Renderer {
     }
 
     const solids=[],liquids=[],casts=[],fireCasts=[];
-    const lights=this.fires.choose(sim,cam,ox,oz,sun);
-    const add=(m,x,y,z,x0,y0,z0,x1,y1,z1,wet=false,cast=false,c=1,s=0,aboard=false)=>{
+    const lights=this.fires.choose(sim,cam,ox,oz,sun,distance);
+    const add=(m,x,y,z,x0,y0,z0,x1,y1,z1,wet=false,cast=false,c=1,s=0,aboard=false,fireCast=cast)=>{
       if(!m) return;
       const main=visible(this.fr,x0,y0,z0,x1,y1,z1);
       const sh=shadow&&cast&&visible(this.lfr,x0,y0,z0,x1,y1,z1);
       const d={m,x,y,z,c,s,x0,y0,z0,x1,y1,z1,aboard,
         sort:((x0+x1)*.5-eye[0])**2+((z0+z1)*.5-eye[2])**2+((y0+y1)*.5-eye[1])**2};
-      if(cast&&lights.some(l=>touchesFire(d,l)))fireCasts.push(d);
+      if(fireCast&&lights.some(l=>l.shadow>=0&&touchesFire(d,l)))fireCasts.push(d);
       if(sh) casts.push(d);
       if(main) (wet?liquids:solids).push(d);
     };
@@ -3934,7 +4096,7 @@ class Renderer {
     for(const t of stream.lod.values()) {
       const x=t.x*CHUNK-ox,z=t.z*CHUNK-oz;
       if(Math.abs(x-eye[0])>distance+CHUNK||Math.abs(z-eye[2])>distance+CHUNK) continue;
-      for(const m of t.s) add(m,x,0,z,x,0,z,x+CHUNK,H*EDGE,z+CHUNK);
+      for(const m of t.s) add(m,x,0,z,x,0,z,x+CHUNK,H*EDGE,z+CHUNK,false,false,1,0,false,true);
       add(t.w,x,0,z,x,0,z,x+CHUNK,H*EDGE,z+CHUNK,true);
     }
     for(const v of sim.fleet.ships) {
@@ -4037,23 +4199,12 @@ class Renderer {
           [hit.x*EDGE,hit.y*EDGE,hit.z*EDGE];
         if(hit.water) size[1]=hit.water/8*EDGE;
       }
-      if(!v&&hit.id===B.BED){
-        const a=bedAnchor(sim.w,hit.x,hit.y,hit.z);
-        if(a){
-          const [x,y,z,r]=a,[dx,dz]=orient(BED_WIDTH-1,BED_LENGTH-1,r);
-          p=[(x+Math.min(0,dx))*EDGE,y*EDGE,(z+Math.min(0,dz))*EDGE];
-          size=[(Math.abs(dx)+1)*EDGE,EDGE,(Math.abs(dz)+1)*EDGE];
-        }
+      const whole=fixtureOutline(sim,v,hit);
+      if(whole){
+        p=v?v.world(...whole.p):whole.p;
+        size=whole.size;
       }
-      if(hit.id===GUN){
-        const t=gunCell(sim,v,hit.x,hit.y,hit.z)?.cannon;
-        if(gunPartOK(t)){
-          const [a,b,k,d]=gunRoot(hit.x,hit.y,hit.z,t),[fx,,fz]=ADJ[d];
-          const q=[(a+Math.min(0,fx*3))*EDGE,b*EDGE,(k+Math.min(0,fz*3))*EDGE];
-          p=v?v.world(...q):q;
-          size=[(1+3*Math.abs(fx))*EDGE,EDGE,(1+3*Math.abs(fz))*EDGE];
-        }
-      }
+
       g.useProgram(line.p);g.uniformMatrix4fv(line.u.uVP,false,this.vp);
       g.uniform3f(line.u.uOffset,p[0]-ox,p[1],p[2]-oz);
       g.uniform2f(line.u.uRot,c,s);g.uniform3fv(line.u.uSize,size);
@@ -4239,7 +4390,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=6;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=7;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -4256,6 +4407,16 @@ function chargeSave(budget,n) {
   budget.left-=n;
   saveOK(budget.left>=0,"The save has too many world or fluid records.");
 }
+
+function saveMaterialMax(version){
+  return version<3?B.HELM:version<6?B.BED:version<7?GUN:B.COPPER_LANTERN;
+}
+function saveItemOK(id,version){
+  if(!isItem(id))return false;
+  if(id<WATER_ITEM)return id<=saveMaterialMax(version);
+  return version>=2;
+}
+
 function saveColumnKey(k) {
   if(typeof k!=="string"||k.length>32) return false;
   const parts=k.split(",");
@@ -4321,7 +4482,7 @@ function encodeGame(game) {
     settings:{viewDistance:game.settings.viewDistance,view:s.shoulder?"shoulder":"first"},
     character:avCopy(s.look),
     weather:s.weather.snapshot(),fish:s.fish.snapshot(),
-    ordnance:{version:1,balls:s.ordnance.balls.map(b=>b.slice())},
+    ordnance:{version:2,balls:s.ordnance.balls.map(b=>b.slice())},
     world:{...w.editSnapshot(),clock:w.clock},
     player:{x:p.x,y:p.y,z:p.z,vy:p.vy,ground:p.ground,swim:p.swim,
       yaw:s.yaw,pitch:s.pitch,rider:link(p.rider),driver:link(p.driver),seat:p.seat},
@@ -4331,7 +4492,9 @@ function encodeGame(game) {
     ships:fleet.ships.map(v=>({
       x:v.x,y:v.y,z:v.z,px:v.px,pz:v.pz,yaw:v.yaw,
       vx:v.vx,vy:v.vy,vz:v.vz,turn:v.turn,moored:v.moored,aground:v.aground,
-      primaryHelm:v.primaryHelm,cells:[...v.cells.values()],hold:holds.get(v)
+      primaryHelm:v.primaryHelm,cells:[...v.cells.values()],hold:holds.get(v),
+      reload:Array.from(v.reloadUntil,(until,i)=>
+        gunFaceOK(i)?clamp(until-w.clock,0,GUN_RELOAD):0)
     })),
     fluid:{turn:f.turn,cursor:f.cursor,todo:packGroups(f.todo),edges:packGroups(f.edges),
       currents:packGroups(currents),loaded:[...w.cols.keys()]}
@@ -4346,7 +4509,8 @@ function readSavedShip(v,version,budget) {
   saveOK(saveObject(v)&&Array.isArray(v.cells)&&v.cells.length>=1&&v.cells.length<=MAX_HULL,
     "Invalid ship or hull size.");
   saveOK([v.x,v.y,v.z].every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
-    [v.px,v.pz].every(n=>saveNum(n,HALF,24*HALF))&&
+    saveNum(v.px,HALF,HULL_BOX[0]*HALF)&&
+    saveNum(v.pz,HALF,HULL_BOX[2]*HALF)&&
     saveNum(v.yaw,-1e9,1e9)&&saveNum(v.vx,-cap,cap)&&saveNum(v.vz,-cap,cap)&&
     saveNum(v.vy,-8,5)&&saveNum(v.turn,-1.35,1.35)&&saveBool(v.moored)&&saveBool(v.aground),
     "Invalid ship position or motion.");
@@ -4355,7 +4519,7 @@ function readSavedShip(v,version,budget) {
   let hasHelm=false;
   chargeSave(budget,v.cells.length);
   for(const q of v.cells) {
-    saveOK(saveObject(q)&&saveInt(q.id,1,version<3?B.HELM:version<6?B.BED:blocks.length-1)&&isHullPart(q.id),
+    saveOK(saveObject(q)&&saveInt(q.id,1,saveMaterialMax(version))&&isHullPart(q.id)&&(version>=7||q.id!==B.BED),
       "Invalid hull material.");
     const xyz=[q.x,q.y,q.z];
     saveOK(xyz.every(n=>saveInt(n,-SAVE_COORD/EDGE,SAVE_COORD/EDGE)),
@@ -4367,13 +4531,17 @@ function readSavedShip(v,version,budget) {
     const cell={x:q.x,y:q.y,z:q.z,id:q.id};
     if(helm) {cell.bow=q.bow;hasHelm=true;}
     gunSetSavedPart(cell,q,version);
+    bedSetSavedPart(cell,q,version,true);
     if(cell.id===B.CHEST){cell.storage=savedChest(q.storage,version);chargeSave(budget,CHEST_SLOTS);}
     else saveOK(q.storage===undefined,"Storage can only belong to a chest.");
     cells.set(k,cell);
   }
-  for(const q of cells.values())if(q.id===GUN)
-    gunCheckPart(q.x,q.y,q.z,q,(x,y,z)=>cells.get(key3(x,y,z)));
-  saveOK(hi[0]-lo[0]<24&&hi[1]-lo[1]<18&&hi[2]-lo[2]<24,"Hull exceeds its size limit.");
+  for(const q of cells.values()){
+    const at=(x,y,z)=>cells.get(key3(x,y,z));
+    if(isCannon(q.id))gunCheckPart(q.x,q.y,q.z,q,at);
+    if(q.id===B.BED)bedCheckPart(q.x,q.y,q.z,q,at);
+  }
+  saveOK(hi.every((n,i)=>n-lo[i]<HULL_BOX[i]),"Hull exceeds its size limit.");
   saveOK(v.primaryHelm===null?!hasHelm:
     (typeof v.primaryHelm==="string"&&cells.get(v.primaryHelm)?.id===B.HELM),
     "A ship's primary helm is missing or invalid.");
@@ -4399,23 +4567,20 @@ function readSavedShip(v,version,budget) {
       wetSeen.add(k);hold.push(row.slice());
     }
   }
-  return {record:v,cells,hold};
+  const reload=version>=7?v.reload:Array(6).fill(0);
+  saveOK(Array.isArray(reload)&&reload.length===6&&
+    reload.every((n,i)=>saveNum(n,0,GUN_RELOAD+EPS)&&(gunFaceOK(i)||n===0)),
+    "Invalid saved battery reload state.");
+  return {record:v,cells,hold,reload:reload.map(n=>clamp(n,0,GUN_RELOAD))};
 }
 
 function validateBedEdits(solids){
-  const at=(x,y,z)=>solids.get(key2(section(x),section(z)))?.get(pack(x,y,z));
+  const at=(x,y,z)=>y<0||y>=H?null:
+    solids.get(key2(section(x),section(z)))?.get(pack(x,y,z));
   for(const [k,patch] of solids){
-    let origin;
-    for(const [i,e] of patch){
-      if(!e.bed)continue;
-      origin??=k.split(",").map(Number);
-      const x=origin[0]*N+(i&15),y=i>>8,z=origin[1]*N+((i>>4)&15);
-      const [r,u,v]=e.bed,[dx,dz]=orient(u,v,r),ax=x-dx,az=z-dz;
-      saveOK(bedPartIs(at(ax,y,az)?.bed,r,0,0),"A saved bed has no matching anchor.");
-      if(u!==0||v!==0)continue;
-      for(const [a,b,c,part] of bedFootprint(ax,y,az,r))
-        saveOK(bedPartIs(at(a,b,c)?.bed,...part),"A saved bed has missing or mismatched parts.");
-    }
+    const [cx,cz]=k.split(",").map(Number);
+    for(const [i,e] of patch)if(e.id===B.BED)
+      bedCheckPart(cx*N+(i&15),i>>8,cz*N+((i>>4)&15),e,at);
   }
 }
 
@@ -4425,7 +4590,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
@@ -4446,32 +4611,24 @@ function decodeGame(text) {
     enhancements.look=avDefault();enhancements.shoulder=false;
   }
   const solids=readGroups(w.solids,"solid edits",budget,e=>{
-    const max=a.version<3?B.HELM:a.version<6?B.BED:blocks.length-1;
+    const max=saveMaterialMax(a.version);
     saveOK(saveObject(e)&&saveInt(e.base,0,max)&&saveInt(e.id,0,max)&&
       saveBool(e.placed)&&(!e.placed||e.id!==B.AIR),"Invalid block edit.");
     const helm=e.placed&&e.id===B.HELM;
     saveOK(helm?saveBow(e.bow):e.bow===undefined,"Invalid placed helm orientation.");
     const edit={base:e.base,id:e.id,placed:e.placed};
     if(helm) edit.bow=e.bow;
-    saveOK(e.base!==GUN&&(e.id!==GUN||e.placed),"Invalid cannon edit provenance.");
+    saveOK(!isCannon(e.base)&&(!isCannon(e.id)||e.placed),
+      "Invalid cannon edit provenance.");
+    saveOK(e.base!==B.COPPER_LANTERN&&
+      (e.id!==B.COPPER_LANTERN||e.placed),"Invalid lantern edit provenance.");
     gunSetSavedPart(edit,e,a.version);
     if(e.id===B.CHEST){
       saveOK(e.placed,"A chest must be a placed block.");
       edit.storage=savedChest(e.storage,a.version);chargeSave(budget,CHEST_SLOTS);
     }else saveOK(e.storage===undefined,"Storage can only belong to a chest.");
-    if(e.id===B.BED){
-      saveOK(e.placed,"A bed must be a placed block.");
-      if(a.version<4){
-        saveOK(e.bed===undefined,"Invalid legacy bed.");
-        edit.bed=null;
-      }else{
-        const part=e.bed;
-        saveOK(part===null||(Array.isArray(part)&&part.length===3&&
-          saveInt(part[0],0,3)&&saveInt(part[1],0,BED_WIDTH-1)&&
-          saveInt(part[2],0,BED_LENGTH-1)),"Invalid bed part.");
-        edit.bed=part?.slice()??null;
-      }
-    }else saveOK(e.bed===undefined,"Bed metadata can only belong to a bed.");
+    if(e.id===B.BED)saveOK(e.placed,"A bed must be a placed block.");
+    bedSetSavedPart(edit,e,a.version);
     return edit;
   });
   validateBedEdits(solids);gunCheckWorld(solids);
@@ -4499,8 +4656,7 @@ function decodeGame(text) {
   for(const row of inv.counts) {
     saveOK(Array.isArray(row)&&row.length===2,"Invalid inventory entry.");
     const [id,n]=row;
-    const legacyOK=a.version===1?id<=B.HELM:a.version===2?(id<=B.HELM||id>=WATER_ITEM):true;
-    saveOK(isItem(id)&&legacyOK&&(a.version>=6||id!==GUN)&&saveInt(n,0,Number.MAX_SAFE_INTEGER)&&!counts.has(id),
+    saveOK(saveItemOK(id,a.version)&&saveInt(n,0,Number.MAX_SAFE_INTEGER)&&!counts.has(id),
       "Invalid or duplicate inventory entry.");
     counts.set(id,n);
   }
@@ -4532,11 +4688,9 @@ function decodeGame(text) {
 // --- Hull-local hydraulics -------------------------------------------------
 // An exterior head flood is not the terrain Fluid solver. It never clears
 // World.wet under a moving ship. Sills and ownership use only hull topology.
-const HOLD_MAX=26*20*26;
-const HOLD_STRIDE=256;
-const HOLD_ROWS=Math.ceil(MAX_SHIPS*HOLD_MAX/HOLD_STRIDE);
 const BOAT_SPEED=5.6,SAIL_SPEED=BOAT_SPEED*1.5;
-const watertight=id=>isHullPart(id)&&id!==B.SAIL&&id!==B.CHEST&&id!==GUN;
+const watertight=id=>isHullPart(id)&&id!==B.SAIL&&id!==B.CHEST&&
+  id!==B.BED&&id!==B.COPPER_LANTERN&&!isCannon(id);
 const CHEST_SLOTS=9;
 const emptyChest=()=>Array(CHEST_SLOTS).fill(null);
 const copyChest=slots=>slots.map(s=>s?{id:s.id,count:s.count}:null);
@@ -4547,8 +4701,8 @@ function makeHold(v,old){
   const plane=nx*nz,n=plane*ny;
   const g={x,y,z,nx,ny,nz,plane,n,layer:new Uint8Array(n),
     near:new Int32Array(n*6),wall:new Uint8Array(n),mask:new Uint8Array(n),
-    sill:new Uint8Array(n),raw:new Uint8Array(n),rawHead:new Uint8Array(n),
-    rock:new Uint8Array(n),head:new Uint8Array(n),fill:new Uint8Array(n),
+    sill:new Uint8Array(n),raw:new Uint8Array(n),rawHead:new Uint16Array(n),
+    rock:new Uint8Array(n),head:new Uint16Array(n),fill:new Uint8Array(n),
     border:[],basins:[],owned:[],wet:false,rev:0,ready:false};
   g.near.fill(-1);
   g.sill.fill(255);
@@ -4811,6 +4965,13 @@ Mesher.prototype.aboard=function(v){
 
 class HullMasks {
   constructor(gl){
+    const maxTextureSize=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    if(HOLD_STRIDE>maxTextureSize||HOLD_ROWS>maxTextureSize){
+      throw new Error(
+        "The configured hull-mask atlas exceeds this GPU's texture size. "+
+        "Reduce HULL_BOX or MAX_SHIPS."
+      );
+    }
     this.g=gl;this.tex=gl.createTexture();this.last=[];
     this.data=new Uint8Array(HOLD_STRIDE*HOLD_ROWS);
     this.origins=new Float32Array(MAX_SHIPS*4);
@@ -4880,6 +5041,8 @@ const RECIPES=[
   [B.CHEST,1,["plank","plank","plank","plank"]],
   [B.CAMPFIRE,1,["log","log","rock","rock"]],
   [GUN,1,[B.IRON,B.IRON,B.IRON,B.COAL]],
+  [LARGE_GUN,1,[GUN,GUN,GUN,GUN]],
+  [B.COPPER_LANTERN,1,[B.COPPER,B.COPPER,B.COPPER,B.COAL]],
   [B.BED,1,["fiber","fiber","plank","plank"]]
 ];
 function matchCraft(ids){
@@ -4920,51 +5083,76 @@ function savedChest(value,version){
   saveOK(Array.isArray(value)&&value.length===CHEST_SLOTS,"Invalid chest storage.");
   return value.map(s=>{
     if(version<4){
-      saveOK(s===0||(isItem(s)&&s!==GUN),"Invalid legacy chest item.");
+      saveOK(s===0||saveItemOK(s,version),"Invalid legacy chest item.");
       return s===0?null:{id:s,count:s===WATER_ITEM?8:1};
     }
     if(s===null)return null;
-    saveOK(saveObject(s)&&isItem(s.id)&&(version>=6||s.id!==GUN)&&saveInt(s.count,1,Number.MAX_SAFE_INTEGER),
-      "Invalid chest stack.");
+    saveOK(saveObject(s)&&saveItemOK(s.id,version)&&
+      saveInt(s.count,1,Number.MAX_SAFE_INTEGER),"Invalid chest stack.");
     return {id:s.id,count:s.count};
   });
 }
 
-Simulation.prototype.placeBed=function(x,y,z){
-  const w=this.w,inv=this.inv;
+Simulation.prototype.placeBed=function(x,y,z,v=null){
+  const w=this.w,inv=this.inv,grid=v||w;
   if(!(inv.counts.get(B.BED)>0))return;
-  const r=BED_HEAD.indexOf(placementBow(this.yaw));
+  if(v&&!v.moored)return this.say("Moor the ship before placing a bed.");
+  const r=BED_HEAD.indexOf(placementBow(this.yaw,v));
   const cells=bedFootprint(x,y,z,r);
-  if(y<=0||y>=H)return this.say("The bed needs a level, supported 1 × 2 space.");
-  // Do not consume anything or touch any column until the whole footprint fits.
+  if(!v&&(y<=0||y>=H))return this.say("The bed needs a supported 1 × 2 space.");
+  if(v&&!fixtureFitsHull(v,cells))
+    return this.say("The bed would exceed the hull's block or size limit.");
   for(const [a,b,c] of cells){
-    if(!w.col(a,c))return this.say("Wait for the whole bed area to stream in.");
-    const wx=(a+.5)*EDGE,wy=b*EDGE,wz=(c+.5)*EDGE;
-    if(w.solid(a,b,c)||this.playerOverlaps(wx,wy,wz)||
-       this.fleet.overlap(wx,wy,wz,HALF,EDGE))
-      return this.say("The bed needs a clear 1 × 2 space.");
-    if(w.wet(a,b,c)||!w.id(a,b-1,c))
-      return this.say("Every part of the bed needs dry space and solid support.");
+    if(!v&&!w.col(a,c))return this.say("Wait for the whole bed area to stream in.");
+    if(grid.id(a,b,c)||!grid.id(a,b-1,c))
+      return this.say("Every part of the bed needs clear space and solid support.");
+    const local=[(a+.5)*EDGE,b*EDGE,(c+.5)*EDGE];
+    const [wx,wy,wz]=v?v.world(...local):local,co=v?.c??1,si=v?.s??0;
+    if(this.playerOverlaps(wx,wy,wz,co,si)||
+       (v&&w.square(wx,wy,wz,HALF,EDGE,co,si))||
+       this.fleet.overlap(wx,wy,wz,HALF,EDGE,co,si,v))
+      return this.say("The bed's footprint is occupied.");
+    if(v?pointWet(w,wx,wy+.015,wz):w.wet(a,b,c))
+      return this.say("Every part of the bed needs dry space.");
   }
-  // setBlock's notifications only enqueue mesh/fluid work; no simulation
-  // tick runs between these writes.
-  for(const [a,b,c,part] of cells)w.setBlock(a,b,c,B.BED,true,null,part);
+  for(const [a,b,c,part] of cells){
+    if(v)v.cells.set(key3(a,b,c),{x:a,y:b,z:c,id:B.BED,bed:part});
+    else w.setBlock(a,b,c,B.BED,true,null,part);
+  }
+  if(v)v.refresh();
   inv.take(B.BED);
 };
 Simulation.prototype.collectBed=function(hit){
-  const w=this.w,inv=this.inv,cells=bedCellsAt(w,hit.x,hit.y,hit.z);
+  const v=hit.ship||null,w=this.w,inv=this.inv,grid=v||w;
+  if(v&&!v.moored)return this.say("Moor the ship before collecting its bed.");
+  const cells=bedCellsAt(grid,hit.x,hit.y,hit.z);
   if(!inv.canAdd(B.BED))return this.say("That inventory stack is full.");
-  if(!cells.every(([x,y,z,part])=>hasBedPart(w,x,y,z,part)))
-    return this.say("Wait for the whole bed to stream in.");
-  for(const [x,y,z] of cells)w.setBlock(x,y,z,B.AIR);
+  if(!cells.every(([x,y,z,part])=>hasBedPart(grid,x,y,z,part)))
+    return this.say("Wait for the whole bed to be available.");
+  if(v){
+    const omit=new Set(cells.map(([x,y,z])=>key3(x,y,z)));
+    if(gunComponents(v.cells,omit).length!==1)
+      return this.say("Removing that bed would split the hull.");
+    if(this.p.driver===v&&!gunLeave(this))return;
+    for(const k of omit)v.cells.delete(k);
+    v.refresh();
+  }else for(const [x,y,z] of cells)w.setBlock(x,y,z,B.AIR);
   inv.add(B.BED);
 };
 Simulation.prototype.bedUsable=function(hit){
-  const w=this.w;
-  return bedCellsAt(w,hit.x,hit.y,hit.z).every(([x,y,z,part])=>
-    hasBedPart(w,x,y,z,part)&&!!w.id(x,y-1,z)&&
-    (!part||(!w.id(x,y+1,z)&&!w.wet(x,y+1,z)&&
-      !this.fleet.overlap((x+.5)*EDGE,(y+1)*EDGE,(z+.5)*EDGE,HALF,EDGE))));
+  const v=hit.ship||null,w=this.w,grid=v||w;
+  if(v&&!this.fleet.ships.includes(v))return false;
+  const co=v?.c??1,si=v?.s??0;
+  return bedCellsAt(grid,hit.x,hit.y,hit.z).every(([x,y,z,part])=>{
+    if(!hasBedPart(grid,x,y,z,part)||!grid.id(x,y-1,z))return false;
+    if(!part)return true; // Legacy lying volume is checked by avBedInfo.
+    if(grid.id(x,y+1,z))return false;
+    const local=[(x+.5)*EDGE,(y+1)*EDGE+.002,(z+.5)*EDGE];
+    const [wx,wy,wz]=v?v.world(...local):local;
+    return !(v?w.square(wx,wy,wz,HALF,.495,co,si):w.wet(x,y+1,z))&&
+      !this.fleet.overlap(wx,wy,wz,HALF,.495,co,si,v)&&
+      !pointWet(w,wx,wy+.02,wz);
+  });
 };
 
 Simulation.prototype.useFixture=function(hit){
@@ -4979,7 +5167,7 @@ Simulation.prototype.useFixture=function(hit){
     this.onChest?.(ref);
     return;
   }
-  if(hit.ship||!this.bedUsable(hit)||this.p.swim||
+  if(!this.bedUsable(hit)||this.p.swim||
     pointWet(this.w,this.p.x,this.p.y+.4,this.p.z))
     return this.say("You need a clear, dry, supported bed and a dry place to stand.");
   return avStartRest(this,hit);
@@ -5076,37 +5264,73 @@ precision highp float;
 in vec3 vP;
 flat in vec3 vFaceNormal;
 flat in float vDepthTile;
-uniform vec3 uSource;
+uniform vec3 uSource,uEmitterOrigin,uEmitterCell;
+uniform vec2 uEmitterTurn;
 uniform float uRange;
 void main(){
-  // Skip only the emitting voxel in this lamp's shadow map.
-  // Other campfires, the supporting floor, and neighboring walls still cast.
-  if(vDepthTile==${fireSide.toFixed(1)}||vDepthTile==${fireTop.toFixed(1)}||
-     vDepthTile==${fireBase.toFixed(1)}){
-    vec3 owner=floor((vP-vFaceNormal*.018)*2.);
-    if(all(equal(owner,floor(uSource*2.))))discard;
+  bool fixture=vDepthTile==${fireSide.toFixed(1)}||
+    vDepthTile==${fireTop.toFixed(1)}||vDepthTile==${fireBase.toFixed(1)}||
+    vDepthTile==${lanternSide.toFixed(1)}||
+    vDepthTile==${lanternTop.toFixed(1)}||vDepthTile==${lanternBase.toFixed(1)};
+  if(fixture){
+    vec3 d=vP-vFaceNormal*.018-uEmitterOrigin;
+    vec2 r=uEmitterTurn;
+    vec3 local=vec3(r.x*d.x+r.y*d.z,d.y,-r.y*d.x+r.x*d.z);
+    if(all(equal(floor(local*2.),uEmitterCell)))discard;
   }
   gl_FragDepth=min(1.,length(vP-uSource)/uRange);
 }`;
+
 const CUBE_AXES=[
   [[1,0,0],[0,-1,0]],[[-1,0,0],[0,-1,0]],
   [[0,1,0],[0,0,1]],[[0,-1,0],[0,0,-1]],
   [[0,0,1],[0,-1,0]],[[0,0,-1],[0,-1,0]]
 ].map(([f,up])=>{const r=unit(cross(f,up));return [r,cross(r,f),f.map(n=>-n)];});
-const touchesFire=(d,l)=>d.x0<=l.p[0]+FIRE_RADIUS&&d.x1>=l.p[0]-FIRE_RADIUS&&
-  d.y0<=l.p[1]+FIRE_RADIUS&&d.y1>=l.p[1]-FIRE_RADIUS&&
-  d.z0<=l.p[2]+FIRE_RADIUS&&d.z1>=l.p[2]-FIRE_RADIUS;
+const touchesFire=(d,l)=>{
+  const r=l.radius;
+  return d.x0<=l.p[0]+r&&d.x1>=l.p[0]-r&&
+    d.y0<=l.p[1]+r&&d.y1>=l.p[1]-r&&
+    d.z0<=l.p[2]+r&&d.z1>=l.p[2]-r;
+};
+
+World.prototype.noteLightBlock=function(x,y,z,id){
+  const k=key2(section(x),section(z)),i=pack(x,y,z);
+  let entry=this.lampCols.get(k);
+  if(isLightBlock(id)){
+    if(!entry)this.lampCols.set(k,entry={cells:new Map(),rev:0});
+    entry.cells.set(i,id);
+  }else if(entry)entry.cells.delete(i);
+  if(entry){
+    entry.rev++;
+    if(!entry.cells.size)this.lampCols.delete(k);
+  }
+};
+World.prototype.rebuildLightIndex=function(){
+  this.lampCols.clear();
+  for(const [k,patch] of this.edits){
+    let entry=null;
+    for(const [i,e] of patch)if(isLightBlock(e.id)){
+      if(!entry)this.lampCols.set(k,entry={cells:new Map(),rev:0});
+      entry.cells.set(i,e.id);
+    }
+  }
+};
 
 class FireLights {
   constructor(renderer){
     const g=this.g=renderer.gl;
     this.r=renderer;this.size=128;
-    this.program=program(g,FIRE_DEPTH_VS,FIRE_DEPTH_FS,"uOffset uRot uVP uSource uRange");
+    this.program=program(g,FIRE_DEPTH_VS,FIRE_DEPTH_FS,
+      "uOffset uRot uVP uSource uRange uEmitterOrigin uEmitterTurn uEmitterCell");
     this.fbo=g.createFramebuffer();this.v=mat();this.p=mat();this.vp=mat();
     perspective(this.p,1,1,.05,FIRE_RADIUS);
-    this.fr=new Float32Array(24);this.pos=new Float32Array(8);this.power=new Float32Array(4);
-    this.slots=[];
-    for(let i=0;i<2;i++){
+    this.fr=new Float32Array(24);
+    this.pos=new Float32Array(FIXTURE_LIGHT_MAX*4);
+    this.power=new Float32Array(FIXTURE_LIGHT_MAX*2);
+    this.colors=new Float32Array(FIXTURE_LIGHT_MAX*3);
+    this.slots=[];this.lights=[];this.cold=new Map();
+    this.shipIds=new WeakMap();this.nextShipId=1;this.world=null;
+    for(let i=0;i<FIXTURE_SHADOWS;i++){
       const tex=g.createTexture();
       g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,tex);
       g.texStorage2D(g.TEXTURE_CUBE_MAP,1,g.DEPTH_COMPONENT24,this.size,this.size);
@@ -5115,75 +5339,145 @@ class FireLights {
       for(const p of [g.TEXTURE_WRAP_S,g.TEXTURE_WRAP_T,g.TEXTURE_WRAP_R])
         g.texParameteri(g.TEXTURE_CUBE_MAP,p,g.CLAMP_TO_EDGE);
       g.bindFramebuffer(g.FRAMEBUFFER,this.fbo);
-      g.framebufferTexture2D(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.TEXTURE_CUBE_MAP_POSITIVE_X,tex,0);
+      g.framebufferTexture2D(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,
+        g.TEXTURE_CUBE_MAP_POSITIVE_X,tex,0);
       g.drawBuffers([g.NONE]);g.readBuffer(g.NONE);
-      this.slots.push({tex,ok:g.checkFramebufferStatus(g.FRAMEBUFFER)===g.FRAMEBUFFER_COMPLETE,
-        key:null,drawn:[],at:-Infinity});
+      this.slots.push({
+        tex,ok:g.checkFramebufferStatus(g.FRAMEBUFFER)===g.FRAMEBUFFER_COMPLETE,
+        key:null,drawn:[],at:-Infinity
+      });
     }
     g.bindFramebuffer(g.FRAMEBUFFER,null);
-    this.lights=[];
   }
-  choose(sim,cam,ox,oz,sun){
-    const w=sim.w,night=1-smooth(-.05,.14,sun.sun[1]),list=[];
-    if(night<.001)return this.lights=list;
-    const cx=section(voxel(cam.x)),cz=section(voxel(cam.z));
-    for(let dz=-3;dz<=3;dz++)for(let dx=-3;dx<=3;dx++){
-      const c=w.cols.get(key2(cx+dx,cz+dz));
-      if(!c)continue;
-      for(const i of c.fires){
-        const [x,y,z]=unpack(c,i),wx=(x+.5)*EDGE,wy=(y+.76)*EDGE,wz=(z+.5)*EDGE;
-        const d=(wx-cam.x)**2+(wy-cam.y)**2+(wz-cam.z)**2;
-        // The light is inside the block; the water probe must remain outside.
-        if(d>23**2||!w.id(x,y-1,z)||pointWet(w,wx,(y+1)*EDGE+.145,wz))continue;
-        const p=[wx-ox,wy,wz-oz],r=FIRE_RADIUS;
-        if(!visible(this.r.fr,p[0]-r,p[1]-r,p[2]-r,p[0]+r,p[1]+r,p[2]+r))continue;
-        const flicker=1+.045*Math.sin(w.clock*13+i)+.025*Math.sin(w.clock*23+i*.31);
-        list.push({p,d,key:key3(x,y,z),glow:2.6*flicker*night});
+  sourceColumn(w,cx,cz,entry){
+    const k=key2(cx,cz),live=w.cols.get(k);
+    if(live)return live;
+    let cached=this.cold.get(k);
+    this.cold.delete(k);
+    if(!cached||cached.entry!==entry||cached.rev!==entry.rev)
+      cached={entry,rev:entry.rev,c:w.materialize(cx,cz)};
+    this.cold.set(k,cached);
+    if(this.cold.size>96)this.cold.delete(this.cold.keys().next().value);
+    return cached.c;
+  }
+  choose(sim,cam,ox,oz,sun,distance){
+    const w=sim.w;
+    if(this.world!==w){
+      this.world=w;this.cold.clear();this.lights=[];
+    }
+    const previous=new Set(this.lights.map(l=>l.key));
+    const night=1-smooth(-.05,.14,sun.sun[1]),list=[];
+    const radius=FIRE_RADIUS,limit=Math.max(1,distance-1)+radius;
+    const add=(id,wx,wy,wz,key,cell,ship=null,entry=null)=>{
+      if(id===B.CAMPFIRE&&night<.001)return;
+      if(Math.hypot(wx-cam.x,wz-cam.z)>limit)return;
+      const p=[wx-ox,wy,wz-oz];
+      if(!visible(this.r.fr,p[0]-radius,p[1]-radius,p[2]-radius,
+        p[0]+radius,p[1]+radius,p[2]+radius))return;
+      const d=(wx-cam.x)**2+(wy-cam.y)**2+(wz-cam.z)**2;
+      list.push({id,p,d,key,cell,ship,entry,radius,shadow:-1,
+        rank:d*(previous.has(key)?.92:1)});
+    };
+    const cx0=Math.floor((cam.x-limit)/SUB),cx1=Math.floor((cam.x+limit)/SUB);
+    const cz0=Math.floor((cam.z-limit)/SUB),cz1=Math.floor((cam.z+limit)/SUB);
+    for(let cz=cz0;cz<=cz1;cz++)for(let cx=cx0;cx<=cx1;cx++){
+      const entry=w.lampCols.get(key2(cx,cz));
+      if(!entry)continue;
+      for(const [i,id] of entry.cells){
+        const x=cx*N+(i&15),y=i>>8,z=cz*N+((i>>4)&15);
+        add(id,(x+.5)*EDGE,(y+(id===B.CAMPFIRE?.76:.52))*EDGE,
+          (z+.5)*EDGE,"w:"+key3(x,y,z),[x,y,z],null,entry);
       }
     }
-    list.sort((a,b)=>a.d-b.d||a.key.localeCompare(b.key));
-    return this.lights=list.slice(0,2);
+    for(const v of sim.fleet.ships){
+      if(!v.lamps.length||Math.hypot(v.x-cam.x,v.z-cam.z)>limit+v.radius)continue;
+      let sid=this.shipIds.get(v);
+      if(!sid){sid=this.nextShipId++;this.shipIds.set(v,sid);}
+      for(const q of v.lamps){
+        const p=v.world((q.x+.5)*EDGE,(q.y+.52)*EDGE,(q.z+.5)*EDGE);
+        add(q.id,...p,"s:"+sid+":"+key3(q.x,q.y,q.z),[q.x,q.y,q.z],v);
+      }
+    }
+    list.sort((a,b)=>a.rank-b.rank||a.key.localeCompare(b.key));
+    const selected=[];
+    for(const lamp of list){
+      if(lamp.id===B.CAMPFIRE){
+        const [x,y,z]=lamp.cell,c=this.sourceColumn(w,section(x),section(z),lamp.entry);
+        if(y<=0||!get(c.b,pack(x,y-1,z)))continue;
+        const wx=(x+.5)*EDGE,wz=(z+.5)*EDGE,probe=(y+1)*EDGE+.145;
+        const submerged=w.col(x,z)?pointWet(w,wx,probe,wz):
+          (y+1<H&&get(c.w,pack(x,y+1,z))/8*EDGE>.145);
+        if(submerged)continue;
+        const i=pack(x,y,z);
+        const flicker=1+.045*Math.sin(w.clock*13+i)+.025*Math.sin(w.clock*23+i*.31);
+        lamp.glow=2.6*flicker*night;lamp.color=[1,.48,.18];
+      }else{
+        // A sealed lantern has steady light; retain a little illumination
+        // in daytime interiors as well as its full night illumination.
+        lamp.glow=2.3*(.35+.65*night);lamp.color=[1,.67,.32];
+      }
+      selected.push(lamp);
+      if(selected.length===FIXTURE_LIGHT_MAX)break;
+    }
+    const shadowed=selected.slice(0,FIXTURE_SHADOWS),used=new Set();
+    // Keep an existing source in its cubemap slot when rankings swap.
+    for(const lamp of shadowed){
+      const i=this.slots.findIndex((slot,j)=>slot.ok&&!used.has(j)&&slot.key===lamp.key);
+      if(i>=0){lamp.shadow=i;used.add(i);}
+    }
+    for(const lamp of shadowed)if(lamp.shadow<0){
+      const i=this.slots.findIndex((slot,j)=>slot.ok&&!used.has(j));
+      if(i>=0){lamp.shadow=i;used.add(i);}
+    }
+    return this.lights=selected;
   }
   prepare(world,clock,casters,ox,oz,draw,actors){
     const g=this.g,p=this.program,u=p.u;
-    for(let i=0;i<this.lights.length;i++){
-      const lamp=this.lights[i],slot=this.slots[i];
-      this.pos.set([...lamp.p,FIRE_RADIUS],i*4);
-      this.power.set([lamp.glow,+slot.ok],i*2);
-      if(!slot.ok)continue;
+    this.pos.fill(0);this.power.fill(0);this.colors.fill(0);
+    for(let j=0;j<this.lights.length;j++){
+      const lamp=this.lights[j];
+      this.pos.set([...lamp.p,lamp.radius],j*4);
+      this.power.set([lamp.glow,lamp.shadow],j*2);
+      this.colors.set(lamp.color,j*3);
+      if(lamp.shadow<0)continue;
+      const i=lamp.shadow,slot=this.slots[i];
       const list=casters.filter(d=>touchesFire(d,lamp));
       const snap=list.map(d=>[d.m,d.m.revision,d.x,d.y,d.z,d.c,d.s]);
-      const near=actors.filter(a=>avHitsLamp(a.bounds,lamp.p,FIRE_RADIUS));
+      const near=actors.filter(a=>avHitsLamp(a.bounds,lamp.p,lamp.radius));
       const oldActors=slot.actorSnap||[];
       const same=slot.key===lamp.key&&slot.world===world&&slot.ox===ox&&
-        slot.oz===oz&&clock>=slot.at;
+        slot.oz===oz&&clock>=slot.at&&slot.source&&
+        lamp.p.every((n,k)=>n===slot.source[k]);
       const topology=same&&snap.length===slot.drawn.length&&snap.every((q,k)=>
         q[0]===slot.drawn[k][0]&&q[1]===slot.drawn[k][1]);
       const sameActors=near.length===oldActors.length&&near.every((a,k)=>
         a.id===oldActors[k].id&&a.mesh===oldActors[k].mesh);
       if(topology&&sameActors){
-        // Existing moving-shadow budget. A changed caster set (including
-        // an actor LEAVING the radius) bypasses this to clear stale shadows.
         if(clock-slot.at<.067)continue;
-        if(snap.every((q,k)=>q.every((n,j)=>n===slot.drawn[k][j]))&&
+        if(snap.every((q,k)=>q.every((n,h)=>n===slot.drawn[k][h]))&&
            near.every((a,k)=>avSameBones(a.bones,oldActors[k].bones)))continue;
       }
-      slot.key=lamp.key;slot.world=world;slot.ox=ox;slot.oz=oz;slot.drawn=snap;slot.at=clock;
+      slot.key=lamp.key;slot.world=world;slot.ox=ox;slot.oz=oz;
+      slot.drawn=snap;slot.at=clock;slot.source=lamp.p.slice();
       slot.actorSnap=near.map(a=>({id:a.id,mesh:a.mesh,bones:a.bones.slice()}));
       g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,null);
       g.bindFramebuffer(g.FRAMEBUFFER,this.fbo);g.viewport(0,0,this.size,this.size);
-      g.useProgram(p.p);g.uniform3fv(u.uSource,lamp.p);g.uniform1f(u.uRange,FIRE_RADIUS);
+      g.useProgram(p.p);
+      g.uniform3fv(u.uSource,lamp.p);g.uniform1f(u.uRange,lamp.radius);
+      const origin=lamp.ship?lamp.ship.world(0,0,0):[0,0,0];
+      g.uniform3f(u.uEmitterOrigin,origin[0]-ox,origin[1],origin[2]-oz);
+      g.uniform2f(u.uEmitterTurn,lamp.ship?.c??1,lamp.ship?.s??0);
+      g.uniform3fv(u.uEmitterCell,lamp.cell);
       for(let f=0;f<6;f++){
         g.framebufferTexture2D(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,
           g.TEXTURE_CUBE_MAP_POSITIVE_X+f,slot.tex,0);
         g.clear(g.DEPTH_BUFFER_BIT);
-        view(this.v,...CUBE_AXES[f],lamp.p);mul(this.vp,this.p,this.v);planes(this.fr,this.vp);
-        // The previous face may have ended on the avatar program.
-        // Restore the voxel program BEFORE setting any of its uniforms.
+        view(this.v,...CUBE_AXES[f],lamp.p);
+        mul(this.vp,this.p,this.v);planes(this.fr,this.vp);
         g.useProgram(p.p);g.uniformMatrix4fv(u.uVP,false,this.vp);
         draw(p,list.filter(d=>visible(this.fr,d.x0,d.y0,d.z0,d.x1,d.y1,d.z1)),true);
         for(const a of near)if(visible(this.fr,...a.bounds))
-          this.r.avatarDraw.castFire(a,this.vp,lamp.p,FIRE_RADIUS);
+          this.r.avatarDraw.castFire(a,this.vp,lamp.p,lamp.radius);
       }
     }
     g.bindFramebuffer(g.FRAMEBUFFER,null);
@@ -5193,12 +5487,14 @@ class FireLights {
     g.uniform1i(u.uFireCount,this.lights.length);
     g.uniform4fv(u["uFirePos[0]"],this.pos);
     g.uniform2fv(u["uFirePower[0]"],this.power);
-    for(let i=0;i<2;i++){
+    g.uniform3fv(u["uFireColor[0]"],this.colors);
+    for(let i=0;i<FIXTURE_SHADOWS;i++){
       g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,this.slots[i].tex);
       g.uniform1i(u["uFireMap"+i],6+i);
     }
   }
 }
+
 // tidelands-patch: playable-pirates-and-rest-v1
 
 // Playable pirates. Coordinates below are WORLD units, not half-unit voxels.
@@ -5770,44 +6066,67 @@ class AvatarDraw{
   }
 }
 
-// Beds remain fixed world fixtures. Their final length row is the pillow.
+// Bed poses are derived from the containing grid. A moving vessel never
+// leaves the avatar, bedside camera, or reserved get-up position behind.
+function avBedWorld(local,ship){
+  if(!ship)return {...local,local,ship:null};
+  const [x,top,z]=ship.world(local.x,local.top,local.z);
+  const hx=ship.c*local.hx-ship.s*local.hz;
+  const hz=ship.s*local.hx+ship.c*local.hz;
+  return {x,z,top,hx,hz,yaw:Math.atan2(-hx,hz),local,ship};
+}
 function avBedInfo(s,hit){
-  const a=bedAnchor(s.w,hit.x,hit.y,hit.z);
-  const r0=a?a[3]:BED_HEAD.indexOf(placementBow(s.yaw));
+  const ship=hit.ship||null,grid=ship||s.w;
+  if(ship&&!s.fleet.ships.includes(ship))return null;
+  const a=bedAnchor(grid,hit.x,hit.y,hit.z);
+  const r0=a?a[3]:BED_HEAD.indexOf(placementBow(s.yaw,ship));
   for(const r of a?[r0]:[r0,(r0+1)&3]){
     const [ax,y,az]=a||[hit.x,hit.y,hit.z];
     const [dx,dz]=a?orient((BED_WIDTH-1)/2,(BED_LENGTH-1)/2,r):[0,0];
-    const x=(ax+.5+dx)*EDGE,z=(az+.5+dz)*EDGE,top=(y+1)*EDGE;
     const [hx,hz]=orient(0,1,r);
+    const local={x:(ax+.5+dx)*EDGE,z:(az+.5+dz)*EDGE,top:(y+1)*EDGE,
+      hx,hz,yaw:Math.atan2(-hx,hz)};
+    const bed=avBedWorld(local,ship),co=ship?.c??1,si=ship?.s??0;
     let clear=true;
-    // Also check the actual lying volume for old single-cell beds. Don't
-    // write seven new blocks into somebody's old build to "upgrade" it.
     for(const u of [-.25,.25])for(const v of [-.75,-.25,.25,.75]){
-      const q=x+hz*u+hx*v,t=z-hx*u+hz*v,yy=top+.002;
-      if(s.w.square(q,yy,t,.248,.495)||s.fleet.overlap(q,yy,t,.248,.495)||
-         pointWet(s.w,q,yy+.02,t))clear=false;
+      const x=bed.x+bed.hz*u+bed.hx*v;
+      const z=bed.z-bed.hx*u+bed.hz*v,yy=bed.top+.002;
+      if(s.w.square(x,yy,z,.248,.495,co,si)||
+         s.fleet.overlap(x,yy,z,.248,.495,co,si)||
+         pointWet(s.w,x,yy+.02,z))clear=false;
     }
-    if(clear)return {x,z,top,hx,hz,yaw:Math.atan2(-hx,hz)};
+    if(clear)return bed;
   }
   return null;
 }
-function avStandOK(s,p){
+function avStandOK(s,p,ship=null){
   const [x,y,z]=p;
-  return !!s.w.id(voxel(x),voxel(y-.035),voxel(z))&&
-    !s.box(x,y,z)&&!pointWet(s.w,x,y+.14,z)&&!pointWet(s.w,x,y+.41,z);
+  let supported;
+  if(ship){
+    if(!s.fleet.ships.includes(ship))return false;
+    const q=ship.local(x,y-.035,z);
+    supported=!!ship.id(voxel(q[0]),voxel(q[1]),voxel(q[2]));
+  }else{
+    supported=!!s.w.id(voxel(x),voxel(y-.035),voxel(z))||
+      !!s.fleet.overlap(x,y-.035,z,.11,.04);
+  }
+  return supported&&!s.box(x,y,z)&&
+    !pointWet(s.w,x,y+.14,z)&&!pointWet(s.w,x,y+.41,z);
 }
 function avStandSpot(s,b,from){
-  if(avStandOK(s,from))return from.slice();
+  if(avStandOK(s,from,b.ship))return from.slice();
   const spots=[];
   function add(u,v){
     for(const dy of [-1,0,-2,1]){
       const p=[b.x+b.hz*u+b.hx*v,b.top+dy*EDGE+3*EPS,b.z-b.hx*u+b.hz*v];
-      if(avStandOK(s,p))spots.push(p);
+      if(avStandOK(s,p,b.ship))spots.push(p);
     }
   }
+  // Extra lateral clearance allows a world-axis upright player box to
+  // remain clear while the boat changes heading.
   for(const sign of [-1,1]){
-    for(const v of [-.48,0,.48])add(sign*.84,v);
-    add(0,sign*1.34);
+    for(const v of [-.48,0,.48])add(sign*.98,v);
+    add(0,sign*1.50);
   }
   if(!spots.length)add(0,0);
   const d=p=>(p[0]-from[0])**2+(p[1]-from[1])**2+(p[2]-from[2])**2;
@@ -5816,35 +6135,79 @@ function avStandSpot(s,b,from){
 function avStartRest(s,hit){
   if(s.rest)return;
   const bed=avBedInfo(s,hit);
-  if(!bed)return s.say("Not enough clear, dry space to lie down. An old bed can be picked up and re-placed.");
-  const p=s.p,from=[p.x,p.y,p.z],exit=avStandSpot(s,bed,from);
+  if(!bed)return s.say("Not enough clear, dry space to lie down.");
+  const p=s.p,from=[p.x,p.y,p.z],exit=avStandSpot(s,bed,from),ship=bed.ship;
   if(!exit)return s.say("Leave a safe, supported place to stand beside the bed.");
   const night=s.phase<6/24||s.phase>=18/24;
-  s.rest={bed,from,exit,hit:{x:hit.x,y:hit.y,z:hit.z,id:B.BED},
+  s.rest={bed,from,exit,
+    localBed:bed.local,
+    localFrom:ship?ship.local(...from):null,
+    localExit:ship?ship.local(...exit):null,
+    localYaw:ship?s.yaw-ship.yaw:null,
+    hit:{x:hit.x,y:hit.y,z:hit.z,id:B.BED,ship},
     night,start:s.phase,advance:(6.5/24-s.phase+1)%1,time:0,blend:0,
     wantUp:false,leaving:false,finished:false,check:0};
-  // The rest pose is anchored to the mattress. Reserve its checked get-up
-  // position with the ordinary upright collider while movement is suspended.
-  // Thus even a mid-rest checkpoint contains a valid AWAKE player position.
-  [p.x,p.y,p.z]=exit;p.vy=0;p.ground=true;p.swim=false;p.rider=p.driver=p.seat=null;
-  s.stepLag=s.stepLagVelocity=0;s.av.boom=null;s.av.diving=false;s.av.dive=s.av.walk=0;
+  // Save files intentionally restore an awake player at this reserved,
+  // valid stand position; rest animation itself is not serialized.
+  [p.x,p.y,p.z]=exit;p.vy=0;p.ground=true;p.swim=false;
+  p.driver=null;p.seat=null;p.rider=ship;
+  s.stepLag=s.stepLagVelocity=0;s.av.boom=null;
+  s.av.diving=false;s.av.dive=s.av.walk=0;s.ordnance.cancel();
   s.actions.length=0;
   s.say(night?"Settling down until 06:30. Click or press F to rise early.":
     "Resting on the bed. Click or press F to get up.");
 }
+function avRestAttach(s,r){
+  const v=r.hit.ship;
+  if(!v)return true;
+  if(!s.fleet.ships.includes(v))return false;
+  r.bed=avBedWorld(r.localBed,v);
+  r.from=v.world(...r.localFrom);
+  r.exit=v.world(...r.localExit);
+  s.yaw=(r.localYaw+v.yaw)%TAU;
+  if(!avStandOK(s,r.exit,v)){
+    const exit=avStandSpot(s,r.bed,[s.p.x,s.p.y,s.p.z]);
+    if(!exit)return false;
+    r.exit=exit;r.localExit=v.local(...exit);
+  }
+  [s.p.x,s.p.y,s.p.z]=r.exit;
+  s.p.rider=v;s.p.driver=null;s.p.seat=null;
+  s.p.ground=true;s.p.swim=false;s.p.vy=0;
+  return true;
+}
+function avCancelRest(s,message){
+  const r=s.rest;
+  if(!r)return;
+  const p=s.p,v=r.hit.ship;
+  if(!v||s.fleet.ships.includes(v)){
+    const spot=avStandSpot(s,r.bed,[p.x,p.y,p.z]);
+    if(spot)[p.x,p.y,p.z]=spot;
+  }
+  s.rest=null;s.av.boom=null;p.vy=0;p.driver=null;p.seat=null;
+  p.rider=s.fleet.overlap(p.x,p.y-.023,p.z,RADIUS,BODY)||null;
+  p.ground=!!p.rider||s.w.square(p.x,p.y-.023,p.z,RADIUS,BODY);
+  p.swim=pointWet(s.w,p.x,p.y+.4,p.z);
+  if(message)s.say(message);
+}
 function avRestTick(s,dt){
   const r=s.rest;if(!r)return;
+  if(!avRestAttach(s,r)){
+    avCancelRest(s,"There is no longer a safe place to rest.");
+    return;
+  }
   r.check-=dt;
-  if(r.check<=0){
+  if(r.hit.ship||r.check<=0){
     r.check=.20;
-    if(!s.bedUsable(r.hit)||pointWet(s.w,s.p.x,s.p.y+.38,s.p.z))r.wantUp=true;
+    if(!s.bedUsable(r.hit)||!avBedInfo(s,r.hit)||
+       pointWet(s.w,s.p.x,s.p.y+.38,s.p.z)){
+      avCancelRest(s,"The bed is no longer clear, dry, or supported.");
+      return;
+    }
   }
   if(r.leaving){
     r.blend=Math.max(0,r.blend-dt/.42);
-    if(!r.blend){
-      s.rest=null;s.av.boom=null;s.p.vy=0;
-      s.say(r.finished?"You slept until 06:30.":"Back on your feet.");
-    }
+    if(!r.blend)
+      avCancelRest(s,r.finished?"You slept until 06:30.":"Back on your feet.");
     return;
   }
   r.blend=Math.min(1,r.blend+dt/.42);
@@ -5931,7 +6294,7 @@ function avReticle(s,aim,cam,hit){
 
 
 // ---- Raised steering stations and Small Cannon gameplay ------------------
-const GUN_MAX_RANGE=100, GUN_BLAST=EDGE, GUN_DRAW_TIME=1.2;
+const GUN_MAX_RANGE=100, GUN_BLAST=EDGE, GUN_DRAW_TIME=1.2, GUN_RELOAD=1;
 const GUN_MAX_LIVE=1024, GUN_MAX_FX=96, GUN_CACHE_COLS=96;
 const GUN_LOOK_DOWN=-65*Math.PI/180;
 
@@ -5939,24 +6302,59 @@ function gunLimitPitch(s){
   s.pitch=clamp(s.pitch,s.shoulder||s.rest?-1.55:GUN_LOOK_DOWN,1.55);
 }
 function gunFaceOK(d){return d===0||d===1||d===4||d===5;}
-function gunPartOK(p){
-  return Array.isArray(p)&&p.length===2&&gunFaceOK(p[0])&&
-    Number.isInteger(p[1])&&p[1]>=0&&p[1]<GUN_LENGTH;
+function gunPartOK(p,id=GUN){
+  const spec=GUN_SPECS[id];
+  if(!spec||!Array.isArray(p)||p.length!==(id===GUN?2:4)||
+     !gunFaceOK(p[0])||!Number.isInteger(p[1])||
+     p[1]<0||p[1]>=spec.length)return false;
+  return id===GUN||
+    (Number.isInteger(p[2])&&p[2]>=0&&p[2]<spec.width&&
+     Number.isInteger(p[3])&&p[3]>=0&&p[3]<spec.height);
 }
-function gunFoot(x,y,z,d){
-  const [fx,,fz]=ADJ[d];
-  return Array.from({length:GUN_LENGTH},(_,i)=>[x+fx*i,y,z+fz*i,[d,i]]);
+function gunPartIndex(p,id){
+  const spec=GUN_SPECS[id];
+  return p[1]+spec.length*((p[2]||0)+spec.width*(p[3]||0));
 }
-function gunRoot(x,y,z,p){
-  const [fx,,fz]=ADJ[p[0]];
-  return [x-fx*p[1],y,z-fz*p[1],p[0]];
+function gunIsRoot(q){
+  return isCannon(q.id)&&gunPartOK(q.cannon,q.id)&&q.cannon[1]===0&&
+    (q.id===GUN||(q.cannon[2]===0&&q.cannon[3]===0));
 }
-function gunPartMatches(a,p){
-  return a?.id===GUN&&a.cannon?.[0]===p[0]&&a.cannon[1]===p[1];
+function gunFoot(x,y,z,d,id=GUN){
+  const spec=GUN_SPECS[id],[fx,,fz]=ADJ[d],rx=-fz,rz=fx,out=[];
+  for(let h=0;h<spec.height;h++)for(let u=0;u<spec.width;u++)
+    for(let i=0;i<spec.length;i++)
+      out.push([x+fx*i+rx*u,y+h,z+fz*i+rz*u,
+        id===GUN?[d,i]:[d,i,u,h]]);
+  return out;
+}
+function gunRoot(x,y,z,p,id=GUN){
+  const [fx,,fz]=ADJ[p[0]],u=p[2]||0,h=p[3]||0;
+  return [x-fx*p[1]+fz*u,y-h,z-fz*p[1]-fx*u,p[0]];
+}
+function gunPartMatches(a,p,id=GUN){
+  return a?.id===id&&gunPartOK(a.cannon,id)&&
+    a.cannon.length===p.length&&p.every((n,i)=>a.cannon[i]===n);
 }
 function gunCell(s,v,x,y,z){
-  return v?v.cells.get(key3(x,y,z)):s.w.blockEdit(x,y,z);
+  return fixtureRecord(v||s.w,x,y,z);
 }
+function fixtureOutline(s,v,hit){
+  const grid=v||s.w;
+  let cells;
+  if(hit.id===B.BED){
+    cells=bedCellsAt(grid,hit.x,hit.y,hit.z);
+  }else if(isCannon(hit.id)){
+    const q=gunCell(s,v,hit.x,hit.y,hit.z);
+    if(!gunPartOK(q?.cannon,hit.id))return null;
+    cells=gunFoot(...gunRoot(hit.x,hit.y,hit.z,q.cannon,hit.id),hit.id);
+  }else return null;
+  const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+  for(const q of cells)for(let i=0;i<3;i++){
+    lo[i]=Math.min(lo[i],q[i]);hi[i]=Math.max(hi[i],q[i]);
+  }
+  return {p:lo.map(n=>n*EDGE),size:hi.map((n,i)=>(n-lo[i]+1)*EDGE)};
+}
+
 function gunYaw(v){
   const [fx,,fz]=ADJ[v.bow];
   return Math.atan2(v.c*fx-v.s*fz,-(v.s*fx+v.c*fz));
@@ -6044,29 +6442,22 @@ function gunComponents(cells,omit=null){
   return out;
 }
 function gunPlace(s,v,x,y,z){
-  const inv=s.inv,w=s.w;
-  if(!(inv.counts.get(GUN)>0))return;
-  const d=placementBow(s.yaw,v),parts=gunFoot(x,y,z,d);
+  const inv=s.inv,w=s.w,id=inv.selected,spec=GUN_SPECS[id];
+  if(!spec||!(inv.counts.get(id)>0))return;
+  const d=placementBow(s.yaw,v),parts=gunFoot(x,y,z,d,id);
   if(v&&!v.moored)return s.say("Moor the ship before mounting a cannon.");
   if(!(v?v.id(x,y-1,z):w.id(x,y-1,z)))
     return s.say("The breech needs a solid block underneath it.");
-  if(v){
-    if(v.cells.size+parts.length>MAX_HULL)return s.say("The hull is at its block limit.");
-    const lo=v.min.slice(),hi=v.max.slice();
-    for(const q of parts)for(let i=0;i<3;i++){
-      lo[i]=Math.min(lo[i],q[i]);hi[i]=Math.max(hi[i],q[i]);
-    }
-    if(hi.some((n,i)=>n-lo[i]>=(i===1?18:24)))
-      return s.say("The cannon would exceed the hull size limit.");
-  }
+  if(v&&!fixtureFitsHull(v,parts))
+    return s.say("The cannon would exceed the hull's block or size limit.");
   for(const [a,b,c] of parts){
     if(!v){
       if(!w.col(a,c))return s.say("Wait for the whole cannon area to stream in.");
       if(b<0||b>=H||w.solid(a,b,c)||w.wet(a,b,c))
-        return s.say("The cannon needs four clear, dry cells in its firing direction.");
+        return s.say("The entire cannon footprint needs clear, dry space.");
     }else if(v.id(a,b,c))return s.say("The barrel is obstructed.");
-    const q=[(a+.5)*EDGE,b*EDGE,(c+.5)*EDGE];
-    const [wx,wy,wz]=v?v.world(...q):q,co=v?.c??1,si=v?.s??0;
+    const local=[(a+.5)*EDGE,b*EDGE,(c+.5)*EDGE];
+    const [wx,wy,wz]=v?v.world(...local):local,co=v?.c??1,si=v?.s??0;
     if(s.playerOverlaps(wx,wy,wz,co,si)||
        (v&&w.square(wx,wy,wz,HALF,EDGE,co,si))||
        s.fleet.overlap(wx,wy,wz,HALF,EDGE,co,si,v))
@@ -6074,22 +6465,23 @@ function gunPlace(s,v,x,y,z){
     if(v&&pointWet(w,wx,wy+.015,wz))
       return s.say("Mount the cannon clear of the water.");
   }
+  // All checks precede all writes: one item, one atomic fixture.
   for(const [a,b,c,part] of parts){
-    if(v)v.cells.set(key3(a,b,c),{x:a,y:b,z:c,id:GUN,cannon:part});
-    else w.setBlock(a,b,c,GUN,true,null,null,part);
+    if(v)v.cells.set(key3(a,b,c),{x:a,y:b,z:c,id,cannon:part});
+    else w.setBlock(a,b,c,id,true,null,null,part);
   }
   if(v)v.refresh();
-  inv.take(GUN);
-  s.say("Small Cannon mounted. Its muzzle points in the placement direction.");
+  inv.take(id);
+  s.say(itemName(id)+" mounted. Its muzzle points in the placement direction.");
 }
 function gunCollect(s,v,x,y,z){
   if(v&&!v.moored)return s.say("Moor the ship before removing a cannon.");
-  const p=gunCell(s,v,x,y,z)?.cannon;
-  if(!gunPartOK(p))return s.say("Invalid cannon assembly.");
-  const parts=gunFoot(...gunRoot(x,y,z,p));
-  if(!s.inv.canAdd(GUN))return s.say("That inventory stack is full.");
+  const q=gunCell(s,v,x,y,z),id=q?.id,p=q?.cannon;
+  if(!isCannon(id)||!gunPartOK(p,id))return s.say("Invalid cannon assembly.");
+  const parts=gunFoot(...gunRoot(x,y,z,p,id),id);
+  if(!s.inv.canAdd(id))return s.say("That inventory stack is full.");
   if(!parts.every(([a,b,c,t])=>
-    (v||s.w.id(a,b,c)===GUN)&&gunPartMatches(gunCell(s,v,a,b,c),t)))
+    (v||s.w.id(a,b,c)===id)&&gunPartMatches(gunCell(s,v,a,b,c),t,id)))
     return s.say("Wait for the complete cannon to be available.");
   if(v){
     const omit=new Set(parts.map(([a,b,c])=>key3(a,b,c)));
@@ -6099,7 +6491,7 @@ function gunCollect(s,v,x,y,z){
     for(const k of omit)v.cells.delete(k);
     v.refresh();
   }else for(const [a,b,c] of parts)s.w.setBlock(a,b,c,B.AIR);
-  s.inv.add(GUN);
+  s.inv.add(id);
 }
 
 // Ball record: absolute muzzle XYZ, horizontal heading XZ, charge, and
@@ -6113,48 +6505,50 @@ function gunPoint(b,d){
 }
 function gunReadBalls(a,budget){
   if(a.version<6)return [];
-  const r=a.ordnance;
-  saveOK(saveObject(r)&&r.version===1&&Array.isArray(r.balls)&&
+  const r=a.ordnance,modern=a.version>=7;
+  saveOK(saveObject(r)&&r.version===(modern?2:1)&&Array.isArray(r.balls)&&
     r.balls.length<=GUN_MAX_LIVE,"Invalid cannonball records.");
   chargeSave(budget,r.balls.length);
   return r.balls.map(b=>{
-    saveOK(Array.isArray(b)&&b.length===7&&
+    saveOK(Array.isArray(b)&&b.length===(modern?8:7)&&
       b.slice(0,3).every(n=>saveNum(n,-SAVE_COORD-256,SAVE_COORD+256))&&
       b.slice(3,5).every(n=>saveNum(n,-1.000001,1.000001))&&
       Math.abs(Math.hypot(b[3],b[4])-1)<1e-6&&
       saveNum(b[5],0,1)&&saveNum(b[6],0,GUN_MAX_RANGE)&&
-      Math.hypot(b[6],gunHeight(b[6],b[5]))<=GUN_MAX_RANGE+EPS,
-      "Invalid cannonball position or flight.");
-    return b.slice();
+      Math.hypot(b[6],gunHeight(b[6],b[5]))<=GUN_MAX_RANGE+EPS&&
+      (!modern||isCannon(b[7])),"Invalid cannonball position or flight.");
+    return modern?b.slice():[...b,GUN];
   });
 }
 function gunCheckPart(x,y,z,q,at){
-  if(q.id!==GUN)return;
-  const t=q.cannon;
-  saveOK(gunPartOK(t),"Invalid cannon part.");
-  const [a,b,c,d]=gunRoot(x,y,z,t);
-  saveOK(gunPartMatches(at(a,b,c),[d,0]),"A cannon has no matching breech.");
-  if(t[1]!==0)return;
-  for(const [i,j,k,p] of gunFoot(a,b,c,d))
-    saveOK(gunPartMatches(at(i,j,k),p),"A cannon is incomplete.");
+  if(!isCannon(q.id))return;
+  const t=q.cannon,id=q.id;
+  saveOK(gunPartOK(t,id),"Invalid cannon part.");
+  const [a,b,c,d]=gunRoot(x,y,z,t,id);
+  const root=id===GUN?[d,0]:[d,0,0,0];
+  saveOK(gunPartMatches(at(a,b,c),root,id),"A cannon has no matching breech.");
+  if(!gunIsRoot(q))return;
+  for(const [i,j,k,p] of gunFoot(a,b,c,d,id))
+    saveOK(gunPartMatches(at(i,j,k),p,id),"A cannon is incomplete.");
 }
 function gunCheckWorld(edits){
-  const at=(x,y,z)=>edits.get(key2(section(x),section(z)))?.get(pack(x,y,z));
+  const at=(x,y,z)=>y<0||y>=H?null:
+    edits.get(key2(section(x),section(z)))?.get(pack(x,y,z));
   for(const [k,g] of edits){
     const [cx,cz]=k.split(",").map(Number);
-    for(const [i,q] of g)if(q.id===GUN)
+    for(const [i,q] of g)if(isCannon(q.id))
       gunCheckPart(cx*N+(i&15),i>>8,cz*N+((i>>4)&15),q,at);
   }
 }
 function gunSetSavedPart(dest,src,version){
-  if(dest.id===GUN){
-    saveOK(version>=6&&gunPartOK(src.cannon),"Invalid saved Small Cannon.");
+  if(isCannon(dest.id)){
+    saveOK(version>=(dest.id===GUN?6:7)&&gunPartOK(src.cannon,dest.id),
+      "Invalid saved cannon.");
     dest.cannon=src.cannon.slice();
   }else saveOK(src.cannon===undefined,"Unexpected cannon metadata.");
 }
 
-function gunSphereCells(p,fn){
-  const r=GUN_BLAST;
+function gunSphereCells(p,fn,r=GUN_BLAST){
   for(let z=voxel(p[2]-r-EPS);z<=voxel(p[2]+r+EPS);z++)
     for(let y=voxel(p[1]-r-EPS);y<=voxel(p[1]+r+EPS);y++)
       for(let x=voxel(p[0]-r-EPS);x<=voxel(p[0]+r+EPS);x++){
@@ -6182,6 +6576,78 @@ function gunSweep(a,b,visit){
   ray(a,delta.map(n=>n/len),len,(x,y,z,t,e)=>
     visit(x,y,z,clamp(t/len,0,1),clamp(e/len,0,1))?{}:null);
 }
+
+// Swept sphere / AABB contact. Within each interval between box-plane
+// crossings, squared distance is quadratic, so corner hits are not merely
+// approximated by an expanded rectangular box.
+function gunSphereHit(a,b,lo,hi,r){
+  const d=b.map((n,i)=>n-a[i]);
+  const broad=boxRay(a,d,lo.map(n=>n-r),hi.map(n=>n+r));
+  if(!broad||broad.far<0||broad.near>1)return null;
+  const start=Math.max(0,broad.near),end=Math.min(1,broad.far);
+  if(start>end)return null;
+  const gap2=t=>{
+    let sum=0;
+    for(let i=0;i<3;i++){
+      const p=a[i]+d[i]*t,q=Math.max(lo[i]-p,0,p-hi[i]);
+      sum+=q*q;
+    }
+    return sum;
+  };
+  const rr=r*r;
+  if(gap2(start)<=rr+1e-12)return start;
+  const cuts=[start,end];
+  for(let i=0;i<3;i++)if(Math.abs(d[i])>1e-12){
+    for(const plane of [lo[i],hi[i]]){
+      const t=(plane-a[i])/d[i];
+      if(t>start&&t<end)cuts.push(t);
+    }
+  }
+  cuts.sort((x,y)=>x-y);
+  for(let j=0;j+1<cuts.length;j++){
+    const left=cuts[j],right=cuts[j+1],mid=(left+right)*.5;
+    let A=0,Bb=0,C=-rr;
+    for(let i=0;i<3;i++){
+      const p=a[i]+d[i]*mid;
+      if(p>=lo[i]&&p<=hi[i])continue;
+      const c=a[i]-(p<lo[i]?lo[i]:hi[i]),v=d[i];
+      A+=v*v;Bb+=2*c*v;C+=c*c;
+    }
+    if(A<1e-18){
+      if(C<=1e-12)return left;
+      continue;
+    }
+    const disc=Bb*Bb-4*A*C;
+    if(disc<0)continue;
+    const root=(-Bb-Math.sqrt(Math.max(0,disc)))/(2*A);
+    const t=Math.max(left,root);
+    if(t<=right+1e-10&&gap2(t)<=rr+1e-9)return clamp(t,0,1);
+  }
+  return gap2(end)<=rr+1e-12?end:null;
+}
+function gunSweepPadded(a,b,r,visit){
+  const pad=Math.ceil(r/EDGE),seen=new Set();
+  gunSweep(a,b,(x,y,z)=>{
+    for(let dz=-pad;dz<=pad;dz++)for(let dy=-pad;dy<=pad;dy++)
+      for(let dx=-pad;dx<=pad;dx++){
+        const u=x+dx,v=y+dy,w=z+dz,k=key3(u,v,w);
+        if(seen.has(k))continue;
+        seen.add(k);visit(u,v,w);
+      }
+    return false;
+  });
+}
+function gunContact(a,b,t,lo,hi){
+  return a.map((n,i)=>clamp(lerp(n,b[i],t),lo[i],hi[i]));
+}
+function gunWorldAt(v,p,old,t){
+  if(!old||t===1)return v.world(...p);
+  const yaw=lerp(old[3],v.yaw,t),c=Math.cos(yaw),s=Math.sin(yaw);
+  const x=p[0]-v.px,z=p[2]-v.pz;
+  return [lerp(old[0],v.x,t)+c*x-s*z,lerp(old[1],v.y,t)+p[1],
+    lerp(old[2],v.z,t)+s*x+c*z];
+}
+
 function gunInterval(a,b,lo,hi,t=0,e=1){
   const delta=b.map((n,i)=>n-a[i]);
   const box=boxRay(a,delta,lo,hi);
@@ -6231,20 +6697,33 @@ class CannonSystem{
     const a=this.charge,s=this.sim;this.cancel();
     if(!a||s.p.driver!==a.v||a.v.primaryHelm!==a.helm)return;
     const v=a.v,d=placementBow(s.yaw,v),guns=v.batteries[d];
-    if(!guns.length)return s.say("No Small Cannons facing "+gunSector(v,d)+".");
+    if(!guns.length)return s.say("No cannons facing "+gunSector(v,d)+".");
+    const left=v.reloadUntil[d]-s.w.clock;
+    if(left>EPS)return s.say(`${gunSector(v,d)} · reloading (${left.toFixed(1)} s).`);
     if(this.balls.length+guns.length>GUN_MAX_LIVE)
       return s.say("Too many shots still in flight. Try again shortly.");
-    const [fx,,fz]=ADJ[d],dx=v.c*fx-v.s*fz,dz=v.s*fx+v.c*fz;
+    const [fx,,fz]=ADJ[d],rx=-fz,rz=fx;
+    const dx=v.c*fx-v.s*fz,dz=v.s*fx+v.c*fz;
     const q=clamp(a.t/GUN_DRAW_TIME,0,1);
+    let small=0,large=0;
     for(const g of guns){
-      // Start just beyond the OUTER face, not in the fourth barrel cell.
-      // No immunity for other parts of the firing ship.
-      const off=(GUN_LENGTH-.5)*EDGE+.0001;
-      const p=v.world((g.x+.5)*EDGE+fx*off,(g.y+.5)*EDGE,(g.z+.5)*EDGE+fz*off);
-      this.balls.push([...p,dx,dz,q,0]);
+      const spec=GUN_SPECS[g.id];
+      const off=(spec.length-.5)*EDGE+spec.ball+.0001;
+      const across=(spec.width-1)*HALF,up=(spec.height-1)*HALF;
+      const p=v.world(
+        (g.x+.5)*EDGE+fx*off+rx*across,
+        (g.y+.5)*EDGE+up,
+        (g.z+.5)*EDGE+fz*off+rz*across);
+      this.balls.push([...p,dx,dz,q,0,g.id]);
+      if(g.id===GUN)small++;else large++;
     }
-    s.say(`${gunSector(v,d)} · fired ${guns.length} Small Cannon${guns.length===1?"":"s"}.`);
+    v.reloadUntil[d]=s.w.clock+GUN_RELOAD;
+    const parts=[];
+    if(small)parts.push(`${small} Small`);
+    if(large)parts.push(`${large} Large`);
+    s.say(`${gunSector(v,d)} · fired ${parts.join(" + ")} · reload 1 s.`);
   }
+
   previousFleet(){
     if(!this.balls.length)return null;
     return new Map(this.sim.fleet.ships.map(v=>[v,[v.x,v.y,v.z,v.yaw]]));
@@ -6260,42 +6739,61 @@ class CannonSystem{
     if(this.cold.size>GUN_CACHE_COLS)this.cold.delete(this.cold.keys().next().value);
     return c;
   }
-  trace(a,b,previous,timeFrac,bins){
+  trace(a,b,previous,timeFrac,bins,radius){
     const s=this.sim,span=Math.hypot(...b.map((n,i)=>n-a[i]));
-    let best=Infinity,wet=false;
-    const note=(t,isWater)=>{
-      if(t<best||(t===best&&!isWater)){best=t;wet=isWater;}
+    let best=Infinity,wet=false,contact=null;
+    const note=(t,isWater,p)=>{
+      if(t<best||(Math.abs(t-best)<1e-10&&!isWater&&wet)){
+        best=t;wet=isWater;contact=p;
+      }
     };
     const masks=[];
     for(const v of s.fleet.ships){
       const old=previous?.get(v);
       const motion=old?Math.hypot(v.x-old[0],v.z-old[2]):0;
-      if(Math.hypot(a[0]-v.x,a[2]-v.z)>v.radius+span+motion+EDGE*2)continue;
+      if(Math.hypot(a[0]-v.x,a[2]-v.z)>v.radius+span+motion+EDGE*2+radius)continue;
       const la=gunLocalAt(v,a,old,0),lb=gunLocalAt(v,b,old,timeFrac),h=v.hold;
+
+      gunSweepPadded(la,lb,radius,(x,y,z)=>{
+        if(!v.id(x,y,z))return;
+        const lo=[x*EDGE,y*EDGE,z*EDGE],hi=lo.map(n=>n+EDGE);
+        const t=gunSphereHit(la,lb,lo,hi,radius);
+        if(t!==null&&t<=best)
+          note(t,false,gunWorldAt(v,gunContact(la,lb,t,lo,hi),old,t*timeFrac));
+      });
+
+      // Retain the existing fractional-liquid / hull-mask semantics.
+      // Solid geometry uses the actual ball radius; liquid ownership follows
+      // the swept trajectory so dry holds cannot collide with phantom sea.
       gunSweep(la,lb,(x,y,z,t,e)=>{
-        if(t>best)return true;
-        if(v.id(x,y,z)){note(t,false);return true;}
         const i=holdIndex(h,x,y,z);
         if(i>=0&&h.mask[i]){
-          masks.push([t,e]); // this interval replaces terrain water
+          masks.push([t,e]);
           const n=h.fill[i];
           if(n){
             const w=gunWetInterval(la,lb,x,y,z,n,t,e);
-            if(w)note(w[0],true);
+            if(w)note(w[0],true,a.map((n,j)=>lerp(n,b[j],w[0])));
           }
         }
         return false;
       });
     }
     masks.sort((u,v)=>u[0]-v[0]);
+
+    gunSweepPadded(a,b,radius,(x,y,z)=>{
+      if(y>=H)return;
+      const occupied=y<0||get(this.column(x,z).b,pack(x,y,z));
+      if(!occupied)return;
+      const lo=[x*EDGE,y*EDGE,z*EDGE],hi=lo.map(n=>n+EDGE);
+      const t=gunSphereHit(a,b,lo,hi,radius);
+      if(t!==null&&t<=best)note(t,false,gunContact(a,b,t,lo,hi));
+    });
+
     gunSweep(a,b,(x,y,z,t,e)=>{
       if(t>best)return true;
-      if(y<0){note(t,false);return true;}
-      if(y>=H)return false;
-      const c=this.column(x,z),i=pack(x,y,z);
-      if(get(c.b,i)){note(t,false);return true;}
-      const n=get(c.w,i);
-      if(!n)return false;
+      if(y<0||y>=H)return false;
+      const c=this.column(x,z),i=pack(x,y,z),n=get(c.w,i);
+      if(!n||get(c.b,i))return false;
       const w=gunWetInterval(a,b,x,y,z,n,t,e);
       if(w){
         let at=w[0];
@@ -6303,18 +6801,19 @@ class CannonSystem{
           if(lo>at+1e-9)break;
           if(hi>=at)at=hi+1e-8;
         }
-        if(at<=w[1])note(at,true);
+        if(at<=w[1])note(at,true,a.map((n,j)=>lerp(n,b[j],at)));
       }
       return false;
     });
-    gunNearFish(bins,a,b,FISH_RADIUS,f=>{
-      const h=gunInterval(a,b,[f.x-FISH_RADIUS,f.y-FISH_HALF_HEIGHT,f.z-FISH_RADIUS],
-        [f.x+FISH_RADIUS,f.y+FISH_HALF_HEIGHT,f.z+FISH_RADIUS]);
-      if(h)note(h[0],false);
+    gunNearFish(bins,a,b,FISH_RADIUS+radius,f=>{
+      const lo=[f.x-FISH_RADIUS,f.y-FISH_HALF_HEIGHT,f.z-FISH_RADIUS];
+      const hi=[f.x+FISH_RADIUS,f.y+FISH_HALF_HEIGHT,f.z+FISH_RADIUS];
+      const t=gunSphereHit(a,b,lo,hi,radius);
+      if(t!==null)note(t,false,gunContact(a,b,t,lo,hi));
     });
-    if(best===Infinity)return null;
-    return {p:a.map((n,i)=>lerp(n,b[i],best)),t:best*timeFrac,wet};
+    return best===Infinity?null:{p:contact,t:best*timeFrac,wet};
   }
+
   step(dt,previous){
     for(const e of this.fx)e.age+=dt;
     while(this.fx.length&&this.fx[0].age>.38)this.fx.shift();
@@ -6331,9 +6830,10 @@ class CannonSystem{
         }
         next=lo;limited=true;
       }
+      const id=b[7]??GUN,spec=GUN_SPECS[id];
       const h=this.trace(gunPoint(b,d),gunPoint(b,next),previous,
-        clamp((next-d)/move,0,1),bins);
-      if(h)hits.push(h);
+        clamp((next-d)/move,0,1),bins,spec.ball);
+      if(h){h.id=id;hits.push(h);}
       else if(!limited){b[6]=next;keep.push(b);}
     }
     this.balls=keep;
@@ -6345,9 +6845,9 @@ class CannonSystem{
     const lostFish=new Set(),wetHolds=new Set();
     const mark=(map,x,y,z)=>map.set(key3(x,y,z),[x,y,z]);
     for(const h of hits){
-      const p=h.p;
+      const p=h.p,r=GUN_SPECS[h.id??GUN].blast;
       if(this.fx.length>=GUN_MAX_FX)this.fx.shift();
-      this.fx.push({p,wet:h.wet,age:0});
+      this.fx.push({p,wet:h.wet,age:0,scale:r/GUN_BLAST});
       gunSphereCells(p,(x,y,z)=>{
         if(y<0||y>=H)return;
         const c=this.column(x,z),i=pack(x,y,z),id=get(c.b,i);
@@ -6355,15 +6855,18 @@ class CannonSystem{
         if(!id)return;
         if(id===B.BED){
           for(const [a,b,d] of bedCellsAt(w,x,y,z))mark(terrain,a,b,d);
-        }else if(id===GUN){
+        }else if(isCannon(id)){
           const part=w.blockEdit(x,y,z)?.cannon;
-          if(gunPartOK(part))
-            for(const [a,b,d] of gunFoot(...gunRoot(x,y,z,part)))mark(terrain,a,b,d);
+          if(gunPartOK(part,id))
+            for(const [a,b,d] of gunFoot(...gunRoot(x,y,z,part,id),id))
+              mark(terrain,a,b,d);
+          else mark(terrain,x,y,z);
         }else mark(terrain,x,y,z);
-      });
+      },r);
+
       for(const v of s.fleet.ships){
         const old=previous?.get(v),motion=old?Math.hypot(v.x-old[0],v.z-old[2]):0;
-        if(Math.hypot(v.x-p[0],v.z-p[2])>v.radius+motion+2*EDGE)continue;
+        if(Math.hypot(v.x-p[0],v.z-p[2])>v.radius+motion+r+EDGE)continue;
         const local=gunLocalAt(v,p,old,h.t),g=v.hold;
         gunSphereCells(local,(x,y,z)=>{
           const i=holdIndex(g,x,y,z);
@@ -6372,17 +6875,20 @@ class CannonSystem{
           if(!cell)return;
           let doomed=cuts.get(v);
           if(!doomed)cuts.set(v,doomed=new Set());
-          if(cell.id===GUN){
-            for(const [a,b,c] of gunFoot(...gunRoot(x,y,z,cell.cannon)))
+          if(isCannon(cell.id)){
+            for(const [a,b,c] of gunFoot(
+              ...gunRoot(x,y,z,cell.cannon,cell.id),cell.id))
               doomed.add(key3(a,b,c));
+          }else if(cell.id===B.BED){
+            for(const [a,b,c] of bedCellsAt(v,x,y,z))doomed.add(key3(a,b,c));
           }else doomed.add(key3(x,y,z));
-        });
+        },r);
       }
-      gunNearFish(bins,p,p,GUN_BLAST+FISH_RADIUS,f=>{
+      gunNearFish(bins,p,p,r+FISH_RADIUS,f=>{
         const dx=Math.max(0,Math.abs(f.x-p[0])-FISH_RADIUS);
         const dy=Math.max(0,Math.abs(f.y-p[1])-FISH_HALF_HEIGHT);
         const dz=Math.max(0,Math.abs(f.z-p[2])-FISH_RADIUS);
-        if(dx*dx+dy*dy+dz*dz<=GUN_BLAST**2)lostFish.add(f);
+        if(dx*dx+dy*dy+dz*dz<=r*r)lostFish.add(f);
       });
     }
     for(const [x,y,z] of terrain.values())
@@ -6393,8 +6899,10 @@ class CannonSystem{
     for(const f of lostFish)s.fish.remove(f);
     for(const [v,doomed] of cuts)this.breakShip(v,doomed);
   }
+
   breakShip(v,doomed){
     const s=this.sim,fleet=s.fleet,p=s.p,original=v.primaryHelm,old=v.hold;
+    if(s.rest?.hit.ship===v)avCancelRest(s,"The ship was damaged. You wake up.");
     const driving=p.driver===v,riding=p.rider===v;
     for(const k of doomed)v.cells.delete(k);
     const parts=gunComponents(v.cells).filter(a=>a.some(q=>watertight(q.id)));
@@ -6419,6 +6927,7 @@ class CannonSystem{
         }
         const prior={...old,x:old.x-x0,y:old.y-y0,z:old.z-z0};
         const n=new Ship(...pos,cells,px,pz,prior);
+        n.reloadUntil=Float64Array.from(v.reloadUntil);
         n.setYaw(v.yaw);n.vx=v.vx;n.vy=v.vy;n.vz=v.vz;n.turn=v.turn;
         n.moored=v.moored;n.aground=v.aground;
         fleet.ships.push(n);
@@ -6502,18 +7011,21 @@ class CannonFX{
       if(!visible(r.fr,x-size,y-size,z-size,x+size,y+size,z+size))return;
       this.data.set([x,y,z,size,red,green,blue,glow],n++*8);
     };
-    for(const b of a.balls)add(...gunPoint(b,b[6]),.085,.19,.21,.23,.05);
+    for(const b of a.balls)add(...gunPoint(b,b[6]),GUN_SPECS[b[7]??GUN].ball,.19,.21,.23,.05);
     for(const e of a.fx){
-      const [x,y,z]=e.p,t=e.age/.38,k=1-t;
+      const [x,y,z]=e.p,t=e.age/.38,k=1-t,scale=e.scale||1;
       if(k<=0)continue;
-      if(t<.48)add(x,y,z,.10+.27*t,e.wet?.55:1,e.wet?.83:.68,e.wet?1:.18,1);
+      if(t<.48)add(x,y,z,(.10+.27*t)*scale,
+        e.wet?.55:1,e.wet?.83:.68,e.wet?1:.18,1);
       for(let i=0;i<8;i++){
-        const ang=TAU*i/8+.37*(i&1),d=(.09+.61*t)*(i&1?.76:1);
-        add(x+Math.cos(ang)*d,y+.06+(i&1?.48:.27)*Math.sin(Math.PI*t),
-          z+Math.sin(ang)*d,.075*k+.018,e.wet?.66:.94,
-          e.wet?.87:.36+.24*k,e.wet?1:.08,e.wet?.42:.72);
+        const ang=TAU*i/8+.37*(i&1),d=(.09+.61*t)*(i&1?.76:1)*scale;
+        add(x+Math.cos(ang)*d,
+          y+(.06+(i&1?.48:.27)*Math.sin(Math.PI*t))*scale,
+          z+Math.sin(ang)*d,(.075*k+.018)*scale,
+          e.wet?.66:.94,e.wet?.87:.36+.24*k,e.wet?1:.08,e.wet?.42:.72);
       }
     }
+
     if(!n)return;
     g.useProgram(this.p.p);g.uniformMatrix4fv(u.uVP,false,r.vp);
     g.uniform3fv(u.uEye,eye);g.uniform3fv(u.uLight,sun.light);
@@ -6530,13 +7042,21 @@ function gunHud(s){
   const box=$("batteryHud"),v=s.p.driver;
   box.hidden=!v||!!work||!!s.rest;
   if(box.hidden)return;
-  const d=placementBow(s.yaw,v),n=v.batteries[d].length;
-  const q=s.ordnance.charge,level=q?Math.min(100,Math.floor(q.t/GUN_DRAW_TIME*100)):0;
-  const text=`${gunSector(v,d)} · ${n} cannon${n===1?"":"s"} · `+
-    (q?`Charge ${level}% · release Space`:"hold Space to charge");
+  const d=placementBow(s.yaw,v),guns=v.batteries[d],n=guns.length;
+  const large=guns.filter(g=>g.id===LARGE_GUN).length;
+  const left=Math.max(0,v.reloadUntil[d]-s.w.clock);
+  const reloading=left>EPS,q=s.ordnance.charge;
+  const charge=q?Math.min(100,Math.floor(q.t/GUN_DRAW_TIME*100)):0;
+  const level=reloading?clamp((1-left/GUN_RELOAD)*100,0,100):charge;
+  const sizes=large?` (${n-large} small / ${large} large)`:"";
+  const state=reloading?`Reloading · ${left.toFixed(1)} s`:
+    q?`Charge ${charge}% · release Space`:n?"hold Space to charge":"no cannons";
+  const text=`${gunSector(v,d)} · ${n} cannon${n===1?"":"s"}${sizes} · ${state}`;
   const label=$("batteryText"),bar=$("batteryBar");
   if(label.textContent!==text)label.textContent=text;
   if(bar.value!==level)bar.value=level;
+  const aria=reloading?"Cannon reload":"Cannon charge";
+  if(bar.getAttribute("aria-label")!==aria)bar.setAttribute("aria-label",aria);
 }
 
 // Browser adapter: pointer lock, HUD, save files and the local checkpoint.
@@ -6618,10 +7138,12 @@ function buildSession(seed,saved=null) {
     if(saved) {
       // Install the deltas and scheduler before loading any gameplay columns.
       w.edits=saved.solids;w.wetEdits=saved.water;w.clock=saved.clock;
+      w.rebuildLightIndex();
       f.todo=saved.todo;f.edges=saved.edges;f.turn=saved.turn;f.cursor=saved.cursor;
-      for(const {record:r,cells,hold} of saved.ships) {
+      for(const {record:r,cells,hold,reload} of saved.ships) {
         const v=new Ship(r.x,r.y,r.z,cells,r.px,r.pz);
         v.primaryHelm=r.primaryHelm;v.refresh();v.setYaw(r.yaw);
+        v.reloadUntil=Float64Array.from(reload,n=>w.clock+n);
         v.vx=r.vx;v.vy=r.vy;v.vz=r.vz;v.turn=r.turn;
         v.moored=r.moored;v.aground=r.aground;
         installHold(v,hold);
