@@ -5,38 +5,48 @@ A creative volumetric voxel sandbox where you can build and control pirate ships
 
 # Features:
 
-Procedural world generation
+Fully procedural island world generation with seed-based worlds
 
-Multiple biomes
+Multiple biomes: forests, taiga, alpine peaks, beaches, badlands, dunes, rivers, oceans
 
-8X the blocks per volume compared to Minecraft
+Dynamic river systems that naturally flow to the sea
 
-Rivers and drainage simulation
+Volumetric voxel terrain with mining and building
 
-Voxel terrain
+Simulated water that flows, fills spaces, and reacts to player construction
 
-Dynamic water simulation
+Harvest trees, ores, stone, and other natural resources
 
-Buoyancy and floating ships
+Live crafting system with inventory management
 
-Buildable watercraft
+Build custom boats block-by-block from logs, planks, beams, sails, helms, and fittings
 
-Fish simulation
+Hull buoyancy and floating physics based on construction materials
 
-Weather systems
+Launch, sail, moor, expand, and rebuild ships at any time
 
-Day and night
+Drifting vessels affected by water currents
 
-Volumetric cloud rendering
+Functional ship helms and directional steering
 
-Save/load system
+Operable cannons with charge-and-fire mechanics
 
-Level-of-detail terrain streaming
+Storage chests integrated into ships and structures
 
-Shadow mapping
+Fish populations with catchable species and aquatic ecosystems
 
-Custom WebGL renderer
+Weather, clouds, day/night cycle, and changing environmental conditions
 
-Collision detection
+Character creator with customizable pirate appearance
 
-Inventory system
+First-person and over-the-shoulder camera modes
+
+Discoverable landmarks including shipwrecks, cottages, ruins, and signal towers
+
+Exportable and importable game saves
+
+Infinite exploration beyond the starting coastal settlement
+
+Procedural caves, mineral deposits, and underground exploration
+
+Build seaworthy vessels and explore a living pirate archipelago
