@@ -54,6 +54,9 @@ kbd{font:11px ui-monospace,monospace;color:var(--ink);padding:.12em .34em;backgr
 #workGrid{display:grid;grid-template-columns:repeat(2,50px);gap:5px}
 #workGrid.storage{grid-template-columns:repeat(3,50px)}
 #workGrid .slot{width:50px;padding:0}
+#chestActions button[aria-pressed=true]{border-color:var(--accent);background:#f2ce8724}
+#workGrid.storage .count{left:2px;right:2px;text-align:right;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 #workGrid .slot:hover,#workGrid .slot[aria-pressed=true]{border-color:var(--accent)}
 #workGrid .slot canvas,#workItems canvas{image-rendering:pixelated}
 #workItems{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:5px;
@@ -131,6 +134,16 @@ body.work-open #crosshair,body.work-open #target{visibility:hidden}
           <button id="workHelpButton" type="button" aria-expanded="false">Crafting Help</button>
         </div>
       </div>
+      <div id="chestActions" hidden>
+        <div class="row" role="group" aria-label="Transfer direction">
+          <button id="chestStore" type="button" aria-pressed="true">Store</button>
+          <button id="chestTake" type="button" aria-pressed="false">Take</button>
+        </div>
+        <div class="row" role="group" aria-label="Transfer amount">
+          <button id="chestStack" type="button" aria-pressed="true">Stack</button>
+          <button id="chestOne" type="button" aria-pressed="false">One unit</button>
+        </div>
+      </div>
     </div>
     <section id="workHelp" hidden></section>
     <div class="label">Inventory</div>
@@ -145,7 +158,8 @@ body.work-open #crosshair,body.work-open #target{visibility:hidden}
 
 const $ = id => document.getElementById(id);
 const canvas = $("scene");
-const DEFAULT_SEED = "Timeline", GENERATOR_VERSION = 3;
+const DEFAULT_SEED = "Timeline", GENERATOR_VERSION = 4, LEGACY_GENERATOR = 3;
+// tidelands-patch: four-sided-fire-beds-landmarks-stacks-v1 a081a98b5719cf84e8b1708ef70e85051402c45be266885bcef4c4dd52d1a651
 // tidelands-patch: distant-vegetation-and-directed-helm-v2
 // tidelands-patch: cabin-lod-and-saves-v1
 // tidelands-patch: weather-water-fish-and-settings-v1
@@ -313,8 +327,34 @@ const bedSide=tile([167,63,58],(x,y)=>y<2?[107,66,43]:y===7?[204,108,91]:null);
 const bedTop=tile([176,57,54],(x,y)=>y>=5?[236,223,190]:x===1||x===6?[210,96,83]:null);
 material(B.SAIL,"Sail Block",sailTile);
 material(B.CHEST,"Storage Chest",chestSide,chestTop,oakPlank);
-material(B.CAMPFIRE,"Campfire",fireSide,fireTop,stone);
+const fireBase=tiles.push(tiles[stone])-1;
+material(B.CAMPFIRE,"Campfire",fireSide,fireTop,fireBase);
 material(B.BED,"Bed",bedSide,bedTop,oakPlank);
+
+// One bed item occupies two by four voxels. Top tiles are portions of a
+// single mattress, not eight copies of the inventory icon.
+const BED_WIDTH=2,BED_LENGTH=4,BED_HEAD=[4,0,5,1];
+const bedHead=tile([121,77,48],(x,y)=>
+  y===0||x===0||x===7?[78,48,31]:y>=5?[212,194,166]:null);
+const bedFoot=tile([132,80,50],(x,y)=>
+  y===0||x===0||x===7?[85,52,35]:y>=5?[179,76,63]:null);
+const bedMattress=Array.from({length:BED_WIDTH*BED_LENGTH},(_,i)=>
+  tile([174,55,51],(x,y)=>{
+    const u=i%BED_WIDTH*TILE+x,v=Math.floor(i/BED_WIDTH)*TILE+TILE-1-y;
+    if(u===0||u===15||v===0||v===31)return [106,65,43];
+    if(v>=24)return u===1||u===14||v===24?[190,171,145]:[241,227,201];
+    if(u===1||u===14||v===2||v===22)return [218,107,85];
+    if(v===21||((u+v)%9===0&&v<21))return [154,46,44];
+    return null;
+  })
+);
+const bedFaces=BED_HEAD.map(head=>bedMattress.map((top,i)=>{
+  const faces=[bedSide,bedSide,top,oakPlank,bedSide,bedSide];
+  const row=Math.floor(i/BED_WIDTH);
+  if(row===0)faces[head^1]=bedFoot;
+  if(row===BED_LENGTH-1)faces[head]=bedHead;
+  return faces;
+}));
 const MEADOW=0,WOOD=1,TAIGA=2,DUNES=3,BADLANDS=4,ALPINE=5,BEACH=6,OCEAN=7,RIVER=8;
 const BIOMES=["Meadow","Oakwood","Pine Taiga","Dunes","Red Badlands","Alpine","Beach","Ocean","River"];
 
@@ -470,9 +510,155 @@ class Region {
 
 const orient=(x,z,r)=>r===0?[x,z]:r===1?[z,-x]:r===2?[-x,-z]:[-z,x];
 
+// A part stores [rotation, local width coordinate, local length coordinate].
+function bedPartIs(part,r,u,v){
+  return !!part&&part[0]===r&&part[1]===u&&part[2]===v;
+}
+function bedAnchor(w,x,y,z){
+  const part=w.blockEdit(x,y,z)?.bed;
+  if(!part)return null; // Legacy single-cell bed.
+  const [r,u,v]=part,[dx,dz]=orient(u,v,r);
+  return [x-dx,y,z-dz,r];
+}
+function bedFootprint(x,y,z,r){
+  const out=[];
+  for(let v=0;v<BED_LENGTH;v++)for(let u=0;u<BED_WIDTH;u++){
+    const [dx,dz]=orient(u,v,r);
+    out.push([x+dx,y,z+dz,[r,u,v]]);
+  }
+  return out;
+}
+function bedCellsAt(w,x,y,z){
+  const a=bedAnchor(w,x,y,z);
+  return a?bedFootprint(...a):[[x,y,z,null]];
+}
+function hasBedPart(w,x,y,z,part){
+  if(w.id(x,y,z)!==B.BED)return false;
+  const actual=w.blockEdit(x,y,z)?.bed;
+  return part?bedPartIs(actual,...part):!actual;
+}
+
+// Horizontal world units. One accepted site per square, with
+// 384 units minimum between centers: 512 - 2*64.
+// All prefab geometry fits within 12 units of its anchor, so two prefabs
+// cannot intersect any 160-unit view disk: 2*(160+12) < 384.
+const POI_STEP=256,POI_JITTER=32,POI_RADIUS=12;
+const POI_GAP=POI_STEP-2*POI_JITTER;
+const POI_SPECS=[
+  {x:4,z:12,h:8},  // Sunken cutter
+  {x:7,z:8,h:10},  // Fisher's cottage
+  {x:8,z:6,h:7},   // Stone ruins
+  {x:5,z:6,h:14}   // Signal tower
+];
+
+function makePOIStamps(site){
+  const cols=new Map(),spec=POI_SPECS[site.kind];
+  const put=(u,j,v,id)=>{
+    const y=site.y+j;
+    if(Math.abs(u)>spec.x||Math.abs(v)>spec.z||j>spec.h||y<0||y>=H||
+       Math.hypot(Math.abs(u)+.5,Math.abs(v)+.5)*EDGE>POI_RADIUS)
+      throw new Error("Landmark stamp exceeds its planned bounds.");
+    const [dx,dz]=orient(u,v,site.r),x=site.x+dx,z=site.z+dz;
+    const k=key2(section(x),section(z));
+    let a=cols.get(k);
+    if(!a)cols.set(k,a=new Map());
+    a.set(pack(x,y,z),id);
+  };
+  const foot=(u,v,j,top,base=B.STONE)=>{
+    for(let y=site.low-site.y-2;y<=j;y++)put(u,y,v,y===j?top:base);
+  };
+  const wear=(u,j,v,n)=>hash(u,j,v,site.salt)%n;
+
+  if(site.kind===0){
+    // A keel, flared ribs, a torn starboard side, and an open flooded hold.
+    for(let v=-12;v<=12;v++){
+      const width=v<-9?Math.max(1,v+13):v>9?3:4;
+      if(v%3===0&&Math.abs(v)<=9)foot(0,v,-1,B.BEAM,B.BEAM);
+      for(let u=-width;u<=width;u++){
+        put(u,0,v,u===0?B.BEAM:B.PINE_PLANK);
+        const breach=u>0&&v>=1&&v<=4;
+        if(Math.abs(u)===width&&!breach){
+          put(u,1,v,B.PINE_PLANK);put(u,2,v,B.PLANK);
+          if(v%3===0||Math.abs(v)>6)put(u,3,v,B.BEAM);
+        }
+        if((v<=-7||v>=6)&&!((v===-7||v===6)&&wear(u,4,v,3)===0))
+          put(u,4,v,B.PLANK);
+      }
+    }
+    for(let j=1;j<=8;j++)put(0,j,-5,B.BEAM);
+    for(let u=-2;u<=1;u++)put(u,7,-5,B.OAK);
+    // No underwater AIR cuts: unoccupied space keeps its natural water.
+  }else if(site.kind===1){
+    for(let v=-5;v<=5;v++)for(let u=-6;u<=6;u++){
+      const edge=Math.abs(u)===6||Math.abs(v)===5;
+      foot(u,v,0,edge?B.STONE:B.PLANK);
+      for(let j=1;j<=6;j++){
+        const door=v===5&&Math.abs(u)<=1&&j<=4;
+        const window=j>=3&&j<=4&&(
+          (Math.abs(v)===5&&Math.abs(u)===3)||
+          (Math.abs(u)===6&&Math.abs(v)<=1));
+        const log=Math.abs(u)===6&&Math.abs(v)===5;
+        put(u,j,v,edge&&!door&&!window?(log?B.OAK:j===1?B.BEAM:B.PLANK):B.AIR);
+      }
+    }
+    for(let v=-6;v<=6;v++)for(let u=-7;u<=7;u++){
+      const roof=7+Math.floor((7-Math.abs(u))/2);
+      if(u>=1&&u<=4&&v>=-4&&v<=-1)continue;
+      put(u,roof,v,B.PINE_PLANK);
+      if(Math.abs(v)===5&&Math.abs(u)<=6)
+        for(let j=7;j<roof;j++)put(u,j,v,B.PLANK);
+    }
+    for(let v=6;v<=8;v++)for(let u=-2;u<=2;u++){
+      const j=v===8?-1:0;
+      foot(u,v,j,v===8?B.STONE:B.PINE_PLANK);
+      for(let h=j+1;h<=4;h++)put(u,h,v,B.AIR);
+    }
+  }else if(site.kind===2){
+    // A low broken courtyard with a standing arch and displaced stones.
+    for(let v=-5;v<=5;v++)for(let u=-8;u<=8;u++){
+      const wall=Math.abs(u)===8||v===-5;
+      if(wall||wear(u,0,v,5)<2)foot(u,v,0,wear(u,0,v,4)?B.STONE:B.MOSS);
+      if(wall)for(let j=1;j<=wear(u,1,v,5);j++)
+        put(u,j,v,wear(u,j,v,4)?B.STONE:B.MOSS);
+      else if(wear(u,2,v,13)===0){
+        foot(u,v,0,B.STONE);put(u,1,v,B.GRAVEL);
+      }
+    }
+    for(const u of [-3,-2,2,3]){
+      foot(u,3,0,B.STONE);
+      for(let j=1;j<=6;j++)put(u,j,3,j===5?B.BASALT:B.STONE);
+    }
+    for(let u=-2;u<=2;u++)put(u,6,3,B.STONE);
+    for(let u=-3;u<=3;u++)put(u,7,3,B.MOSS);
+  }else{
+    for(let v=-4;v<=4;v++)for(let u=-4;u<=4;u++){
+      foot(u,v,0,B.STONE);
+      if(Math.abs(u)!==4&&Math.abs(v)!==4)continue;
+      for(let j=1;j<=11;j++){
+        const door=v===4&&Math.abs(u)<=1&&j<=4;
+        const slit=(j===6||j===7)&&(Math.abs(u)===4?v===0:u===0);
+        if(!door&&!slit)put(u,j,v,wear(u,j,v,7)?B.STONE:B.BASALT);
+      }
+    }
+    for(let v=-5;v<=5;v++)for(let u=-5;u<=5;u++){
+      if(v<-2&&u>1)continue;
+      put(u,11,v,B.STONE);
+      if(Math.abs(u)===5||Math.abs(v)===5){
+        put(u,12,v,B.SANDSTONE);
+        if((u+v)%2===0){put(u,13,v,B.STONE);put(u,14,v,B.STONE);}
+      }
+    }
+    for(let j=1;j<=6;j++)
+      for(let h=1;h<=j;h++)put(-3,h,4-j,B.STONE); // Broken interior stair.
+    for(let u=-2;u<=2;u++){foot(u,5,0,B.GRAVEL);foot(u,6,-1,B.STONE);put(u,0,6,B.AIR);}
+  }
+  return cols;
+}
+
 class Generator {
-  constructor(seed) {
-    this.s=seedNumber(seed); this.regions=new Map();
+  constructor(seed,version=GENERATOR_VERSION) {
+    this.version=version;
+    this.s=seedNumber(seed); this.regions=new Map();this.poiPlans=new Map();
     this.camp=this.chooseCamp();
     this.stamps=new Map();
     this.cabin();
@@ -622,6 +808,86 @@ class Generator {
     for(let z=-1;z<=1;z++) put(-2,1,z,B.BEAM);
     for(let z=-2;z<=3;z++) stamp(-3,q.g+2,z,B.HELM);
   }
+  // Plans are pure functions of seed and square coordinates. Cached misses
+  // matter too: barren squares are not retried for every streamed column.
+  planPOI(mx,mz){
+    if(this.version===LEGACY_GENERATOR)return null;
+    const k=key2(mx,mz),cache=this.poiPlans;
+    if(cache.has(k))return cache.get(k);
+    const remember=site=>{
+      cache.set(k,site);
+      if(cache.size>64)cache.delete(cache.keys().next().value);
+      return site;
+    };
+    const salt=this.s^0x4d2a61b7,step=POI_STEP/EDGE,jitter=POI_JITTER/EDGE;
+    if(rnd(mx,19,mz,salt^0x531ca79d)<.05)return remember(null);
+
+    for(let a=0;a<32;a++){
+      const roll=n=>hash(mx,8*a+n,mz,salt);
+      const x=mx*step+roll(0)%(2*jitter+1)-jitter;
+      const z=mz*step+roll(1)%(2*jitter+1)-jitter;
+      const wx=(x+.5)*EDGE,wz=(z+.5)*EDGE;
+      if(Math.hypot(wx-this.camp.x,wz-this.camp.z)<POI_GAP)continue;
+      const center=this.profile(wx,wz),r=roll(2)&3,choice=roll(3);
+      let kind=2;
+      if(center.w){
+        if(center.b!==OCEAN)continue;
+        kind=0;
+      }else{
+        if(center.b===RIVER)continue;
+        if(center.d>=12&&center.d<45&&center.g*EDGE>=SEA+2&&choice%3===0)kind=3;
+        else if(center.d>=5&&center.d<72&&choice%3!==1)kind=1;
+      }
+      const spec=POI_SPECS[kind],wet=kind===0;
+      let low=Infinity,high=-Infinity,cap=Infinity,ok=true;
+      // Check the whole rotated footprint at voxel centers, including the
+      // approach. Dry structures never bridge a river or wet depression.
+      footprint:
+      for(let v=-spec.z-1;v<=spec.z+1;v++)for(let u=-spec.x-1;u<=spec.x+1;u++){
+        const [dx,dz]=orient(u,v,r),p=this.profile((x+dx+.5)*EDGE,(z+dz+.5)*EDGE);
+        if(wet?(p.b!==OCEAN||!p.w):(p.w||p.b===RIVER)){
+          ok=false;break footprint;
+        }
+        low=Math.min(low,p.g);high=Math.max(high,p.g);
+        cap=Math.min(cap,p.w);
+        if(high-low>(wet?4:5)){ok=false;break footprint;}
+      }
+      const y=high-1;
+      if(!ok||low<3||y+spec.h>=H||(wet&&(y+spec.h+3)*8>cap))continue;
+      // Leave a short step rather than a high retaining wall at the doorway.
+      if(kind===1||kind===3){
+        const [dx,dz]=orient(0,spec.z+1,r);
+        const approach=this.profile((x+dx+.5)*EDGE,(z+dz+.5)*EDGE);
+        if(y-approach.g>1)continue;
+      }
+      const site={kind,x,y,z,r,low,salt:roll(4)};
+      site.stamps=makePOIStamps(site);
+      return remember(site);
+    }
+    return remember(null);
+  }
+  poiNear(wx,wz,pad=0){
+    if(this.version===LEGACY_GENERATOR)return null;
+    // A prefab cannot extend to the boundary of its planning square.
+    const mx=Math.floor((wx+POI_STEP/2)/POI_STEP);
+    const mz=Math.floor((wz+POI_STEP/2)/POI_STEP);
+    const band=POI_JITTER+POI_RADIUS+pad;
+    if(Math.abs(wx-mx*POI_STEP)>band||Math.abs(wz-mz*POI_STEP)>band)return null;
+    return this.planPOI(mx,mz);
+  }
+  structureColumn(cx,cz){
+    const k=key2(cx,cz),cabin=this.stamps.get(k);
+    if(cabin)return cabin;
+    const site=this.poiNear((cx+.5)*SUB,(cz+.5)*SUB,SUB);
+    return site?.stamps.get(k)??null;
+  }
+  poiKeepsClear(x,z){
+    const site=this.poiNear((x+.5)*EDGE,(z+.5)*EDGE,3);
+    if(!site||site.kind===0)return false;
+    const [u,v]=orient(x-site.x,z-site.z,(4-site.r)&3),spec=POI_SPECS[site.kind];
+    // The margin also keeps foliage from neighboring trunks out of roofs.
+    return Math.abs(u)<=spec.x+6&&Math.abs(v)<=spec.z+6;
+  }
   column(cx,cz) {
     const x0=cx*N,z0=cz*N,s=this.s;
     const col={cx,cz,b:new Array(LEVELS),w:new Array(LEVELS),
@@ -683,7 +949,7 @@ class Generator {
       if(!get(col.b,i)&&!get(col.w,i)) write(col.b,i,id);
     };
     this.plants(x0,z0,put);
-    const stamp=this.stamps.get(key2(cx,cz));
+    const stamp=col.structure=this.structureColumn(cx,cz);
     if(stamp) for(const [i,id] of stamp) {
       write(col.b,i,id);
       if(id) write(col.w,i,0);
@@ -698,7 +964,7 @@ class Generator {
       const x=ax*spacing+(h&255)%spacing,z=az*spacing+((h>>>8)&255)%spacing;
       const p=this.profile((x+.5)*EDGE,(z+.5)*EDGE), y=p.g, roll=(h>>>16)&255;
       if(p.shelter||p.w||p.b===BEACH||p.b===RIVER||
-         noise2(x/46,z/46,s+4001)>.78) continue;
+         noise2(x/46,z/46,s+4001)>.78||this.poiKeepsClear(x,z)) continue;
       if(p.b===DUNES||p.b===BADLANDS) {
         if(roll<64) for(let j=0;j<4+(h>>>29)%5;j++) for(let v=0;v<2;v++)
           for(let u=0;u<2;u++) put(x+u,y+j,z+v,B.CACTUS);
@@ -730,8 +996,8 @@ function squares(dx,dz,a,b,c,s) {
   return Math.abs(dx)<u&&Math.abs(dz)<u&&Math.abs(c*dx+s*dz)<v&&Math.abs(-s*dx+c*dz)<v;
 }
 class World {
-  constructor(seed) {
-    this.seed=seed; this.gen=new Generator(seed);
+  constructor(seed,generatorVersion=GENERATOR_VERSION) {
+    this.seed=seed; this.gen=new Generator(seed,generatorVersion);
     this.cols=new Map(); this.edits=new Map(); this.wetEdits=new Map();
     this.clock=0; this.onBlock=null; this.onWet=null; this.onLoad=null;
   }
@@ -771,7 +1037,7 @@ class World {
   placed(x,y,z) {
     return !!this.blockEdit(x,y,z)?.placed;
   }
-  setBlock(x,y,z,id,placed=false,bow=null) {
+  setBlock(x,y,z,id,placed=false,bow=null,bed=null) {
     if(y<0||y>=H||!blocks[id]) return false;
     const k=key2(section(x),section(z)),c=this.cols.get(k);
     if(!c) return false;
@@ -786,6 +1052,7 @@ class World {
       const edit={base,id,placed:!!id&&placed};
       if(edit.placed&&id===B.HELM) edit.bow=bow??DEFAULT_BOW;
       if(edit.placed&&id===B.CHEST) edit.storage=emptyChest();
+      if(edit.placed&&id===B.BED) edit.bed=bed;
       patch.set(i,edit);
     }
     if(id&&get(c.w,i)) this.setWet(x,y,z,0);
@@ -802,7 +1069,9 @@ class World {
     const i=pack(x,y,z), u=i&255;
     if((n&&get(c.b,i))||get(c.w,i)===n) return false;
     write(c.w,i,n);
-    const base=y<c.g[u]?0:clamp(c.top[u]-y*8,0,8);
+    // A generated wreck solid starts dry in this voxel. If mined and
+    // refilled, retain that water as a delta, even after the column reloads.
+    const base=c.structure?.get(i)||y<c.g[u]?0:clamp(c.top[u]-y*8,0,8);
     let p=this.wetEdits.get(k);
     if(n===base) {
       if(p) {p.delete(i); if(!p.size) this.wetEdits.delete(k);}
@@ -872,7 +1141,7 @@ class World {
     return false;
   }
   editSnapshot() {
-    return {seed:this.seed,generatorVersion:GENERATOR_VERSION,blockEdge:EDGE,
+    return {seed:this.seed,generatorVersion:this.gen.version,blockEdge:EDGE,
       solids:Array.from(this.edits,([k,p])=>[k,[...p]]),
       water:Array.from(this.wetEdits,([k,p])=>[k,[...p]])};
   }
@@ -1023,6 +1292,14 @@ const DEFAULT_BOW=5; // -Z, the original forward direction
 const HELM_FACES=ADJ.map((_,bow)=>blocks[B.HELM].faces.map((surface,f)=>
   f===2||f===3?surface:f===(bow^1)?wheel:f===bow?beam:pinePlank));
 
+function fixtureFaces(id,edit){
+  if(id===B.BED&&edit?.bed){
+    const [r,u,v]=edit.bed;
+    return bedFaces[r][u+BED_WIDTH*v];
+  }
+  return (id===B.HELM?HELM_FACES[edit?.bow]:null)||blocks[id].faces;
+}
+
 function placementBow(yaw,ship=null) {
   const x=Math.sin(yaw),z=-Math.cos(yaw);
   const lx=ship?ship.c*x+ship.s*z:x;
@@ -1150,7 +1427,7 @@ class Fleet {
       const i=x-x0,j=y-y0,k=z-z0;
       const cell={x:i,y:j,z:k,id:w.id(x,y,z)};
       if(cell.id===B.HELM) cell.bow=w.blockEdit(x,y,z)?.bow??DEFAULT_BOW;
-      if(cell.id===B.CHEST) cell.storage=w.blockEdit(x,y,z).storage.slice();
+      if(cell.id===B.CHEST) cell.storage=copyChest(w.blockEdit(x,y,z).storage);
       cells.set(key3(i,j,k),cell);
     }
     const boat=new Ship(x0*EDGE+px,y0*EDGE,z0*EDGE+pz,cells,px,pz);
@@ -1425,11 +1702,13 @@ class Simulation {
     } else if(hit.nx||hit.ny||hit.nz) this.place(hit.x+hit.nx,hit.y+hit.ny,hit.z+hit.nz);
   }
   place(x,y,z) {
-    const id=this.inv.selected,wx=(x+.5)*EDGE,wy=y*EDGE,wz=(z+.5)*EDGE;
+    const id=this.inv.selected;
+    if(id===B.BED)return this.placeBed(x,y,z);
+    const wx=(x+.5)*EDGE,wy=y*EDGE,wz=(z+.5)*EDGE;
     if(y<0||y>=H||this.w.solid(x,y,z)||!this.w.col(x,z)||
       this.playerOverlaps(wx,wy,wz)||this.fleet.overlap(wx,wy,wz,HALF,EDGE))
       return this.say("That space is occupied.");
-    if((id===B.CAMPFIRE||id===B.BED)&&(!this.w.id(x,y-1,z)||this.w.wet(x,y,z)))
+    if(id===B.CAMPFIRE&&(!this.w.id(x,y-1,z)||this.w.wet(x,y,z)))
       return this.say("Place it on dry ground with a solid block underneath.");
     if(!this.fluid.displace(x,y,z)) return this.say("There’s nowhere for the trapped water to go.");
     const bow=id===B.HELM?placementBow(this.yaw):null;
@@ -1974,6 +2253,7 @@ Simulation.prototype.edit=function(action) {
       return;
     }
     if(hit.ship) return this.editBoat(hit,"collect");
+    if(hit.id===B.BED) return this.collectBed(hit);
     if(hit.id===B.CHEST&&w.blockEdit(hit.x,hit.y,hit.z)?.storage?.some(Boolean))
       return this.say("Empty the chest before collecting it.");
     if(w.setBlock(hit.x,hit.y,hit.z,B.AIR)) {
@@ -2078,13 +2358,14 @@ class MeshData {
     this.w=new Uint16Array(MAX_Q*4*WAT);
     this.si=this.wi=0;
   }
-  solid(x,y,z,dx,dy,dz,f,tex,tint) {
+  solid(x,y,z,dx,dy,dz,f,tex,tint,turn=0) {
     if(this.si+4*SOL>this.s.length) return;
     const a=FACE[f], aw=f<2?dz:dx, ah=f===2||f===3?dz:dy;
     for(let i=0;i<4;i++) {
       const j=i*3;
       this.s[this.si++]=x+a[j]*dx; this.s[this.si++]=y+a[j+1]*dy; this.s[this.si++]=z+a[j+2]*dz;
-      this.s[this.si++]=U[i]*aw; this.s[this.si++]=V[i]*ah; this.s[this.si++]=tex; this.s[this.si++]=f;
+      const uv=(i-turn)&3;
+      this.s[this.si++]=U[uv]*aw; this.s[this.si++]=V[uv]*ah; this.s[this.si++]=tex; this.s[this.si++]=f;
       this.s[this.si++]=Array.isArray(tint)?tint[i]:tint;
     }
   }
@@ -2108,10 +2389,10 @@ class Mesher {
     const x0=c.cx*N,z0=c.cz*N,y0=sy*N,table=[];
     for(let dz=-1;dz<=1;dz++) for(let dx=-1;dx<=1;dx++) {
       const cx=c.cx+dx,cz=c.cz+dz,k=key2(cx,cz);
-      const col=world.cols.get(k),cabin=!col&&world.gen.cabinTile(cx,cz);
-      table.push({col,stamp:cabin?world.gen.stamps.get(k):null,
-        edits:cabin?world.edits.get(k):null,
-        wet:cabin&&wantWater?world.wetEdits.get(k):null});
+      const col=world.cols.get(k);
+      table.push({col,stamp:col?null:world.gen.structureColumn(cx,cz),
+        edits:col?null:world.edits.get(k),
+        wet:!col&&wantWater?world.wetEdits.get(k):null});
     }
     for(let z=-1;z<=N;z++) for(let x=-1;x<=N;x++) {
       const {col,stamp,edits,wet}=table[(z<0?0:z>=N?6:3)+(x<0?0:x>=N?2:1)];
@@ -2123,12 +2404,12 @@ class Mesher {
         else if(wy>=H) {this.pad[p]=0; if(wantWater) this.water[p]=0;}
         else if(col) {this.pad[p]=get(col.b,i); if(wantWater) this.water[p]=get(col.w,i);}
         else {
-          // At a detail/proxy seam, read the same cabin overrides on both sides.
+          // At a detail/proxy seam, read the same structural overrides on both sides.
           const id=edits?.get(i)?.id??stamp?.get(i)??
             (wy<ghost.g?(wy===ghost.g-1?ghost.top:B.STONE):0);
           this.pad[p]=id;
           if(wantWater) this.water[p]=id?0:
-            (wet?.get(i)??(wy>=ghost.g?clamp(ghost.w-wy*8,0,8):0));
+            (wet?.get(i)??(!stamp?.get(i)&&wy>=ghost.g?clamp(ghost.w-wy*8,0,8):0));
         }
       }
     }
@@ -2142,8 +2423,8 @@ class Mesher {
       const p=x+1+(z+1)*PZ+(y+1)*PY,id=pad[p];
       if(id&&(mask&1)) {
         const wx=c.cx*N+x,wy=sy*N+y,wz=c.cz*N+z;
-        const bow=id===B.HELM?world.blockEdit(wx,wy,wz)?.bow:null;
-        const faces=HELM_FACES[bow]||blocks[id].faces;
+        const edit=(id===B.HELM||id===B.BED)?world.blockEdit(wx,wy,wz):null;
+        const faces=fixtureFaces(id,edit);
         const tint=240+hash(wx,wy,wz,911)%16;
         for(let f=0;f<6;f++) {
           const q=p+STEPS[f];
@@ -2153,7 +2434,7 @@ class Mesher {
             const a=+!!pad[q+du],b=+!!pad[q+dv];
             ao[j]=tint-19*(a&&b?3:a+b+ +!!pad[q+du+dv]);
           }
-          d.solid(x,y,z,1,1,1,f,faces[f],ao);
+          d.solid(x,y,z,1,1,1,f,faces[f],ao,f===2?(edit?.bed?.[0]??0):0);
         }
       }
       if(!(mask&2)||!wet[p]) continue;
@@ -2195,12 +2476,12 @@ class Mesher {
       const a=x-((x-1)&1),b=z-((z-1)&1);
       return a+1+(b+1)*D;
     };
-    const emit=(x,y,z,dx,dy,dz,f,tex,tint)=>{
+    const emit=(x,y,z,dx,dy,dz,f,tex,tint,turn=0)=>{
       if(d.si+4*SOL>d.s.length) {
         flushSolids(d.s,d.si);
         d.si=0;
       }
-      d.solid(x,y,z,dx,dy,dz,f,tex,tint);
+      d.solid(x,y,z,dx,dy,dz,f,tex,tint,turn);
     };
 
     // Rebuild vegetation with the same one-voxel halo as before.
@@ -2221,11 +2502,10 @@ class Mesher {
       if(edit&&edit.id!==vox[j]) vox[j]=0;
     }
 
-    // Cabin stamps override terrain and plants. Player edits override stamps.
+    // Cabin and landmark stamps override terrain and plants. Player edits win.
     // Keep AIR entries: zero is an override, not a missing entry.
     for(let cz=section(z0-1);cz<=section(z0+CN);cz++)
     for(let cx=section(x0-1);cx<=section(x0+CN);cx++) {
-      if(!gen.cabinTile(cx,cz)) continue;
       const k=key2(cx,cz);
       const overlay=(entries,edits)=>{
         if(!entries) return;
@@ -2237,7 +2517,7 @@ class Mesher {
           overrides.set(i+(p>>8)*A,edits?value.id:value);
         }
       };
-      overlay(gen.stamps.get(k),false);
+      overlay(gen.structureColumn(cx,cz),false);
       overlay(world.edits.get(k),true);
     }
     if(overrides.size) for(let z=0;z<CN;z++) for(let x=0;x<CN;x++) {
@@ -2306,12 +2586,13 @@ class Mesher {
       for(let y=0;y<H;y++) {
         const id=at(i,y);
         if(!id) continue;
-        const bow=id===B.HELM?world.blockEdit(x0+x,y,z0+z)?.bow:null;
-        const faces=HELM_FACES[bow]||blocks[id].faces;
+        const edit=(id===B.HELM||id===B.BED)?world.blockEdit(x0+x,y,z0+z):null;
+        const faces=fixtureFaces(id,edit);
         const tint=240+hash(x0+x,y,z0+z,911)%16;
         for(let f=0;f<6;f++) {
           const [dx,dy,dz]=ADJ[f];
-          if(!at(i+dx+dz*D,y+dy)) emit(x,y,z,1,1,1,f,faces[f],tint);
+          if(!at(i+dx+dz*D,y+dy))
+            emit(x,y,z,1,1,1,f,faces[f],tint,f===2?(edit?.bed?.[0]??0):0);
         }
       }
     }
@@ -3596,6 +3877,14 @@ class Renderer {
           [hit.x*EDGE,hit.y*EDGE,hit.z*EDGE];
         if(hit.water) size[1]=hit.water/8*EDGE;
       }
+      if(!v&&hit.id===B.BED){
+        const a=bedAnchor(sim.w,hit.x,hit.y,hit.z);
+        if(a){
+          const [x,y,z,r]=a,[dx,dz]=orient(BED_WIDTH-1,BED_LENGTH-1,r);
+          p=[(x+Math.min(0,dx))*EDGE,y*EDGE,(z+Math.min(0,dz))*EDGE];
+          size=[(Math.abs(dx)+1)*EDGE,EDGE,(Math.abs(dz)+1)*EDGE];
+        }
+      }
       g.useProgram(line.p);g.uniformMatrix4fv(line.u.uVP,false,this.vp);
       g.uniform3f(line.u.uOffset,p[0]-ox,p[1],p[2]-oz);
       g.uniform2f(line.u.uRot,c,s);g.uniform3fv(line.u.uSize,size);
@@ -3781,7 +4070,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=3;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=4;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -3855,9 +4144,9 @@ function encodeGame(game) {
   const holds=new Map();
   for(const v of fleet.ships){
     const h=savedHold(v);holds.set(v,h);chargeSave(budget,h.length+v.cells.size);
-    for(const c of v.list)if(c.storage)chargeSave(budget,9);
+    for(const c of v.list)if(c.storage)chargeSave(budget,CHEST_SLOTS);
   }
-  for(const p of w.edits.values())for(const e of p.values())if(e.storage)chargeSave(budget,9);
+  for(const p of w.edits.values())for(const e of p.values())if(e.storage)chargeSave(budget,CHEST_SLOTS);
   const text=JSON.stringify({
     format:SAVE_FORMAT,version:SAVE_VERSION,
     settings:{viewDistance:game.settings.viewDistance},
@@ -3906,7 +4195,7 @@ function readSavedShip(v,version,budget) {
     for(let i=0;i<3;i++) {lo[i]=Math.min(lo[i],xyz[i]);hi[i]=Math.max(hi[i],xyz[i]);}
     const cell={x:q.x,y:q.y,z:q.z,id:q.id};
     if(helm) {cell.bow=q.bow;hasHelm=true;}
-    if(cell.id===B.CHEST){cell.storage=savedChest(q.storage);chargeSave(budget,9);}
+    if(cell.id===B.CHEST){cell.storage=savedChest(q.storage,version);chargeSave(budget,CHEST_SLOTS);}
     else saveOK(q.storage===undefined,"Storage can only belong to a chest.");
     cells.set(k,cell);
   }
@@ -3939,16 +4228,34 @@ function readSavedShip(v,version,budget) {
   return {record:v,cells,hold};
 }
 
+function validateBedEdits(solids){
+  const at=(x,y,z)=>solids.get(key2(section(x),section(z)))?.get(pack(x,y,z));
+  for(const [k,patch] of solids){
+    let origin;
+    for(const [i,e] of patch){
+      if(!e.bed)continue;
+      origin??=k.split(",").map(Number);
+      const x=origin[0]*N+(i&15),y=i>>8,z=origin[1]*N+((i>>4)&15);
+      const [r,u,v]=e.bed,[dx,dz]=orient(u,v,r),ax=x-dx,az=z-dz;
+      saveOK(bedPartIs(at(ax,y,az)?.bed,r,0,0),"A saved bed has no matching anchor.");
+      if(u!==0||v!==0)continue;
+      for(const [a,b,c,part] of bedFootprint(ax,y,az,r))
+        saveOK(bedPartIs(at(a,b,c)?.bed,...part),"A saved bed has missing or mismatched parts.");
+    }
+  }
+}
+
 function decodeGame(text) {
   saveOK(typeof text==="string"&&text.length<=SAVE_BYTES,"Missing or oversized save data.");
   let a;
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK(a.version===1||a.version===2||a.version===SAVE_VERSION,`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
-  saveOK(w.generatorVersion===GENERATOR_VERSION&&w.blockEdge===EDGE,
+  saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
+    (a.version>=4&&w.generatorVersion===GENERATOR_VERSION)),
     "This save uses an incompatible terrain generator or block size.");
   saveOK(typeof w.seed==="string"&&w.seed.length>0&&w.seed.length<=64&&
     saveNum(w.clock,0,Number.MAX_SAFE_INTEGER),"Invalid seed or world clock.");
@@ -3965,10 +4272,24 @@ function decodeGame(text) {
     if(helm) edit.bow=e.bow;
     if(e.id===B.CHEST){
       saveOK(e.placed,"A chest must be a placed block.");
-      edit.storage=savedChest(e.storage);chargeSave(budget,9);
+      edit.storage=savedChest(e.storage,a.version);chargeSave(budget,CHEST_SLOTS);
     }else saveOK(e.storage===undefined,"Storage can only belong to a chest.");
+    if(e.id===B.BED){
+      saveOK(e.placed,"A bed must be a placed block.");
+      if(a.version<4){
+        saveOK(e.bed===undefined,"Invalid legacy bed.");
+        edit.bed=null;
+      }else{
+        const part=e.bed;
+        saveOK(part===null||(Array.isArray(part)&&part.length===3&&
+          saveInt(part[0],0,3)&&saveInt(part[1],0,BED_WIDTH-1)&&
+          saveInt(part[2],0,BED_LENGTH-1)),"Invalid bed part.");
+        edit.bed=part?.slice()??null;
+      }
+    }else saveOK(e.bed===undefined,"Bed metadata can only belong to a bed.");
     return edit;
   });
+  validateBedEdits(solids);
   const water=readGroups(w.water,"water edits",budget,n=>{
     saveOK(saveInt(n,0,8),"Invalid water level.");
     return n;
@@ -4018,7 +4339,8 @@ function decodeGame(text) {
     loaded.add(k);
   }
 
-  return {seed:w.seed,clock:w.clock,solids,water,player:p,timing:t,counts,selected:inv.selected,
+  return {seed:w.seed,generatorVersion:w.generatorVersion,clock:w.clock,
+    solids,water,player:p,timing:t,counts,selected:inv.selected,
     ships,todo,edges,currents,loaded,turn:f.turn,cursor:f.cursor,...enhancements};
 }
 
@@ -4030,7 +4352,9 @@ const HOLD_STRIDE=256;
 const HOLD_ROWS=Math.ceil(MAX_SHIPS*HOLD_MAX/HOLD_STRIDE);
 const BOAT_SPEED=5.6,SAIL_SPEED=BOAT_SPEED*1.5;
 const watertight=id=>isHullPart(id)&&id!==B.SAIL&&id!==B.CHEST;
-const emptyChest=()=>Array(9).fill(0);
+const CHEST_SLOTS=9;
+const emptyChest=()=>Array(CHEST_SLOTS).fill(null);
+const copyChest=slots=>slots.map(s=>s?{id:s.id,count:s.count}:null);
 
 function makeHold(v,old){
   const x=v.min[0]-1,y=v.min[1]-1,z=v.min[2]-1;
@@ -4406,11 +4730,56 @@ function exchange(inv,spent,gain){
   inv.rev++;
   return true;
 }
-function savedChest(value){
-  saveOK(Array.isArray(value)&&value.length===9&&value.every(id=>id===0||isItem(id)),
-    "Invalid chest storage.");
-  return value.slice();
+function savedChest(value,version){
+  saveOK(Array.isArray(value)&&value.length===CHEST_SLOTS,"Invalid chest storage.");
+  return value.map(s=>{
+    if(version<4){
+      saveOK(s===0||isItem(s),"Invalid legacy chest item.");
+      return s===0?null:{id:s,count:s===WATER_ITEM?8:1};
+    }
+    if(s===null)return null;
+    saveOK(saveObject(s)&&isItem(s.id)&&saveInt(s.count,1,Number.MAX_SAFE_INTEGER),
+      "Invalid chest stack.");
+    return {id:s.id,count:s.count};
+  });
 }
+
+Simulation.prototype.placeBed=function(x,y,z){
+  const w=this.w,inv=this.inv;
+  if(!(inv.counts.get(B.BED)>0))return;
+  const r=BED_HEAD.indexOf(placementBow(this.yaw));
+  const cells=bedFootprint(x,y,z,r);
+  if(y<=0||y>=H)return this.say("The bed needs a level, supported 1 × 2 space.");
+  // Do not consume anything or touch any column until the whole footprint fits.
+  for(const [a,b,c] of cells){
+    if(!w.col(a,c))return this.say("Wait for the whole bed area to stream in.");
+    const wx=(a+.5)*EDGE,wy=b*EDGE,wz=(c+.5)*EDGE;
+    if(w.solid(a,b,c)||this.playerOverlaps(wx,wy,wz)||
+       this.fleet.overlap(wx,wy,wz,HALF,EDGE))
+      return this.say("The bed needs a clear 1 × 2 space.");
+    if(w.wet(a,b,c)||!w.id(a,b-1,c))
+      return this.say("Every part of the bed needs dry space and solid support.");
+  }
+  // setBlock's notifications only enqueue mesh/fluid work; no simulation
+  // tick runs between these writes.
+  for(const [a,b,c,part] of cells)w.setBlock(a,b,c,B.BED,true,null,part);
+  inv.take(B.BED);
+};
+Simulation.prototype.collectBed=function(hit){
+  const w=this.w,inv=this.inv,cells=bedCellsAt(w,hit.x,hit.y,hit.z);
+  if(!inv.canAdd(B.BED))return this.say("That inventory stack is full.");
+  if(!cells.every(([x,y,z,part])=>hasBedPart(w,x,y,z,part)))
+    return this.say("Wait for the whole bed to stream in.");
+  for(const [x,y,z] of cells)w.setBlock(x,y,z,B.AIR);
+  inv.add(B.BED);
+};
+Simulation.prototype.bedUsable=function(hit){
+  const w=this.w;
+  return bedCellsAt(w,hit.x,hit.y,hit.z).every(([x,y,z,part])=>
+    hasBedPart(w,x,y,z,part)&&!!w.id(x,y-1,z)&&
+    (!part||(!w.id(x,y+1,z)&&!w.wet(x,y+1,z)&&
+      !this.fleet.overlap((x+.5)*EDGE,(y+1)*EDGE,(z+.5)*EDGE,HALF,EDGE))));
+};
 
 Simulation.prototype.useFixture=function(hit){
   if(this.p.driver||!hit||(hit.id!==B.CHEST&&hit.id!==B.BED))return this.board(hit);
@@ -4424,9 +4793,9 @@ Simulation.prototype.useFixture=function(hit){
     this.onChest?.(ref);
     return;
   }
-  if(hit.ship||!this.w.id(hit.x,hit.y-1,hit.z)||this.p.swim||
+  if(hit.ship||!this.bedUsable(hit)||this.p.swim||
     pointWet(this.w,this.p.x,this.p.y+.4,this.p.z))
-    return this.say("You need a supported bed and a dry place to stand.");
+    return this.say("You need a clear, dry, supported bed and a dry place to stand.");
   if(this.phase>=6/24&&this.phase<18/24)return this.say("You can only sleep at night (18:00–06:00).");
   this.phase=6.5/24;
   this.say("You slept until 06:30.");
@@ -4465,15 +4834,35 @@ Simulation.prototype.runUi=function(){
       this.say(`Crafted ${n} × ${itemName(id)}.`);
     }else if(cmd.kind==="chest"){
       const a=this.resolveChest(cmd.ref),i=cmd.slot;
-      if(!a||!Number.isInteger(i)||i<0||i>8||a[i]!==cmd.before){
-        this.say("That chest slot is no longer available.");continue;
+      if(!a||!Number.isInteger(i)||i<0||i>=CHEST_SLOTS||a[i]!==cmd.before){
+        this.say("That chest slot changed or is no longer available.");continue;
       }
-      const id=a[i]||cmd.item,n=id===WATER_ITEM?8:1;
-      if(!isItem(id)){this.say("Choose an inventory item first.");continue;}
-      const ok=a[i]?exchange(this.inv,[],[[id,n]]):exchange(this.inv,[[id,n]],[]);
-      if(!ok){this.say("Transfer failed: check inventory.");continue;}
-      a[i]=a[i]?0:id;
-      this.say((a[i]?"Stored ":"Took ")+itemName(id)+".");
+      const old=a[i],take=cmd.direction==="take";
+      const id=take?old?.id:cmd.item;
+      if(!isItem(id)){
+        this.say(take?"That slot is empty.":"Choose an inventory item first.");continue;
+      }
+      if(!take&&old&&old.id!==id){
+        this.say("Store into an empty slot or a matching stack.");continue;
+      }
+      const n=cmd.n,stock=this.inv.counts.get(id)||0;
+      const have=take?old.count:stock,roomIn=take?stock:(old?.count??0);
+      if(!Number.isSafeInteger(n)||n<=0||n>have||
+         (cmd.quantity==="stack"?n!==have:n!==1)){
+        this.say("The source stack changed. Choose the transfer again.");continue;
+      }
+      if(!Number.isSafeInteger(roomIn+n)){
+        this.say("The destination stack is full.");continue;
+      }
+      const pair=[[id,n]];
+      if(!exchange(this.inv,take?[]:pair,take?pair:[])){
+        this.say("Transfer failed: check inventory.");continue;
+      }
+      const left=(old?.count??0)+(take?-n:n);
+      // Replace records rather than mutating them: a queued click holds the
+      // exact slot record it was rendered for.
+      a[i]=left?{id,count:left}:null;
+      this.say(`${take?"Took":"Stored"} ${itemName(id)} × ${itemCount(id,n)}.`);
     }
   }
 };
@@ -4482,16 +4871,39 @@ Simulation.prototype.runUi=function(){
 const FIRE_RADIUS=6.5;
 const FIRE_DEPTH_VS=`#version 300 es
 layout(location=0) in vec3 aPos;
+layout(location=2) in vec3 aMat;
 uniform mat4 uVP;
 ${TRANS}
 out vec3 vP;
-void main(){vP=rotated(aPos*.5)+uOffset;gl_Position=uVP*vec4(vP,1.);}`;
+flat out vec3 vFaceNormal;
+flat out float vDepthTile;
+const vec3 N[6]=vec3[6](
+  vec3(1,0,0),vec3(-1,0,0),vec3(0,1,0),
+  vec3(0,-1,0),vec3(0,0,1),vec3(0,0,-1)
+);
+void main(){
+  vP=rotated(aPos*.5)+uOffset;
+  vFaceNormal=rotated(N[int(aMat.y)]);
+  vDepthTile=aMat.x;
+  gl_Position=uVP*vec4(vP,1.);
+}`;
 const FIRE_DEPTH_FS=`#version 300 es
 precision highp float;
 in vec3 vP;
+flat in vec3 vFaceNormal;
+flat in float vDepthTile;
 uniform vec3 uSource;
 uniform float uRange;
-void main(){gl_FragDepth=min(1.,length(vP-uSource)/uRange);}`;
+void main(){
+  // Skip only the emitting voxel in this lamp's shadow map.
+  // Other campfires, the supporting floor, and neighboring walls still cast.
+  if(vDepthTile==${fireSide.toFixed(1)}||vDepthTile==${fireTop.toFixed(1)}||
+     vDepthTile==${fireBase.toFixed(1)}){
+    vec3 owner=floor((vP-vFaceNormal*.018)*2.);
+    if(all(equal(owner,floor(uSource*2.))))discard;
+  }
+  gl_FragDepth=min(1.,length(vP-uSource)/uRange);
+}`;
 const CUBE_AXES=[
   [[1,0,0],[0,-1,0]],[[-1,0,0],[0,-1,0]],
   [[0,1,0],[0,0,1]],[[0,-1,0],[0,0,-1]],
@@ -4535,9 +4947,10 @@ class FireLights {
       const c=w.cols.get(key2(cx+dx,cz+dz));
       if(!c)continue;
       for(const i of c.fires){
-        const [x,y,z]=unpack(c,i),wx=(x+.5)*EDGE,wy=(y+1)*EDGE+.145,wz=(z+.5)*EDGE;
+        const [x,y,z]=unpack(c,i),wx=(x+.5)*EDGE,wy=(y+.76)*EDGE,wz=(z+.5)*EDGE;
         const d=(wx-cam.x)**2+(wy-cam.y)**2+(wz-cam.z)**2;
-        if(d>23**2||!w.id(x,y-1,z)||pointWet(w,wx,wy,wz))continue;
+        // The light is inside the block; the water probe must remain outside.
+        if(d>23**2||!w.id(x,y-1,z)||pointWet(w,wx,(y+1)*EDGE+.145,wz))continue;
         const p=[wx-ox,wy,wz-oz],r=FIRE_RADIUS;
         if(!visible(this.r.fr,p[0]-r,p[1]-r,p[2]-r,p[0]+r,p[1]+r,p[2]+r))continue;
         const flicker=1+.045*Math.sin(w.clock*13+i)+.025*Math.sin(w.clock*23+i*.31);
@@ -4640,7 +5053,7 @@ function disposeSession(g) {
 }
 
 function buildSession(seed,saved=null) {
-  const w=new World(seed),f=new Fluid(w),boats=new Fleet(w);
+  const w=new World(seed,saved?.generatorVersion??GENERATOR_VERSION),f=new Fluid(w),boats=new Fleet(w);
   const s=new Simulation(w,f,boats),st=new Streamer(w,renderer);
   const g={world:w,fluid:f,fleet:boats,sim:s,stream:st,restored:!!saved,
     settings:{viewDistance:saved?.viewDistance??Number($("distance").value)},
@@ -4912,7 +5325,8 @@ function hideWork(){
 function openWork(kind,ref=null){
   if(!running||busy||mode==="menu"||work)return;
   const restoreLock=mode==="lock"||!$("recapture").hidden;
-  work={kind,ref,restoreLock,grid:[0,0,0,0],cursor:-1,item:0,help:false,rev:-1,seen:sim.noticeVersion};
+  work={kind,ref,restoreLock,grid:[0,0,0,0],cursor:-1,item:0,
+    direction:"store",quantity:"stack",help:false,rev:-1,seen:sim.noticeVersion};
   stopPlayInput();
   $("recapture").hidden=true;
   if(document.pointerLockElement===canvas){
@@ -4988,25 +5402,47 @@ function renderWork(force=false){
   $("workTitle").textContent=craft?"Crafting":"Storage Chest";
   $("workInstructions").textContent=craft?
     "Select an ingredient from inventory. Click a square to choose it or clear it. The world keeps running.":
-    "Select an inventory item, then click an empty slot to store it. Click an occupied slot to take it. Nine single items; water is stored in full blocks.";
+    a.direction==="store"?
+      "Choose an inventory item, then an empty or matching slot. One unit is one item or ⅛ block of water.":
+      "Choose an occupied slot. Take the stack or one unit (⅛ block for water).";
   workGrid.setAttribute("aria-label",craft?"Crafting inputs":"Chest slots");
   workGrid.classList.toggle("storage",!craft);
   $("workActions").hidden=!craft;
+  $("chestActions").hidden=craft;
+  if(!craft){
+    if(!(inv.counts.get(a.item)>0))a.item=0;
+    $("chestStore").setAttribute("aria-pressed",String(a.direction==="store"));
+    $("chestTake").setAttribute("aria-pressed",String(a.direction==="take"));
+    $("chestStack").setAttribute("aria-pressed",String(a.quantity==="stack"));
+    $("chestOne").setAttribute("aria-pressed",String(a.quantity==="one"));
+  }
   $("workHelpButton").setAttribute("aria-expanded",String(craft&&a.help));
   $("workHelp").hidden=!craft||!a.help;
   workGrid.replaceChildren();
   for(let i=0;i<slots.length;i++){
-    const id=slots[i],b=workButton(`Slot ${i+1}: ${id?itemName(id):"empty"}`,"slot"+i,()=>{
+    const entry=slots[i],id=craft?entry:(entry?.id??0);
+    const label=!id?"empty":craft?itemName(id):`${itemName(id)} × ${itemCount(id,entry.count)}`;
+    const b=workButton(`Slot ${i+1}: ${label}`,"slot"+i,()=>{
       if(craft){
         a.grid[i]=0;a.cursor=i;renderWork(true);
       }else{
-        if(!sim.submitUi({kind:"chest",ref:a.ref,slot:i,before:id,item:a.item}))
+        const have=a.direction==="take"?(entry?.count??0):(inv.counts.get(a.item)||0);
+        const n=a.quantity==="one"?Math.min(1,have):have;
+        if(!sim.submitUi({kind:"chest",ref:a.ref,slot:i,before:entry,
+          item:a.item,direction:a.direction,quantity:a.quantity,n}))
           $("workMsg").textContent="Wait for the last transfer to finish.";
       }
     });
     b.className="slot";
     if(craft)b.setAttribute("aria-pressed",String(a.cursor===i));
-    if(id)b.append(workIcon(id));else b.textContent="-";
+    if(id){
+      b.append(workIcon(id));
+      if(!craft){
+        const count=document.createElement("span");
+        count.className="count";count.textContent=itemCount(id,entry.count);
+        b.append(count);
+      }
+    }else b.textContent="-";
     workGrid.append(b);
   }
   const used=craft?ingredients(a.grid):new Map();
@@ -5031,7 +5467,7 @@ function renderWork(force=false){
       renderWork(true);
     });
     if(!craft)b.setAttribute("aria-pressed",String(a.item===id));
-    b.disabled=craft?(used.get(id)||0)>=n:id===WATER_ITEM&&n<8;
+    b.disabled=craft&&(used.get(id)||0)>=n;
     const name=document.createElement("span");name.textContent=itemName(id);
     const count=document.createElement("small");count.textContent=itemCount(id,n);
     b.append(workIcon(id),name,count);workItems.append(b);
@@ -5045,6 +5481,15 @@ function renderWork(force=false){
   }
 }
 $("workClose").onclick=()=>closeWork();
+for(const [id,key,value] of [
+  ["chestStore","direction","store"],["chestTake","direction","take"],
+  ["chestStack","quantity","stack"],["chestOne","quantity","one"]
+]){
+  $(id).onclick=()=>{
+    if(work?.kind!=="chest")return;
+    work[key]=value;renderWork(true);
+  };
+}
 $("recapture").onclick=recapture;
 $("workHelpButton").onclick=()=>{if(work){work.help=!work.help;renderWork(true);}};
 $("workCraft").onclick=()=>{
