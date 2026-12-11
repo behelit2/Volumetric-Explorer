@@ -72,6 +72,43 @@ kbd{font:11px ui-monospace,monospace;color:var(--ink);padding:.12em .34em;backgr
 #recapture{position:fixed;z-index:3;left:50%;top:70px;transform:translateX(-50%);
   background:#17252c;color:var(--ink)}
 body.work-open #crosshair,body.work-open #target{visibility:hidden}
+
+/* Playable pirates: menu-only character editor. */
+#avDialog {
+  width:min(740px,calc(100vw - 24px)); max-width:none;
+  max-height:calc(100dvh - 24px); overflow:auto;
+  padding:clamp(14px,3vw,25px); border:1px solid #f8e7ac45;
+  border-radius:14px; color:var(--ink); background:#162020;
+  box-shadow:0 24px 80px #0009;
+}
+#avDialog::backdrop { background:#081017cc }
+#avDialog h2 { margin:.12em 0 .45em; font:600 32px/1.1 Georgia,serif }
+.av-layout { display:grid; grid-template-columns:minmax(160px,.8fr) minmax(220px,1.2fr); gap:16px }
+#avPortrait {
+  display:block; width:100%; height:clamp(180px,36vh,310px);
+  background:#263638; border:1px solid var(--line); border-radius:8px;
+  cursor:grab; touch-action:none;
+}
+#avPortrait:active { cursor:grabbing }
+#avDialog fieldset { border:0; padding:0; margin:0 0 9px; min-width:0 }
+#avDialog legend { padding:0; margin-bottom:4px }
+.av-swatches { display:flex; flex-wrap:wrap; gap:4px }
+.av-swatches button { padding:.25em .44em; font-size:12px }
+.av-swatches button::before {
+  content:""; display:inline-block; width:.85em; height:.85em;
+  background:var(--swatch); border:1px solid #ffffff48;
+  vertical-align:-.08em; border-radius:3px; margin-right:.33em;
+}
+.av-swatches button[aria-pressed=true] { border-color:var(--accent); background:#f2ce8720 }
+.av-poses button { font-size:12px; padding:.32em .52em }
+#avApply { background:var(--accent); color:#201a0f; font-weight:700 }
+#target { left:50%; width:max-content; max-width:96vw; transform:translateX(-50%) }
+body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
+@media(max-width:555px) {
+  .av-layout { grid-template-columns:1fr }
+  #avPortrait { height:175px }
+}
+
 </style>
 </head>
 <body>
@@ -98,6 +135,7 @@ body.work-open #crosshair,body.work-open #target{visibility:hidden}
         <option value="96">Far</option>
         <option value="160">Very Far</option>
       </select>
+      <button id="avOpen" type="button">Create Character</button>
       <button id="play" type="button">Play</button><button id="dragPlay" type="button">Drag to look</button>
     </div>
     <div class="row" role="group" aria-label="Saved games">
@@ -111,14 +149,47 @@ body.work-open #crosshair,body.work-open #target{visibility:hidden}
     <p class="help muted">
       <kbd>WASD</kbd> move &nbsp; <kbd>Space</kbd> jump/swim up &nbsp; <kbd>C</kbd> dive &nbsp; <kbd>Shift</kbd> run<br>
       Left click collect blocks, water, or fish &middot; Right click place/release<br>
+      Bed: click or <kbd>F</kbd> to lie down/get up; <kbd>Shift</kbd> + left click to collect it<br>
       Fish need submerged space; water flows normally. <kbd>Shift</kbd> + right click builds wood above water<br>
       <kbd>L</kbd> launch/moor &nbsp; <kbd>F</kbd> use/leave helm &nbsp; At helm: <kbd>W/S</kbd> thrust/reverse, <kbd>A/D</kbd> steer<br>
       Look toward the bow when placing a helm.<br>
       Wheel or <kbd>Q</kbd>/<kbd>R</kbd> select &nbsp; <kbd>E</kbd> craft (live) &nbsp; <kbd>F</kbd> use helm/chest/bed<br>
-      <kbd>T</kbd> advance time &nbsp; <kbd>Esc</kbd> menu
+      <kbd>V</kbd> switch view &nbsp; <kbd>T</kbd> advance time &nbsp; <kbd>Esc</kbd> menu
     </p>
   </main>
 </div>
+
+
+<dialog id="avDialog" aria-labelledby="avTitle">
+  <div class="eyebrow">The Pirate Tidelands</div>
+  <h2 id="avTitle">Create character</h2>
+  <div class="av-layout">
+    <div>
+      <canvas id="avPortrait" width="220" height="275"
+        aria-label="3D character preview. Use the view buttons or drag to rotate."></canvas>
+      <div class="row av-poses" role="group" aria-label="Preview angle and pose">
+        <button type="button" id="avFront">Front</button>
+        <button type="button" id="avSide">Side</button>
+        <button type="button" id="avBack">Back</button>
+        <button type="button" id="avStep">Step pose</button>
+      </div>
+      <p class="help muted">Drag the model to turn it. The world stays paused.</p>
+    </div>
+    <div>
+      <div class="row">
+        <label class="label" for="avSex">Character</label>
+        <select id="avSex"><option value="male">Male</option><option value="female">Female</option></select>
+      </div>
+      <fieldset><legend class="label">Hair</legend><div id="avHair" class="av-swatches"></div></fieldset>
+      <fieldset><legend class="label">Skin</legend><div id="avSkin" class="av-swatches"></div></fieldset>
+      <fieldset><legend class="label">Outfit</legend><div id="avOutfit" class="av-swatches"></div></fieldset>
+    </div>
+  </div>
+  <div class="row">
+    <button id="avApply" type="button">Apply character</button>
+    <button id="avCancel" type="button">Cancel</button>
+  </div>
+</dialog>
 
 <div id="workshop" role="dialog" aria-modal="true" aria-labelledby="workTitle" hidden>
   <section class="panel">
@@ -1562,10 +1633,11 @@ class Simulation {
     this.stepLag=0; this.stepLagVelocity=0;
     this.weather=new Weather(world.seed);
     this.fish=new FishSystem(this);
+    avInit(this);
   }
   say(text) {this.notice=text; this.noticeVersion++;}
   queue(x) {if(this.actions.length<32) this.actions.push(x);}
-  turn(yaw,pitch) {this.yaw=(this.yaw+yaw)%TAU; this.pitch=clamp(this.pitch+pitch,-1.55,1.55);}
+  turn(yaw,pitch) {if(this.rest)return; this.yaw=(this.yaw+yaw)%TAU; this.pitch=clamp(this.pitch+pitch,-1.55,1.55);}
   settleStepView(dt) {
     if(!this.stepLag) return;
     // Critically damped: catch up to the collision height without bobbing.
@@ -1749,11 +1821,21 @@ class Simulation {
   step(dt,keys) {
     this.settleStepView(dt);
     const p=this.p;
-    this.phase=(this.phase+dt/540)%1; this.w.clock+=dt;
+    if(!this.rest?.night)this.phase=(this.phase+dt/540)%1;
+    this.w.clock+=dt;
     this.turn((+keys.has("ArrowRight")-+keys.has("ArrowLeft"))*1.65*dt,
               (+keys.has("ArrowUp")-+keys.has("ArrowDown"))*1.35*dt);
     let jump=false;
     for(const action of this.actions) {
+      if(this.rest){
+        if(action==="helm"||action==="primary")this.rest.wantUp=true;
+        continue;
+      }
+      if(action==="view"){
+        this.shoulder=!this.shoulder;this.av.boom=null;
+        this.say(this.shoulder?"Over-the-shoulder view.":"First-person view.");
+        continue;
+      }
       if(action==="jump") jump=true;
       else if(action==="time") this.phase=(this.phase+2/24)%1;
       else if(action==="next") this.inv.next(1);
@@ -1769,7 +1851,10 @@ class Simulation {
     }
     if(this.boatTime+EPS>=1/60) {this.boatTime-=1/60; this.fleet.step(this,1/60,keys);}
     this.fish.step(dt);
-    if(p.driver) {p.swim=false; return;}
+    if(this.rest){avRestTick(this,dt);avMotion(this,dt,keys,0);return;}
+    if(p.driver){p.swim=false;avMotion(this,dt,keys,0);return;}
+    // Measure walking AFTER the fleet has carried the passenger.
+    const avOldX=p.x,avOldZ=p.z;
     const liquid=this.fleet.playSurface(p.x,p.y+.32,p.z);
     p.swim=!!liquid&&liquid.y>p.y+.34;
     if(jump&&p.ground&&!p.swim) p.vy=7.35;
@@ -1791,6 +1876,7 @@ class Simulation {
     p.ground=hit&&down;
     p.rider=p.ground?this.fleet.overlap(p.x,p.y-.023,p.z,RADIUS,BODY):null;
     if(hit) p.vy=0;
+    avMotion(this,dt,keys,Math.hypot(p.x-avOldX,p.z-avOldZ));
   }
 }
 
@@ -2228,8 +2314,12 @@ Simulation.prototype.edit=function(action) {
   if(action==="helm") return this.useFixture(solid);
   if(action==="launch") return this.launchOrMoor(solid);
 
-  if(action==="collect") {
+  if(action==="primary"||action==="collect") {
     const hit=this.target(cam);
+    if(action==="primary"&&hit?.id===B.BED&&!hit.ship){
+      if(this.p.driver)return this.say("Release the helm before using a bed.");
+      return this.useFixture(hit);
+    }
     if(!hit) return this.say("No item within reach.");
     const amount=hit.water||1;
     if(!inv.canAdd(hit.id,amount)) return this.say("That inventory stack is full.");
@@ -3674,6 +3764,7 @@ class Renderer {
     g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.enable(g.CULL_FACE);
     this.clouds=new CloudRenderer(this);
     this.fishDraw=new FishRenderer(this);
+    this.avatarDraw=new AvatarDraw(this);
     this.fires=new FireLights(this);this.hullMasks=new HullMasks(g);
   }
   makeOutline() {
@@ -3737,11 +3828,16 @@ class Renderer {
     g.uniform3fv(u.uSun,s.sun);g.uniform1f(u.uTwilight,s.twilight);g.uniform1f(u.uUnder,under);
     g.uniform1f(u.uCloudCover,this.clouds.cover);
   }
-  draw(sim,stream,cam,hit,distance,now) {
+  draw(sim,stream,cam,hit,distance,now,figures) {
     this.resize();
     const g=this.gl,w=this.canvas.width,h=this.canvas.height,aspect=w/h,tan=Math.tan(68*Math.PI/360);
     const ox=Math.floor(cam.x/CHUNK)*CHUNK,oz=Math.floor(cam.z/CHUNK)*CHUNK;
     const eye=[cam.x-ox,cam.y,cam.z-oz],sun=daylight(sim.phase);
+    const actors=figures.map(f=>{
+      const a=this.avatarDraw.packet(f.look,f.pose,ox,oz);
+      a.id=f.id;a.bounds=avWorldBounds(a);
+      return a;
+    });
     const water=sim.fleet.playSurface(cam.x,cam.y,cam.z);
     const under=water&&water.y>cam.y+.013?1:0;
     this.clouds.prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under);
@@ -3816,7 +3912,7 @@ class Renderer {
       }
       g.bindVertexArray(null);
     };
-    if(lights.length)this.fires.prepare(sim.w,sim.w.clock,fireCasts,ox,oz,draw);
+    if(lights.length)this.fires.prepare(sim.w,sim.w.clock,fireCasts,ox,oz,draw,actors);
     if(shadow) {
       g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,null);
       g.bindFramebuffer(g.FRAMEBUFFER,this.shadowFbo);
@@ -3824,6 +3920,8 @@ class Renderer {
       g.enable(g.POLYGON_OFFSET_FILL);g.polygonOffset(1.35,2);
       g.useProgram(this.depth.p);g.uniformMatrix4fv(this.depth.u.uVP,false,this.lvp);
       draw(this.depth,casts,true);
+      for(const a of actors)
+        if(visible(this.lfr,...a.bounds))this.avatarDraw.cast(a,this.lvp);
       g.disable(g.POLYGON_OFFSET_FILL);g.bindFramebuffer(g.FRAMEBUFFER,null);
     }
     g.viewport(0,0,w,h);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
@@ -3852,6 +3950,13 @@ class Renderer {
     g.uniform1i(u.uTiles,0);g.uniform1i(u.uShadow,1);
     draw(this.solid,solids,true);
     this.fishDraw.draw(sim,this,eye,ox,oz,sun,under,distance,shadow,sr);
+    for(const a of actors){
+      if(!visible(this.fr,...a.bounds))continue;
+      const owner=a.id===cam.avViewOwner;
+      const policy=owner?cam.avSelfDraw:"full",bodyOnly=policy==="body";
+      if(policy==="none"||(owner&&avLensInside(a,eye,bodyOnly)))continue;
+      this.avatarDraw.draw(a,eye,sun,under,distance,shadow,bodyOnly);
+    }
 
     if(liquids.length) {
       liquids.sort((a,b)=>b.sort-a.sort);
@@ -4070,7 +4175,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=4;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=5;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -4149,7 +4254,8 @@ function encodeGame(game) {
   for(const p of w.edits.values())for(const e of p.values())if(e.storage)chargeSave(budget,CHEST_SLOTS);
   const text=JSON.stringify({
     format:SAVE_FORMAT,version:SAVE_VERSION,
-    settings:{viewDistance:game.settings.viewDistance},
+    settings:{viewDistance:game.settings.viewDistance,view:s.shoulder?"shoulder":"first"},
+    character:avCopy(s.look),
     weather:s.weather.snapshot(),fish:s.fish.snapshot(),
     world:{...w.editSnapshot(),clock:w.clock},
     player:{x:p.x,y:p.y,z:p.z,vy:p.vy,ground:p.ground,swim:p.swim,
@@ -4251,7 +4357,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
@@ -4262,6 +4368,14 @@ function decodeGame(text) {
 
   const budget={left:SAVE_ENTRIES};
   const enhancements=readEnhancements(a,budget);
+  if(a.version>=5){
+    saveOK(avValid(a.character),"Invalid character or palette selection.");
+    saveOK(a.settings.view==="first"||a.settings.view==="shoulder","Invalid player view.");
+    enhancements.look=avCopy(a.character);
+    enhancements.shoulder=a.settings.view==="shoulder";
+  }else{
+    enhancements.look=avDefault();enhancements.shoulder=false;
+  }
   const solids=readGroups(w.solids,"solid edits",budget,e=>{
     const max=a.version<3?B.HELM:blocks.length-1;
     saveOK(saveObject(e)&&saveInt(e.base,0,max)&&saveInt(e.id,0,max)&&
@@ -4796,9 +4910,7 @@ Simulation.prototype.useFixture=function(hit){
   if(hit.ship||!this.bedUsable(hit)||this.p.swim||
     pointWet(this.w,this.p.x,this.p.y+.4,this.p.z))
     return this.say("You need a clear, dry, supported bed and a dry place to stand.");
-  if(this.phase>=6/24&&this.phase<18/24)return this.say("You can only sleep at night (18:00–06:00).");
-  this.phase=6.5/24;
-  this.say("You slept until 06:30.");
+  return avStartRest(this,hit);
 };
 Simulation.prototype.resolveChest=function(ref){
   if(!ref)return null;
@@ -4960,7 +5072,7 @@ class FireLights {
     list.sort((a,b)=>a.d-b.d||a.key.localeCompare(b.key));
     return this.lights=list.slice(0,2);
   }
-  prepare(world,clock,casters,ox,oz,draw){
+  prepare(world,clock,casters,ox,oz,draw,actors){
     const g=this.g,p=this.program,u=p.u;
     for(let i=0;i<this.lights.length;i++){
       const lamp=this.lights[i],slot=this.slots[i];
@@ -4969,12 +5081,23 @@ class FireLights {
       if(!slot.ok)continue;
       const list=casters.filter(d=>touchesFire(d,lamp));
       const snap=list.map(d=>[d.m,d.m.revision,d.x,d.y,d.z,d.c,d.s]);
-      const same=slot.key===lamp.key&&slot.world===world&&slot.ox===ox&&slot.oz===oz;
+      const near=actors.filter(a=>avHitsLamp(a.bounds,lamp.p,FIRE_RADIUS));
+      const oldActors=slot.actorSnap||[];
+      const same=slot.key===lamp.key&&slot.world===world&&slot.ox===ox&&
+        slot.oz===oz&&clock>=slot.at;
       const topology=same&&snap.length===slot.drawn.length&&snap.every((q,k)=>
         q[0]===slot.drawn[k][0]&&q[1]===slot.drawn[k][1]);
-      if(topology&&(snap.every((q,k)=>q.every((n,j)=>n===slot.drawn[k][j]))||
-         clock>=slot.at&&clock-slot.at<.067))continue;
+      const sameActors=near.length===oldActors.length&&near.every((a,k)=>
+        a.id===oldActors[k].id&&a.mesh===oldActors[k].mesh);
+      if(topology&&sameActors){
+        // Existing moving-shadow budget. A changed caster set (including
+        // an actor LEAVING the radius) bypasses this to clear stale shadows.
+        if(clock-slot.at<.067)continue;
+        if(snap.every((q,k)=>q.every((n,j)=>n===slot.drawn[k][j]))&&
+           near.every((a,k)=>avSameBones(a.bones,oldActors[k].bones)))continue;
+      }
       slot.key=lamp.key;slot.world=world;slot.ox=ox;slot.oz=oz;slot.drawn=snap;slot.at=clock;
+      slot.actorSnap=near.map(a=>({id:a.id,mesh:a.mesh,bones:a.bones.slice()}));
       g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,null);
       g.bindFramebuffer(g.FRAMEBUFFER,this.fbo);g.viewport(0,0,this.size,this.size);
       g.useProgram(p.p);g.uniform3fv(u.uSource,lamp.p);g.uniform1f(u.uRange,FIRE_RADIUS);
@@ -4983,8 +5106,12 @@ class FireLights {
           g.TEXTURE_CUBE_MAP_POSITIVE_X+f,slot.tex,0);
         g.clear(g.DEPTH_BUFFER_BIT);
         view(this.v,...CUBE_AXES[f],lamp.p);mul(this.vp,this.p,this.v);planes(this.fr,this.vp);
-        g.uniformMatrix4fv(u.uVP,false,this.vp);
+        // The previous face may have ended on the avatar program.
+        // Restore the voxel program BEFORE setting any of its uniforms.
+        g.useProgram(p.p);g.uniformMatrix4fv(u.uVP,false,this.vp);
         draw(p,list.filter(d=>visible(this.fr,d.x0,d.y0,d.z0,d.x1,d.y1,d.z1)),true);
+        for(const a of near)if(visible(this.fr,...a.bounds))
+          this.r.avatarDraw.castFire(a,this.vp,lamp.p,FIRE_RADIUS);
       }
     }
     g.bindFramebuffer(g.FRAMEBUFFER,null);
@@ -5000,6 +5127,725 @@ class FireLights {
     }
   }
 }
+// tidelands-patch: playable-pirates-and-rest-v1
+
+// Playable pirates. Coordinates below are WORLD units, not half-unit voxels.
+// In bind pose: +Y is up, -Z is the face, and the soles are at Y=0.
+const AV_CENTER=.87, AV_BONES=6, AV_COLORS=13;
+const AV_PREF="pirate-tidelands-character-v1";
+const AV_HAIR=[
+  ["Soft black","#292421"],["Dark brown","#493124"],["Chestnut","#714b32"],
+  ["Auburn","#894b32"],["Sandy blond","#b38e4c"],["Golden blond","#c6a34f"],
+  ["Ash brown","#817366"],["Silver","#b6b2a9"]
+];
+const AV_SKIN=[
+  ["Porcelain","#f0d4c0"],["Peach","#e7bb9a"],["Warm beige","#d2a17c"],
+  ["Olive tan","#b58c65"],["Copper","#a57655"],["Umber","#885c43"],
+  ["Deep brown","#694532"],["Ebony","#52392d"]
+];
+// Name, jacket, dress, sash/trim, denim. The first set is the sprite-inspired set.
+const AV_OUTFIT=[
+  ["Harbour","#784337","#40546a","#984d3b","#415e79"],
+  ["Navy","#394959","#374b60","#9a7757","#425b72"],
+  ["Olive","#616348","#666a4e","#8b6a4f","#495b68"],
+  ["Walnut","#725744","#715846","#a38160","#485d70"],
+  ["Muted rust","#895947","#855746","#665341","#455b71"],
+  ["Slate","#566369","#59676c","#8d7358","#45596c"]
+];
+function avDefault(sex="male"){
+  return {sex,hair:sex==="female"?5:1,skin:1,outfit:0};
+}
+function avValid(a){
+  const index=(n,list)=>Number.isInteger(n)&&n>=0&&n<list.length;
+  return !!a&&typeof a==="object"&&!Array.isArray(a)&&
+    (a.sex==="male"||a.sex==="female")&&index(a.hair,AV_HAIR)&&
+    index(a.skin,AV_SKIN)&&index(a.outfit,AV_OUTFIT);
+}
+function avCopy(a){return {sex:a.sex,hair:a.hair,skin:a.skin,outfit:a.outfit};}
+function avFresh(){
+  try{
+    const a=JSON.parse(localStorage.getItem(AV_PREF)||"null");
+    if(avValid(a))return avCopy(a);
+  }catch(_){}
+  return avDefault();
+}
+function avInit(s){
+  s.look=avFresh();s.shoulder=false;s.rest=null;
+  s.av={phase:0,walk:0,dive:0,diving:false,boom:null};
+}
+function avRGB(hex){
+  const v=parseInt(hex.slice(1),16);
+  return [(v>>16)/255,((v>>8)&255)/255,(v&255)/255];
+}
+function avPaint(a){
+  const outfit=AV_OUTFIT[a.outfit],skin=avRGB(AV_SKIN[a.skin][1]);
+  const cloth=avRGB(outfit[a.sex==="female"?2:1]);
+  // Skin, hair, coat/dress, shadow trim, linen, denim, leather, soles,
+  // brass, pupils, eye white, mouth, and woven sash.
+  return new Float32Array([
+    ...skin,...avRGB(AV_HAIR[a.hair][1]),...cloth,...cloth.map(v=>v*.72),
+    ...avRGB("#d9c7a3"),...avRGB(outfit[4]),...avRGB("#624734"),
+    ...avRGB("#3c302a"),...avRGB("#ba965b"),...avRGB("#292423"),
+    ...avRGB("#ebe3cf"),...skin.map((v,i)=>v*[.77,.54,.50][i]),...avRGB(outfit[3])
+  ]);
+}
+
+// tidelands-patch: world-avatar-shadows-and-dress-fit-v2
+// Dress-specific visible leg and garment profiles, in bind space.
+const AV_DRESS_PIVOT=0.445,AV_DRESS_MAX_SWING=0.9315;
+const AV_DRESS_LEG=[[0.16,0.071,0.075],[0.31,0.07,0.07],[0.39,0.065,0.062],[0.448,0.057,0.05],[0.52,0.039,0.037]];
+const AV_DRESS_SKIRT=[[0.425,0.249,0.19],[0.451,0.246,0.186],[0.485,0.239,0.176],[0.61,0.216,0.156],[0.685,0.198,0.142],[0.72,0.185,0.132],[0.765,0.153,0.108],[0.807,0.148,0.103]];
+
+function avMesh(sex){
+  const female=sex==="female",out=[];
+  const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+  function tri(b,k,a,c,d,na,nc,nd){
+    const n=cross(sub(c,a),sub(d,a));
+    if(dot(n,n)<1e-16)return;
+    const v=(p,q)=>out.push(...p,...q,b,k);
+    v(a,na);
+    if(dot(n,na)+dot(n,nc)+dot(n,nd)>=0){v(c,nc);v(d,nd);}
+    else{v(d,nd);v(c,nc);}
+  }
+  function flat(b,k,a,c,d,e,away){
+    let n=cross(sub(c,a),sub(d,a));
+    if(dot(n,n)<1e-16)return;
+    n=unit(n);if(dot(n,away)<0)n=n.map(t=>-t);
+    tri(b,k,a,c,d,n,n,n);tri(b,k,a,d,e,n,n,n);
+  }
+  // Each ring is [height, horizontal radius, depth radius, center X, center Z].
+  function loft(b,k,rings,count=12,lowerBand=null){
+    const point=(r,i)=>{
+      const a=TAU*i/count;
+      return [(r[3]||0)+r[1]*Math.sin(a),r[0],(r[4]||0)-r[2]*Math.cos(a)];
+    };
+    for(let j=0;j<rings.length-1;j++)for(let i=0;i<count;i++){
+      const r=rings[j],s=rings[j+1],a=TAU*(i+.5)/count;
+      flat(b,j===0&&lowerBand!==null?lowerBand:k,point(r,i),point(r,i+1),point(s,i+1),point(s,i),
+        [Math.sin(a),0,-Math.cos(a)]);
+    }
+    for(const end of [0,rings.length-1]){
+      const r=rings[end],p=[r[3]||0,r[0],r[4]||0],n=[0,end?1:-1,0];
+      const cap=end===0&&lowerBand!==null?lowerBand:k;
+      for(let i=0;i<count;i++)tri(b,cap,p,point(r,i),point(r,i+1),n,n,n);
+    }
+  }
+  function oval(b,k,x,y,z,rx,ry,rz,rows=7,cols=12,hem=null){
+    function point(j,i){
+      const a=TAU*i/cols,phi=(hem?hem(a):Math.PI)*j/rows;
+      const t=Math.sin(phi),u=t*Math.sin(a),v=Math.cos(phi),w=-t*Math.cos(a);
+      return [[x+rx*u,y+ry*v,z+rz*w],unit([u/rx,v/ry,w/rz])];
+    }
+    for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
+      const [a,na]=point(j,i),[c,nc]=point(j+1,i);
+      const [d,nd]=point(j+1,i+1),[e,ne]=point(j,i+1);
+      tri(b,k,a,c,d,na,nc,nd);tri(b,k,a,d,e,na,nd,ne);
+    }
+  }
+  function box(b,k,x,y,z,w,h,l){
+    for(let f=0;f<6;f++){
+      const a=FACE[f],p=[];
+      for(let j=0;j<12;j+=3)p.push([x+(a[j]-.5)*w,y+(a[j+1]-.5)*h,z+(a[j+2]-.5)*l]);
+      flat(b,k,...p,ADJ[f]);
+    }
+  }
+
+  // Rigid joints: 0 trunk, 1 head, 2/3 arms, 4/5 legs.
+  for(const side of [-1,1]){
+    const leg=side<0?4:5,x=.100*side;
+    if(female){
+      // The covered thigh is garment geometry. Give the visible shin a
+      // tapered, closed end safely inside the skirt instead of a hip-height cap.
+      loft(leg,0,AV_DRESS_LEG.map(([y,rx,rz])=>[y,rx,rz,x]));
+    }else{
+      loft(leg,5,[
+        [.16,.071,.075,x],[.31,.070,.070,x],[.48,.078,.083,x],[.72,.085,.092,x]
+      ]);
+    }
+    loft(leg,7,[[.008,.084,.126,x,-.031],[.045,.087,.129,x,-.031]]);
+    loft(leg,6,[[.043,.085,.127,x,-.030],[.108,.082,.104,x,-.016],
+      [.160,.072,.077,x],[female?.28:.211,.078,.080,x]]);
+    const cuff=female?.267:.201;
+    loft(leg,7,[[cuff-.014,.080,.083,x],[cuff+.012,.080,.083,x]]);
+  }
+
+  if(female){
+    // Flared skirt, a darker hem, fitted bodice, and a woven waist sash.
+    loft(0,2,AV_DRESS_SKIRT,12,3);
+    loft(0,2,[[.765,.154,.108],[.90,.151,.110],[1.07,.185,.132],[1.171,.161,.107]]);
+    loft(0,12,[[.764,.157,.112],[.814,.156,.113]]);
+    box(0,8,0,.79,-.114,.047,.026,.012);
+  }else{
+    loft(0,5,[[.623,.161,.102],[.767,.170,.108]]);
+    loft(0,2,[[.688,.185,.121],[.78,.180,.120],[1.064,.199,.132],[1.172,.166,.110]]);
+    box(0,4,0,.997,-.123,.096,.295,.029);
+    for(const side of [-1,1]){
+      box(0,3,side*.057,1.007,-.130,.021,.287,.020);
+      for(const y of [.929,1.014])oval(0,8,side*.080,y,-.119,.010,.010,.008,4,8);
+    }
+    loft(0,6,[[.750,.186,.126],[.794,.184,.125]]);
+    box(0,8,0,.773,-.128,.052,.032,.014);
+  }
+
+  loft(0,0,[[1.144,.082,.076],[1.32,.079,.073]]);
+  loft(0,female?12:3,[[1.145,.131,.093],[1.191,.096,.080]]);
+  for(const side of [-1,1]){
+    const arm=side<0?2:3,x=side*.224;
+    oval(arm,0,x*1.055,.782,-.013,.049,.068,.053);
+    if(female){
+      loft(arm,0,[[.80,.047,.048,x*1.055,-.007],[1.085,.052,.056,x]]);
+      loft(arm,2,[[1.022,.059,.068,x],[1.123,.070,.082,x],[1.172,.055,.063,x*.95]]);
+      loft(arm,3,[[1.019,.061,.070,x],[1.041,.061,.071,x]]);
+    }else{
+      loft(arm,2,[[.834,.056,.061,x*1.055],[1.106,.068,.077,x],
+        [1.171,.056,.065,x*.95]]);
+      loft(arm,3,[[.828,.058,.064,x*1.055],[.861,.059,.066,x*1.05]]);
+    }
+  }
+
+  // Head and features. Hair is an overlapping continuous scalp surface,
+  // not scattered tufts or a top-only disc.
+  oval(1,0,0,1.478,0,.221,.238,.187,11,20);
+  for(const side of [-1,1]){
+    oval(1,0,side*.205,1.461,.002,.033,.051,.033);
+    oval(1,10,side*.078,1.490,-.173,.035,.029,.015);
+    oval(1,9,side*.077,1.489,-.185,.020,.022,.010);
+    oval(1,10,side*.077-.005,1.497,-.194,.005,.006,.003,4,7);
+    box(1,1,side*.081,1.539,-.171,.057,.012,.015);
+  }
+  oval(1,0,0,1.453,-.184,.031,.033,.030);
+  oval(1,11,0,1.408,-.178,.032,.009,.008,5,10);
+  oval(1,1,0,1.491,.004,.237,.254,.210,11,28,a=>{
+    const face=smooth(.17,.83,Math.cos(a));
+    const fringe=1.23+.095*Math.sin(a+.18)+.035*Math.sin(3*a);
+    return lerp(female?2.51:2.25,fringe,face);
+  });
+  if(female){
+    oval(1,1,0,1.376,.088,.204,.211,.146,9,16);
+    for(const side of [-1,1])
+      oval(1,1,side*.184,1.395,.003,.050,.157,.098,8,12);
+    oval(1,1,-.072,1.594,-.142,.113,.055,.059);
+  }else{
+    oval(1,1,-.071,1.593,-.143,.116,.052,.060);
+    oval(1,1,.081,1.608,-.132,.093,.044,.055);
+  }
+  return new Float32Array(out);
+}
+
+// Yaw uses the game's convention: zero faces -Z; positive yaw turns to +X.
+// Matrix order: yaw, local pitch, local roll (column vectors).
+function avMatrix(x,y,z,yaw=0,pitch=0,roll=0){
+  const c=Math.cos(yaw),s=Math.sin(yaw),a=Math.cos(pitch),b=Math.sin(pitch);
+  const k=Math.cos(roll),l=Math.sin(roll);
+  return new Float32Array([
+    c*k-s*b*l,a*l,s*k+c*b*l,0,
+    -c*l-s*b*k,a*k,-s*l+c*b*k,0,
+    -s*a,-b,c*a,0, x,y,z,1
+  ]);
+}
+function avPivot(m,x,y,z){
+  for(let i=0;i<3;i++)m[12+i]-=m[i]*x+m[4+i]*y+m[8+i]*z;
+  return m;
+}
+function avMotion(s,dt,keys,travel){
+  const a=s.av,p=s.p;
+  const walk=!s.rest&&!p.driver&&!p.swim&&p.ground?clamp(travel/(dt*4.45),0,1.35):0;
+  a.walk=lerp(a.walk,walk,1-Math.exp(-dt*13));
+  if(walk>.015)a.phase=(a.phase+travel*4.65*(keys.has("KeyS")?-1:1))%TAU;
+  if(!p.swim||p.driver||s.rest||keys.has("Space"))a.diving=false;
+  else if(keys.has("KeyC"))a.diving=true;
+  else if(!pointWet(s.w,p.x,p.y+EYE-.10,p.z))a.diving=false;
+  a.dive=lerp(a.dive,+a.diving,1-Math.exp(-dt*9));
+}
+function avFigure(s){
+  const p=s.p,a=s.av,r=s.rest;
+  if(r){
+    const t=ease(clamp(r.blend,0,1)),angle=t*Math.PI*.5,b=r.bed;
+    const src=r.leaving?r.exit:r.from;
+    const yaw=s.yaw+Math.atan2(Math.sin(b.yaw-s.yaw),Math.cos(b.yaw-s.yaw))*t;
+    return {p:[lerp(src[0],b.x,t),
+      lerp(src[1],b.top,t)+AV_CENTER*Math.cos(angle)+.248*Math.sin(angle),
+      lerp(src[2],b.z,t)],yaw,lean:angle,gait:0,head:0,stroke:0,swim:0,helm:0};
+  }
+  const bob=!p.driver&&!p.swim?.017*Math.abs(Math.sin(a.phase))*a.walk:0;
+  return {p:[p.x,p.y+AV_CENTER+bob,p.z],yaw:s.yaw,lean:-a.dive*Math.PI*.5,
+    gait:Math.sin(a.phase)*a.walk,head:clamp(s.pitch,-.65,.65)*.35*(1-a.dive),
+    stroke:Math.sin(s.w.clock*5.1),swim:p.swim?1:0,helm:p.driver?1:0};
+}
+const AV_VS=`#version 300 es
+layout(location=0) in vec3 aP;
+layout(location=1) in vec3 aN;
+layout(location=2) in vec2 aTag;
+uniform mat4 uVP,uBones[6];
+uniform vec3 uPaint[13];
+out vec3 vP,vN,vC;
+void main(){
+  mat4 m=uBones[int(aTag.x+.5)];
+  vec4 p=m*vec4(aP,1.);
+  vP=p.xyz;vN=mat3(m)*aN;vC=uPaint[int(aTag.y+.5)];
+  gl_Position=uVP*p;
+}`;
+const AV_PRE_FS=`#version 300 es
+precision highp float;
+in vec3 vP,vN,vC;
+out vec4 color;
+void main(){
+  vec3 n=normalize(vN);
+  float key=max(0.,dot(n,normalize(vec3(-.48,.73,-.68))));
+  float rim=max(0.,dot(n,normalize(vec3(.7,.45,.4))));
+  color=vec4(vC*(.73+.29*key+.08*n.y)+vC*rim*.08,1.);
+}`;
+const AV_FS=`#version 300 es
+precision highp float;
+in vec3 vP,vN,vC;
+out vec4 color;
+uniform vec3 uEye,uLight,uDirect,uAmbient;
+uniform float uFog,uAvShade;
+uniform mat4 uLightVP;
+uniform highp sampler2D uShadow;
+${ATM}
+${CLOUD_RECEIVE}
+${FIRE_RECEIVE}
+void main(){
+  vec3 d=vP-uEye,n=normalize(vN);
+  float dist=length(d.xz),ndl=max(0.,dot(n,uLight)),shade=1.;
+  if(dist>=uFog)discard;
+  if(uAvShade>.001&&ndl>0.){
+    vec3 q=(uLightVP*vec4(vP+n*.012,1.)).xyz*.5+.5;
+    if(all(greaterThan(q,vec3(.001)))&&all(lessThan(q,vec3(.999))))
+      shade=mix(1.,step(q.z-.00032,texture(uShadow,q.xy).r),uAvShade);
+  }
+  vec3 col=vC*(uAmbient*(.88+.11*n.y)+
+    uDirect*ndl*shade*cloudShadowAt(vP)+fireLight(vP,n));
+  col=mix(col,col*vec3(.57,.89,.94),uUnder);
+  float fog=max(smoothstep(.58*uFog,uFog,dist),uUnder*smoothstep(1.4,20.,length(d)));
+  color=vec4(mix(col,cloudFogColor(normalize(d)),fog),1.);
+}`;
+
+
+// World actors are not camera attachments. IDs are stable across frames;
+// a view may suppress its OWNER'S color draw, never its shadow draw.
+const AV_LOCAL_OWNER=Symbol("local pirate");
+const AV_TEST_OWNER=Symbol("render-only second pirate");
+const AV_TEST_ENABLED=new URLSearchParams(location.search).get("avatarTest")==="1";
+const avTestBySession=new WeakMap();
+
+function avForOwner(cam,selfDraw){
+  cam.avViewOwner=AV_LOCAL_OWNER;
+  cam.avSelfDraw=selfDraw;
+  return cam;
+}
+
+function avFirstEye(s,aim){
+  // At level gaze retain the original eye exactly. When looking down, bring
+  // the display eye a little toward the face instead of looking down the
+  // center of the spine. This does NOT move the player or the interaction ray.
+  const lead=.22*smooth(.30,1.08,-s.pitch)*(1-s.av.dive);
+  if(lead<.0001)return avForOwner(aim,"body");
+
+  const fx=aim.r[2],fz=-aim.r[0];
+  const point=t=>[aim.x+fx*t,aim.y,aim.z+fz*t];
+  if(avBlocked(s,point(0)))return avForOwner(aim,"body");
+  let safe=0;
+  for(let j=1;j<=4;j++){
+    let hi=lead*j/4;
+    if(avBlocked(s,point(hi))){
+      for(let k=0;k<4;k++){
+        const mid=(safe+hi)*.5;
+        if(avBlocked(s,point(mid)))hi=mid;else safe=mid;
+      }
+      break;
+    }
+    safe=hi;
+  }
+  if(safe<.001)return avForOwner(aim,"body");
+  return avForOwner({...aim,x:aim.x+fx*safe,z:aim.z+fz*safe},"body");
+}
+
+// Optional visual test only: append ?avatarTest=1 to the URL. Place one
+// stationary observer on a dry, supported spot in front of the starting
+// player. No collider, interactions, network traffic, or save records.
+function avMakeTestActor(s){
+  const p=s.p,sn=Math.sin(s.yaw),cs=Math.cos(s.yaw);
+  const floor=Math.round(p.y/EDGE)*EDGE+3*EPS;
+  for(const ahead of [2.65,2.05,3.25])for(const side of [.82,-.82,0]){
+    const x=p.x+sn*ahead+cs*side,z=p.z-cs*ahead+sn*side;
+    for(const dy of [0,1,-1,2,-2]){
+      const y=floor+dy*EDGE;
+      if(!avStandOK(s,[x,y,z]))continue;
+      const look=avDefault(s.look.sex==="male"?"female":"male");
+      look.outfit=2;look.skin=4;
+      return {id:AV_TEST_OWNER,look,pose:{p:[x,y+AV_CENTER,z],
+        yaw:s.yaw+Math.PI,lean:0,gait:.18,head:0,stroke:0,swim:0,helm:0}};
+    }
+  }
+  return null;
+}
+function avWorldFigures(s,localPose){
+  const figures=[{id:AV_LOCAL_OWNER,look:s.look,pose:localPose}];
+  // Future network players can supply their own {id, look, pose} here.
+  // Their own choice of first/third person is irrelevant to this renderer.
+  if(AV_TEST_ENABLED){
+    if(!avTestBySession.has(s))avTestBySession.set(s,avMakeTestActor(s));
+    const other=avTestBySession.get(s);
+    if(other)figures.push(other);
+  }
+  return figures;
+}
+
+// Metadata computed ONCE per mesh upload. First-person ranges use the same
+// VBO; no second headless mesh and no global visibility changes.
+function avDescribeMesh(data){
+  const boxes=Array.from({length:AV_BONES},
+    ()=>[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity]);
+  const bodyRanges=[];
+  const n=data.length/8;
+  let first=-1;
+  for(let v=0;v<n;v+=3){
+    const off=v*8,bone=data[off+6]|0,material=data[off+7]|0;
+    // Bone 1 owns the whole head, hair, ears and facial features.
+    // The skin-colored trunk loft is the neck; omit its exposed end cap too.
+    const body=bone!==1&&!(bone===0&&material===0);
+    if(body&&first<0)first=v;
+    if(!body&&first>=0){bodyRanges.push([first,v-first]);first=-1;}
+    for(let j=0;j<3;j++){
+      const i=off+j*8,box=boxes[data[i+6]|0];
+      for(let k=0;k<3;k++){
+        box[k]=Math.min(box[k],data[i+k]);
+        box[k+3]=Math.max(box[k+3],data[i+k]);
+      }
+    }
+  }
+  if(first>=0)bodyRanges.push([first,n-first]);
+  const boneBoxes=boxes.map(b=>b[0]===Infinity?null:[
+    (b[0]+b[3])*.5,(b[1]+b[4])*.5,(b[2]+b[5])*.5,
+    (b[3]-b[0])*.5,(b[4]-b[1])*.5,(b[5]-b[2])*.5
+  ]);
+  return {bodyRanges,boneBoxes};
+}
+
+// Tight conservative AABB of the posed figure. Bone transforms, camera and
+// lights all use the SAME frame-relative X/Z origin. Works lying flat, too.
+function avWorldBounds(a){
+  const out=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity],m=a.bones;
+  a.mesh.boneBoxes.forEach((b,i)=>{
+    if(!b)return;
+    const j=i*16;
+    for(let k=0;k<3;k++){
+      const v=m[j+k],w=m[j+4+k],u=m[j+8+k];
+      const center=m[j+12+k]+v*b[0]+w*b[1]+u*b[2];
+      const extent=Math.abs(v)*b[3]+Math.abs(w)*b[4]+Math.abs(u)*b[5]+.003;
+      out[k]=Math.min(out[k],center-extent);
+      out[k+3]=Math.max(out[k+3],center+extent);
+    }
+  });
+  return out;
+}
+
+// Additional guard for an exceptionally tight boom, a low ceiling, or
+// step-view smoothing. Only used for the owner in the color pass.
+function avLensInside(a,eye,bodyOnly){
+  const m=a.bones,pad=.065;
+  return a.mesh.boneBoxes.some((b,i)=>{
+    if(!b||(bodyOnly&&i===1))return false;
+    const j=i*16,dx=eye[0]-m[j+12],dy=eye[1]-m[j+13],dz=eye[2]-m[j+14];
+    // Inverse of a rigid bone transform: transpose its rotation.
+    for(let k=0;k<3;k++){
+      const h=j+k*4,local=m[h]*dx+m[h+1]*dy+m[h+2]*dz;
+      if(Math.abs(local-b[k])>b[k+3]+pad)return false;
+    }
+    return true;
+  });
+}
+
+function avHitsLamp(bounds,p,r){
+  let d2=0;
+  for(let i=0;i<3;i++){
+    const gap=Math.max(0,bounds[i]-p[i],p[i]-bounds[i+3]);
+    d2+=gap*gap;
+  }
+  return d2<=r*r;
+}
+function avSameBones(a,b){
+  if(a.length!==b.length)return false;
+  for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;
+  return true;
+}
+
+// Campfire cubemaps store normalized RADIAL distance, not the projected
+// depth used by the sun/moon map. Use skinned vP from AV_VS, not the
+// voxel-specific fire shader (which expects tile attributes and voxel scale).
+const AV_FIRE_CASTER_FS=`#version 300 es
+precision highp float;
+in vec3 vP;
+uniform vec3 uSource;
+uniform float uRange;
+void main(){
+  gl_FragDepth=min(1.,length(vP-uSource)/uRange);
+}`;
+
+
+class AvatarDraw{
+  constructor(r){
+    this.r=r;const g=this.g=r.gl;
+    const base="uVP uBones[0] uPaint[0]";
+    this.main=program(g,AV_VS,AV_FS,base+" "+ATM_UNIFORMS+" "+CLOUD_RECEIVER_UNIFORMS+
+      " "+FIRE_LIGHT_UNIFORMS+" uEye uLight uDirect uAmbient uFog uAvShade uLightVP uShadow");
+    this.preview=program(g,AV_VS,AV_PRE_FS,base);
+    this.depth=program(g,AV_VS,DEPTH_FS,"uVP uBones[0]");
+    this.fireDepth=program(g,AV_VS,AV_FIRE_CASTER_FS,"uVP uBones[0] uSource uRange");
+    this.meshes=new Map();
+  }
+  mesh(sex){
+    if(this.meshes.has(sex))return this.meshes.get(sex);
+    const g=this.g,data=avMesh(sex),vao=g.createVertexArray(),buf=g.createBuffer();
+    g.bindVertexArray(vao);g.bindBuffer(g.ARRAY_BUFFER,buf);
+    g.bufferData(g.ARRAY_BUFFER,data,g.STATIC_DRAW);
+    for(const [i,n,offset] of [[0,3,0],[1,3,12],[2,2,24]]){
+      g.enableVertexAttribArray(i);g.vertexAttribPointer(i,n,g.FLOAT,false,32,offset);
+    }
+    g.bindVertexArray(null);
+    const m={vao,buf,n:data.length/8,...avDescribeMesh(data)};
+    this.meshes.set(sex,m);return m;
+  }
+  packet(look,f,ox,oz){
+    const root=avPivot(avMatrix(f.p[0]-ox,f.p[1],f.p[2]-oz,f.yaw,f.lean),0,AV_CENTER,0);
+    const bones=new Float32Array(16*AV_BONES);bones.set(root);
+    const joint=(i,x,y,z,pitch,roll=0)=>{
+      const local=avPivot(avMatrix(x,y,z,0,pitch,roll),x,y,z);
+      mul(bones.subarray(i*16,(i+1)*16),root,local);
+    };
+    joint(1,0,1.265,0,f.head);
+    for(const side of [-1,1]){
+      const leg=side<0?4:5,arm=side<0?2:3,w=f.gait*side;
+      const swing=w*.69+f.swim*f.stroke*side*.20;
+      const dressed=look.sex==="female";
+      // Only the exposed limb under the dress gets a near-hem pivot.
+      // Clamp a transient run + swim blend to the ordinary full run range.
+      joint(leg,.100*side,dressed?AV_DRESS_PIVOT:.686,0,
+        dressed?clamp(swing,-AV_DRESS_MAX_SWING,AV_DRESS_MAX_SWING):swing);
+      joint(arm,.215*side,1.153,0,-w*.64+f.helm*.88+
+        f.swim*(.72+side*f.stroke*.57),side*(.032+f.swim*.20));
+    }
+    const key=[look.sex,look.hair,look.skin,look.outfit].join("/");
+    if(key!==this.paintKey){this.paintKey=key;this.colors=avPaint(look);}
+    return {mesh:this.mesh(look.sex),bones,colors:this.colors};
+  }
+  issue(p,a,vp,paint,bodyOnly=false){
+    const g=this.g,u=p.u;
+    g.uniformMatrix4fv(u.uVP,false,vp);
+    g.uniformMatrix4fv(u["uBones[0]"],false,a.bones);
+    if(paint)g.uniform3fv(u["uPaint[0]"],a.colors);
+    g.bindVertexArray(a.mesh.vao);
+    if(bodyOnly){
+      for(const [first,count] of a.mesh.bodyRanges)
+        g.drawArrays(g.TRIANGLES,first,count);
+    }else g.drawArrays(g.TRIANGLES,0,a.mesh.n);
+    g.bindVertexArray(null);
+  }
+  cast(a,vp){
+    this.g.useProgram(this.depth.p);this.issue(this.depth,a,vp,false);
+  }
+  castFire(a,vp,source,range){
+    const g=this.g,p=this.fireDepth;
+    g.useProgram(p.p);
+    g.uniform3fv(p.u.uSource,source);g.uniform1f(p.u.uRange,range);
+    this.issue(p,a,vp,false); // full mesh, including the owner's head
+  }
+  draw(a,eye,sun,under,distance,shadow,bodyOnly=false){
+    const g=this.g,p=this.main,u=p.u,r=this.r;
+    g.useProgram(p.p);r.atmosphere(p,sun,under);r.clouds.bind(p);r.fires.bind(p);
+    g.uniform3fv(u.uEye,eye);g.uniform3fv(u.uLight,sun.light);
+    g.uniform3fv(u.uDirect,sun.direct);g.uniform3fv(u.uAmbient,sun.ambient);
+    g.uniform1f(u.uFog,distance-1);g.uniform1f(u.uAvShade,shadow?sun.shadow:0);
+    g.uniformMatrix4fv(u.uLightVP,false,r.lvp);
+    g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,r.shadowTex);g.uniform1i(u.uShadow,1);
+    this.issue(p,a,r.vp,true,bodyOnly);
+  }
+  portrait(c,w,h,look,yaw,gait){
+    // Use the SAME context, geometry, joint transforms and colors. Copy this
+    // small synchronous pass to the dialog before the ordinary world draw.
+    const g=this.g,r=this.r,ctx=c.getContext("2d");if(!ctx)return;
+    if(c.width!==w||c.height!==h){c.width=w;c.height=h;}
+    const dist=Math.max(2.9,1.35*h/w),eye=[0,1.03,-dist];
+    const f=unit([0,.88-eye[1],dist]),right=unit(cross(f,[0,1,0])),up=cross(right,f);
+    const v=mat(),p=mat(),vp=mat();
+    view(v,right,up,f.map(n=>-n),eye);perspective(p,.354,w/h,.05,32);mul(vp,p,v);
+    const a=this.packet(look,{p:[0,AV_CENTER,0],yaw,lean:0,
+      gait,head:0,swim:0,stroke:0,helm:0},0,0);
+    g.bindFramebuffer(g.FRAMEBUFFER,null);
+    g.viewport(0,0,w,h);g.enable(g.SCISSOR_TEST);g.scissor(0,0,w,h);
+    try{
+      g.disable(g.BLEND);g.enable(g.DEPTH_TEST);g.enable(g.CULL_FACE);g.depthMask(true);
+      g.clearColor(.145,.198,.204,1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
+      g.useProgram(this.preview.p);this.issue(this.preview,a,vp,true);
+      ctx.drawImage(r.canvas,0,r.canvas.height-h,w,h,0,0,w,h);
+    }finally{
+      g.disable(g.SCISSOR_TEST);g.viewport(0,0,r.canvas.width,r.canvas.height);
+      g.clearColor(.05,.08,.11,1);
+    }
+  }
+}
+
+// Beds remain fixed world fixtures. Their final length row is the pillow.
+function avBedInfo(s,hit){
+  const a=bedAnchor(s.w,hit.x,hit.y,hit.z);
+  const r0=a?a[3]:BED_HEAD.indexOf(placementBow(s.yaw));
+  for(const r of a?[r0]:[r0,(r0+1)&3]){
+    const [ax,y,az]=a||[hit.x,hit.y,hit.z];
+    const [dx,dz]=a?orient((BED_WIDTH-1)/2,(BED_LENGTH-1)/2,r):[0,0];
+    const x=(ax+.5+dx)*EDGE,z=(az+.5+dz)*EDGE,top=(y+1)*EDGE;
+    const [hx,hz]=orient(0,1,r);
+    let clear=true;
+    // Also check the actual lying volume for old single-cell beds. Don't
+    // write seven new blocks into somebody's old build to "upgrade" it.
+    for(const u of [-.25,.25])for(const v of [-.75,-.25,.25,.75]){
+      const q=x+hz*u+hx*v,t=z-hx*u+hz*v,yy=top+.002;
+      if(s.w.square(q,yy,t,.248,.495)||s.fleet.overlap(q,yy,t,.248,.495)||
+         pointWet(s.w,q,yy+.02,t))clear=false;
+    }
+    if(clear)return {x,z,top,hx,hz,yaw:Math.atan2(-hx,hz)};
+  }
+  return null;
+}
+function avStandOK(s,p){
+  const [x,y,z]=p;
+  return !!s.w.id(voxel(x),voxel(y-.035),voxel(z))&&
+    !s.box(x,y,z)&&!pointWet(s.w,x,y+.14,z)&&!pointWet(s.w,x,y+.41,z);
+}
+function avStandSpot(s,b,from){
+  if(avStandOK(s,from))return from.slice();
+  const spots=[];
+  function add(u,v){
+    for(const dy of [-1,0,-2,1]){
+      const p=[b.x+b.hz*u+b.hx*v,b.top+dy*EDGE+3*EPS,b.z-b.hx*u+b.hz*v];
+      if(avStandOK(s,p))spots.push(p);
+    }
+  }
+  for(const sign of [-1,1]){
+    for(const v of [-.48,0,.48])add(sign*.84,v);
+    add(0,sign*1.34);
+  }
+  if(!spots.length)add(0,0);
+  const d=p=>(p[0]-from[0])**2+(p[1]-from[1])**2+(p[2]-from[2])**2;
+  return spots.sort((a,c)=>d(a)-d(c))[0]||null;
+}
+function avStartRest(s,hit){
+  if(s.rest)return;
+  const bed=avBedInfo(s,hit);
+  if(!bed)return s.say("Not enough clear, dry space to lie down. An old bed can be picked up and re-placed.");
+  const p=s.p,from=[p.x,p.y,p.z],exit=avStandSpot(s,bed,from);
+  if(!exit)return s.say("Leave a safe, supported place to stand beside the bed.");
+  const night=s.phase<6/24||s.phase>=18/24;
+  s.rest={bed,from,exit,hit:{x:hit.x,y:hit.y,z:hit.z,id:B.BED},
+    night,start:s.phase,advance:(6.5/24-s.phase+1)%1,time:0,blend:0,
+    wantUp:false,leaving:false,finished:false,check:0};
+  // The rest pose is anchored to the mattress. Reserve its checked get-up
+  // position with the ordinary upright collider while movement is suspended.
+  // Thus even a mid-rest checkpoint contains a valid AWAKE player position.
+  [p.x,p.y,p.z]=exit;p.vy=0;p.ground=true;p.swim=false;p.rider=p.driver=p.seat=null;
+  s.stepLag=s.stepLagVelocity=0;s.av.boom=null;s.av.diving=false;s.av.dive=s.av.walk=0;
+  s.actions.length=0;
+  s.say(night?"Settling down until 06:30. Click or press F to rise early.":
+    "Resting on the bed. Click or press F to get up.");
+}
+function avRestTick(s,dt){
+  const r=s.rest;if(!r)return;
+  r.check-=dt;
+  if(r.check<=0){
+    r.check=.20;
+    if(!s.bedUsable(r.hit)||pointWet(s.w,s.p.x,s.p.y+.38,s.p.z))r.wantUp=true;
+  }
+  if(r.leaving){
+    r.blend=Math.max(0,r.blend-dt/.42);
+    if(!r.blend){
+      s.rest=null;s.av.boom=null;s.p.vy=0;
+      s.say(r.finished?"You slept until 06:30.":"Back on your feet.");
+    }
+    return;
+  }
+  r.blend=Math.min(1,r.blend+dt/.42);
+  if(r.blend<1)return;
+  if(r.wantUp){r.leaving=true;return;}
+  if(r.night){
+    r.time=Math.min(4,r.time+dt);
+    s.phase=(r.start+r.advance*ease(r.time/4))%1;
+    if(r.time>=4){s.phase=6.5/24;r.finished=r.leaving=true;}
+  }
+}
+
+function avLookAt(p,aim){
+  const f=unit(aim.map((v,i)=>v-p[i]));
+  const right=Math.hypot(f[0],f[2])>.00001?unit(cross(f,[0,1,0])):[1,0,0];
+  return {x:p[0],y:p[1],z:p[2],f,r:right,u:cross(right,f)};
+}
+function avBlocked(s,p){
+  const r=.135;
+  return !!(s.w.square(p[0],p[1]-r,p[2],r,r*2)||
+    s.fleet.overlap(p[0],p[1]-r,p[2],r,r*2));
+}
+function avBoom(s,base,delta,dt){
+  const len=Math.hypot(...delta),dir=delta.map(v=>v/len);
+  const at=t=>base.map((v,i)=>v+dir[i]*t);
+  let safe=0;
+  if(!avBlocked(s,base)){
+    // Sweep a camera-sized volume (not just a center ray). Include the
+    // current vessel: a mast or sail can be between the camera and player.
+    const count=Math.ceil(len/.105);
+    for(let j=1;j<=count;j++){
+      let t=len*j/count;
+      if(avBlocked(s,at(t))){
+        for(let k=0;k<5;k++){
+          const m=(t+safe)*.5;
+          if(avBlocked(s,at(m)))t=m;else safe=m;
+        }
+        break;
+      }
+      safe=t;
+    }
+  }
+  const old=s.av.boom;
+  s.av.boom=old===null||safe<old?safe:lerp(old,safe,1-Math.exp(-dt*9));
+  return {p:at(s.av.boom),length:s.av.boom};
+}
+function avDisplayCamera(s,aim,dt,fig){
+  if(!s.shoulder&&!s.rest){s.av.boom=null;return avFirstEye(s,aim);}
+  if(s.rest){
+    const b=s.rest.bed,base=fig.p;
+    const side=((s.rest.from[0]-b.x)*b.hz-(s.rest.from[2]-b.z)*b.hx)>=0?1:-1;
+    const boom=avBoom(s,base,[side*b.hz*1.95-b.hx*.33,1.23,-side*b.hx*1.95-b.hz*.33],dt);
+    if(boom.length<.52){
+      // No room for a bedside shot: look from the mattress, not through a wall.
+      const head=[base[0]+b.hx*.59,base[1]+.025,base[2]+b.hz*.59];
+      const p=avBlocked(s,head)?base:head;
+      return avForOwner(avLookAt(p,[p[0]-b.hx,p[1]+.24,p[2]-b.hz]),"none");
+    }
+    return avForOwner(avLookAt(boom.p,base),"full");
+  }
+  const base=[aim.x,aim.y-.105,aim.z];
+  const delta=aim.f.map((n,i)=>-n*2.62+.43*aim.r[i]+(i===1?.24:0));
+  const boom=avBoom(s,base,delta,dt);
+  if(boom.length<.51)return avForOwner(aim,"none");
+  const to=[aim.x+aim.f[0]*REACH,aim.y+aim.f[1]*REACH,aim.z+aim.f[2]*REACH];
+  return avForOwner(avLookAt(boom.p,to),"full");
+}
+function avReticle(s,aim,cam,hit){
+  document.body.classList.toggle("av-rest",!!s.rest);
+  let x=50,y=50;
+  if(cam!==aim&&!s.rest){
+    const t=hit?.t??REACH;
+    const d=[aim.x-cam.x+t*aim.f[0],aim.y-cam.y+t*aim.f[1],aim.z-cam.z+t*aim.f[2]];
+    const z=dot(d,cam.f),tan=Math.tan(68*Math.PI/360);
+    if(z>.01){
+      x=clamp(50+50*dot(d,cam.r)/(z*tan*canvas.width/canvas.height),1,99);
+      y=clamp(50-50*dot(d,cam.u)/(z*tan),1,99);
+    }
+  }
+  const crosshair=$("crosshair"),target=$("target");
+  crosshair.style.left=x+"%";crosshair.style.top=y+"%";
+  target.style.left=x+"%";target.style.top="calc("+y+"% + 17px)";
+}
+
 // Browser adapter: pointer lock, HUD, save files and the local checkpoint.
 const keys=new Set();
 let renderer,session,world,sim,stream;
@@ -5026,7 +5872,7 @@ function status(text) {$("status").textContent=text;}
 function checkpointNote(text) {$("checkpointNote").textContent=text;}
 function controls() {
   $("distance").disabled=busy||!running;
-  for(const k of ["play","dragPlay","generate","exportSave","importSave","resumeSave"])
+  for(const k of ["play","dragPlay","generate","exportSave","importSave","resumeSave","avOpen"])
     $(k).disabled=busy||!running;
 }
 function setMode(next) {
@@ -5087,6 +5933,7 @@ function buildSession(seed,saved=null) {
         installHold(v,hold);
         boats.ships.push(v);
       }
+      s.look=avCopy(saved.look);s.shoulder=saved.shoulder;
       const p=saved.player,t=saved.timing;
       s.p={x:p.x,y:p.y,z:p.z,vy:p.vy,ground:p.ground,swim:p.swim,seat:p.seat,
         rider:p.rider===null?null:boats.ships[p.rider],driver:p.driver===null?null:boats.ships[p.driver]};
@@ -5133,7 +5980,7 @@ function reset(text,replaceOwner=undefined) {
     "Cabin ready. Shadow mapping is unavailable on this GPU; direct lighting is active.");
 }
 function fatal(e) {
-  console.error(e);running=false;setMode("menu");
+  console.error(e);running=false;if($("avDialog").open)$("avDialog").close();setMode("menu");
   if(document.pointerLockElement===canvas) document.exitPointerLock();
   status(e?.message||String(e));controls();
 }
@@ -5298,7 +6145,7 @@ $("seedForm").onsubmit=e=>{
 document.addEventListener("pointerlockchange",()=>{
   if(!running)return;
   if(document.pointerLockElement===canvas){
-    if(busy||work){expectedUnlock=true;document.exitPointerLock();}
+    if(busy||work||$("avDialog").open){expectedUnlock=true;document.exitPointerLock();}
     else if(mode!=="menu"||!expectedUnlock){$("recapture").hidden=true;setMode("lock");}
   }else if(expectedUnlock)expectedUnlock=false;
   else if(mode==="lock"&&!work)pause();
@@ -5323,7 +6170,7 @@ function hideWork(){
   work=null;workEl.hidden=true;document.body.classList.remove("work-open");
 }
 function openWork(kind,ref=null){
-  if(!running||busy||mode==="menu"||work)return;
+  if(!running||busy||mode==="menu"||work||sim.rest)return;
   const restoreLock=mode==="lock"||!$("recapture").hidden;
   work={kind,ref,restoreLock,grid:[0,0,0,0],cursor:-1,item:0,
     direction:"store",quantity:"stack",help:false,rev:-1,seen:sim.noticeVersion};
@@ -5496,7 +6343,7 @@ $("workCraft").onclick=()=>{
   if(work?.kind==="craft"&&!sim.submitUi({kind:"craft",grid:work.grid.slice()}))
     $("workMsg").textContent="Wait for the last craft to finish.";
 };
-const shortcuts={Space:"jump",KeyQ:"prev",KeyR:"next",KeyT:"time",KeyF:"helm",KeyL:"launch"};
+const shortcuts={KeyV:"view",Space:"jump",KeyQ:"prev",KeyR:"next",KeyT:"time",KeyF:"helm",KeyL:"launch"};
 const gameKeys=new Set([...Object.keys(shortcuts),"KeyW","KeyA","KeyS","KeyD","KeyC",
   "ShiftLeft","ShiftRight","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]);
 window.addEventListener("keydown",e=>{
@@ -5531,7 +6378,7 @@ document.addEventListener("mousemove",e=>{if(mode==="lock"&&!work&&document.poin
   sim.turn(e.movementX*.0024,-e.movementY*.0024);});
 document.addEventListener("mousedown",e=>{
   if(work||mode!=="lock"||document.pointerLockElement!==canvas||(e.button!==0&&e.button!==2))return;
-  e.preventDefault();sim.queue(e.button===0?"collect":e.shiftKey?"water":"place");
+  e.preventDefault();sim.queue(e.button===0?(e.shiftKey?"collect":"primary"):e.shiftKey?"water":"place");
 });
 canvas.addEventListener("pointerdown",e=>{
   if(work||mode!=="drag")return;
@@ -5548,7 +6395,7 @@ canvas.addEventListener("pointermove",e=>{
 });
 canvas.addEventListener("pointerup",e=>{
   if(!drag||e.pointerId!==drag.id)return;
-  if(!work&&mode==="drag"&&drag.d<=3&&e.button===0)sim.queue("collect");
+  if(!work&&mode==="drag"&&drag.d<=3&&e.button===0)sim.queue(e.shiftKey?"collect":"primary");
   drag=null;
 });
 canvas.addEventListener("pointercancel",()=>{drag=null;});
@@ -5588,7 +6435,7 @@ function hud(now,hit) {
     itemName(hit.id)+" · Left click to collect":hit.water?
     `Water · ${itemCount(WATER_ITEM,hit.water)} block · Left click to collect`:
     blocks[hit.id].name+(hit.id===B.CHEST?(hit.ship&&!hit.ship.moored?" · L to moor":" · F to open"):
-    hit.id===B.BED?" · F to sleep":hit.ship?hit.id===B.HELM?
+    hit.id===B.BED?" · click / F to rest · Shift-click to collect":hit.ship?hit.id===B.HELM?
     (hit.ship.primaryHelm===key3(hit.x,hit.y,hit.z)?" · F to use":" · spare helm"):
     hit.ship.moored?" · moored":" · afloat":""):"";
   if($("target").textContent!==label)$("target").textContent=label;
@@ -5601,11 +6448,86 @@ function hud(now,hit) {
     ?` · launch shore ${Math.round(Math.hypot(p.x-q.shoreX,p.z-q.shoreZ))} u`:"";
   $("readout").textContent=`${t} · ${bio} · ${world.seed}${area}`;
   const v=p.driver;
-  $("hint").textContent=v?
+  $("hint").textContent=sim.rest?
+    (sim.rest.night?"Resting until 06:30":"Resting")+" · click / F to rise · Esc menu":v?
     `${v.moored?"Moored":v.aground?"Aground":Math.hypot(v.vx,v.vz).toFixed(1)+" u/s"} · WASD helm · L anchor · F leave`:
     p.swim?"Space swim up · C dive · F helm":
     mode==="drag"?"Drag / arrows look · E craft · L launch or moor · Esc menu":"E craft · L launch or moor · F use · Esc menu";
 }
+
+// A menu dialog, not a live workshop: no physics or pointer lock in the editor.
+const avDialog=$("avDialog"),avPortrait=$("avPortrait");
+let avDraft=null,avAngle=0,avPoseIndex=0,avDirty=true,avPointer=null;
+const avGroups=[
+  ["hair","avHair",AV_HAIR],["skin","avSkin",AV_SKIN],["outfit","avOutfit",AV_OUTFIT]
+];
+for(const [field,id,list] of avGroups){
+  list.forEach((entry,i)=>{
+    const b=document.createElement("button");b.type="button";b.textContent=entry[0];
+    b.onclick=()=>{if(avDraft){avDraft[field]=i;avRefresh();}};
+    $(id).append(b);
+  });
+}
+function avRefresh(){
+  if(!avDraft)return;
+  $("avSex").value=avDraft.sex;
+  for(const [field,id,list] of avGroups){
+    Array.from($(id).children).forEach((b,i)=>{
+      const color=field==="outfit"&&avDraft.sex==="female"?list[i][2]:list[i][1];
+      b.style.setProperty("--swatch",color);
+      b.setAttribute("aria-pressed",String(avDraft[field]===i));
+    });
+  }
+  avDirty=true;
+}
+$("avOpen").onclick=()=>{
+  if(!running||busy||mode!=="menu"||avDialog.open)return;
+  avDraft=avCopy(sim.look);avAngle=0;avPoseIndex=0;avPointer=null;
+  avDialog.showModal();avRefresh();$("avSex").focus();
+};
+$("avSex").onchange=()=>{
+  if(!avDraft)return;
+  const old=avDraft.sex,sex=$("avSex").value;
+  if(avDraft.hair===avDefault(old).hair)avDraft.hair=avDefault(sex).hair;
+  avDraft.sex=sex;avRefresh();
+};
+$("avCancel").onclick=()=>avDialog.close();
+$("avApply").onclick=()=>{
+  if(!avValid(avDraft)||!running||busy)return;
+  sim.look=avCopy(avDraft);
+  try{localStorage.setItem(AV_PREF,JSON.stringify(sim.look));}catch(_){}
+  avDialog.close();status("Character applied. Press V in play to switch views.");
+  void saveLocal();
+};
+avDialog.addEventListener("close",()=>{
+  avDraft=null;avPointer=null;
+  if(running&&!busy&&mode==="menu")$("avOpen").focus({preventScroll:true});
+});
+for(const [id,a] of [["avFront",0],["avSide",Math.PI/2],["avBack",Math.PI]])
+  $(id).onclick=()=>{avAngle=a;avDirty=true;};
+$("avStep").onclick=()=>{avPoseIndex=(avPoseIndex+1)%3;avDirty=true;};
+avPortrait.addEventListener("pointerdown",e=>{
+  if(e.button!==0)return;
+  e.preventDefault();avPointer={id:e.pointerId,x:e.clientX};
+  avPortrait.setPointerCapture(e.pointerId);
+});
+avPortrait.addEventListener("pointermove",e=>{
+  if(!avPointer||avPointer.id!==e.pointerId)return;
+  avAngle+=(e.clientX-avPointer.x)*.020;avPointer.x=e.clientX;avDirty=true;
+});
+for(const kind of ["pointerup","pointercancel","lostpointercapture"])
+  avPortrait.addEventListener(kind,()=>{avPointer=null;});
+function avPreviewFrame(){
+  if(!avDraft||!avDialog.open)return;
+  renderer.resize();
+  const scale=Math.min(window.devicePixelRatio||1,1.5);
+  const w=clamp(Math.round(avPortrait.clientWidth*scale),1,canvas.width);
+  const h=clamp(Math.round(avPortrait.clientHeight*scale),1,canvas.height);
+  if(!avDirty&&avPortrait.width===w&&avPortrait.height===h)return;
+  renderer.avatarDraw.portrait(avPortrait,w,h,avDraft,avAngle,[0,.86,-.86][avPoseIndex]);
+  avDirty=false;
+}
+
 function frame(now){
   if(!running)return;
   try {
@@ -5624,8 +6546,14 @@ function frame(now){
     const d=distance();
     stream.focus(sim.p,d);stream.pump(mode==="menu"?6.5:3.8);
     if(work)renderWork();
-    const cam=sim.camera(),hit=mode!=="menu"&&!work?sim.target(cam):null;
-    renderer.draw(sim,stream,cam,hit,d,now);
+    const aim=sim.camera();
+    const hit=mode!=="menu"&&!work&&!sim.rest?sim.target(aim):null;
+    const localPose=avFigure(sim);
+    const figures=avWorldFigures(sim,localPose);
+    const cam=avDisplayCamera(sim,aim,dt,localPose);
+    avPreviewFrame();
+    renderer.draw(sim,stream,cam,hit,d,now,figures);
+    avReticle(sim,aim,cam,hit);
     if(mode!=="menu")hud(now,hit);
     requestAnimationFrame(frame);
   } catch(e) {fatal(e);}
