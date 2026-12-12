@@ -1,7 +1,7 @@
-# Volumetric-Explorer
-<img width="1536" height="780" alt="image" src="https://github.com/user-attachments/assets/8dbed76f-636e-4b3f-843d-af75f15bf3b3" />
+# Volumetric Explorer - The Pirate Tidelands
+<img width="2556" height="1298" alt="image" src="https://github.com/user-attachments/assets/46c8960f-fdc3-4efe-a487-545d0082bcc1" />
 
-A creative volumetric voxel sandbox where you can build and control pirate ships. 
+A creative volumetric voxel sandbox where you can build and control pirate ships with up to 4 players. 
 
 # Features:
 
@@ -12,6 +12,10 @@ Multiple biomes: forests, taiga, alpine peaks, beaches, badlands, dunes, rivers,
 Dynamic river systems that naturally flow to the sea
 
 Volumetric voxel terrain with mining and building
+
+Full ships of the line style boat construction
+
+Arcade level responsiveness and gameplay during ship battles
 
 Simulated water that flows, fills spaces, and reacts to player construction
 
