@@ -3,6 +3,20 @@
 
 A creative volumetric voxel sandbox where you can build and control pirate ships with up to 4 players. 
 
+# Single player
+
+Open index.html locally in a browser with WebGL 2 and click Play World. No server needed.
+
+# Hosted multiplayer (1 host + up to 3 guests)
+
+On the host computer, put tidelands_host.py beside the matching index.html and run python3 tidelands_host.py --open (Python 3.9+, no extra packages).
+
+At http://127.0.0.1:8765/, select Multiplayer… → Host This World. Enter a nickname and an optional session code, then click Start Hosting.
+
+Guests open the host’s LAN URL (e.g. http://192.168.1.50:8765/) and select Multiplayer… → Join a Host. Enter a unique nickname and the same session code, if set, then click Join Game.
+
+Keep the helper running and the host tab visible. Allow inbound TCP 8765 if needed. This is intended for primarily for private LAN use. If you understand the risks involved, you can port forward TCP 8765 to the host and share its public address to play over the internet. Default HTTP/WebSocket traffic is unencrypted.
+
 # Features:
 
 Fully procedural island world generation with seed-based worlds
