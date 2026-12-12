@@ -9,7 +9,9 @@ Open index.html locally in a browser with WebGL 2 and click Play World. No serve
 
 # Hosted multiplayer (1 host + up to 3 guests)
 
-On the host computer, put tidelands_host.py beside the matching index.html and run python3 tidelands_host.py --open (Python 3.9+, no extra packages).
+On the host computer, put tidelands_host.py beside the matching index.html and run: 
+
+`python3 tidelands_host.py --open`
 
 At http://127.0.0.1:8765/, select Multiplayer… → Host This World. Enter a nickname and an optional session code, then click Start Hosting.
 
