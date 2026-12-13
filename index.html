@@ -238,7 +238,10 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
       <summary>Controls</summary>
       <p class="help muted">
       <kbd>WASD</kbd> move &nbsp; <kbd>Space</kbd> jump/swim up &nbsp; <kbd>C</kbd> dive &nbsp; <kbd>Shift</kbd> run<br>
-      Left click collect blocks, water, or fish &middot; Right click place/release<br>
+      Left click collect blocks, water, fish, or animals &middot; Right click place/release<br>
+      Catch a bobcat to tame it. Place it near a bed to establish its home.<br>
+      A pet parrot rides on your left shoulder while in inventory.<br>
+      Place parrots on clear surfaces, crabs on sand, and fish in water.<br>
       Bed (land or boat): click or <kbd>F</kbd> to lie down/get up; <kbd>Shift</kbd> + left click to collect it<br>
       Fish need submerged space; water flows normally. <kbd>Shift</kbd> + right click builds hull blocks above water<br>
       <kbd>L</kbd> launch/moor &nbsp; <kbd>F</kbd> use/leave helm &nbsp; At helm: <kbd>W/S</kbd> thrust/reverse, <kbd>A/D</kbd> steer<br>
@@ -1864,7 +1867,9 @@ class Fleet {
   }
   trace(cam,hit) {
     let limit=hit?.t??REACH;
-    for(const v of this.ships) {
+    for(const v of nvNearbyBodies(
+      this,cam.x,cam.z,limit
+    )) {
       if(Math.hypot(cam.x-v.x,cam.z-v.z)>limit+v.radius) continue;
       const [x,y,z]=cam.f;
       const d=[v.c*x+v.s*z,y,-v.s*x+v.c*z];
@@ -1927,6 +1932,7 @@ class Fleet {
     captureLaunchWater(w,boat);
     for(const [x,y,z] of todo) w.setBlock(x,y,z,B.AIR);
     this.ships.push(boat);
+    w.wild?.onLaunch(boat,x0,y0,z0);
     for(const a of mpActors(w)){
       const q=a.climb;
       if(q&&!q.ship&&boat.id(q.x-x0,q.y-y0,q.z-z0)===B.LADDER){
@@ -1958,7 +1964,12 @@ class Fleet {
     const actors=mpActors(this.w,sim);
     for(const v of this.ships){
       const pilot=v.wreck?null:actors.find(a=>a.p.driver===v);
-      const driven=!!pilot,control=pilot?mpKeys(pilot,keys):MP_EMPTY;
+      const npc=!v.wreck&&!!v.nvPirate;
+
+      if(npc&&!v.nvReady)continue;
+
+      const driven=!!pilot||npc;
+      const control=pilot?mpKeys(pilot,keys):MP_EMPTY;
       if(!driven&&!v.wreck&&
          !actors.some(a=>Math.hypot(v.x-a.p.x,v.z-a.p.z)<=31+v.radius))continue;
       if(!this.w.col(voxel(v.x),voxel(v.z)))continue;
@@ -1982,9 +1993,16 @@ class Fleet {
       const wet=clamp(lift/Math.max(1,v.mass),0,1);
       const targetX=lift?flowX/lift:0,targetZ=lift?flowZ/lift:0;
       const thrust=driven&&!v.moored?
-        (+control.has("KeyW")-+control.has("KeyS")*.65):0;
+        (npc?
+          clamp(v.nvThrottle||0,-.65,1):
+          (+control.has("KeyW")-+control.has("KeyS")*.65)
+        ):0;
+
       const steer=driven&&!v.moored?
-        (+control.has("KeyD")-+control.has("KeyA")):0;
+        (npc?
+          clamp(v.nvSteer||0,-1,1):
+          (+control.has("KeyD")-+control.has("KeyA"))
+        ):0;
       const buoyancy=v.wreck?0:lift;
       v.vy=clamp(v.vy+(13*(buoyancy/v.mass-1)-v.vy*(1.2+4.8*wet))*dt,-8,5);
       const sail=thrust>0&&!v.aground?.5*Math.min(1,v.sailArea/16):0;
@@ -2080,6 +2098,8 @@ class Simulation {
     this.stepLag=0; this.stepLagVelocity=0;
     this.weather=new Weather(world.seed);
     this.fish=new FishSystem(this);this.ordnance=new CannonSystem(this);
+    this.wild=(world.wild??=new WCWorld(this));
+    this.naval=(world.naval??=new NVSea(this));
     avInit(this);
   }
   say(text) {this.notice=text; this.noticeVersion++;}
@@ -2306,9 +2326,11 @@ class Simulation {
     }
     let gunPrevious=null;
     if(this.boatTime+EPS>=1/60) {this.boatTime-=1/60;
+      this.naval.step(1/60);
       gunPrevious=this.ordnance.previousFleet();this.fleet.step(this,1/60,keys);}
     this.ordnance.step(dt,gunPrevious);
     this.fish.step(dt);
+    this.wild.step(dt);
     mpBodyStep(this,dt,keys,jump);
   }
 }
@@ -2316,9 +2338,34 @@ class Simulation {
 
 // Inventory-only IDs deliberately live outside the Uint8 solid palette.
 const WATER_ITEM=256, FISH_ITEM=257, TORCH_ITEM=260, COMPASS_ITEM=261;
-const FISH_NAMES=["Coral Banded Fish","Turquoise Reef Fish","Blue-and-Gold Fish"];
+const FISH_NAMES=["Coral Banded Fish","Turquoise Reef Fish","Blue-and-Gold Fish","Yellowfin Tuna","Bluefin Tuna"];
+
+// Wildlife inventory IDs are not voxel material IDs.
+// Do not allocate 260 or 261: these belong to the existing held items.
+const WC_FIDS=Object.freeze([257,258,259,262,263]);
+const WC_CAT_ITEM=264;
+const WC_CRAB_ITEM=266;
+const WC_BIRD_ITEMS=Object.freeze([265,267,268,269]);
+
+const WC_ITEMS=new Map([
+  [WC_CAT_ITEM,"Pet Bobcat"],
+  [265,"Pet Parrot — Scarlet"],
+  [267,"Pet Parrot — Blue and Gold"],
+  [268,"Pet Parrot — Green"],
+  [269,"Pet Parrot — Tropical"],
+  [WC_CRAB_ITEM,"Crab"]
+]);
+
+const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1";
+
+function wcShoulder(inv){
+  return WC_BIRD_ITEMS.findIndex(
+    id=>(inv?.counts.get(id)||0)>0
+  )+1;
+}
+
 const FISH_COLORS=[[255,112,31],[26,210,183],[42,102,244]];
-const ITEM_TYPE_COUNT=blocks.length-1+3+FISH_NAMES.length;
+const ITEM_TYPE_COUNT=blocks.length-1+3+FISH_NAMES.length+WC_ITEMS.size;
 const VIEW_DISTANCES=Object.freeze([48,64,96,160]);
 const VIEW_PREF="pirate-tidelands-view-distance-v1";
 
@@ -2328,16 +2375,17 @@ const FISH_TOTAL_MAX=4096, FISH_REGION_MAX=8192;
 const CLOUD_BOTTOM=H*EDGE+128, CLOUD_TOP=CLOUD_BOTTOM+76;
 
 function isFishItem(id) {
-  return Number.isSafeInteger(id)&&id>=FISH_ITEM&&id<FISH_ITEM+FISH_NAMES.length;
+  return Number.isSafeInteger(id)&&WC_FIDS.includes(id);
 }
 function isItem(id) {
   return Number.isSafeInteger(id)&&
     ((id>0&&id<blocks.length)||id===WATER_ITEM||id===TORCH_ITEM||
-      id===COMPASS_ITEM||isFishItem(id));
+      id===COMPASS_ITEM||isFishItem(id)||WC_ITEMS.has(id));
 }
 function itemName(id) {
+  if(WC_ITEMS.has(id))return WC_ITEMS.get(id);
   if(id===COMPASS_ITEM)return "Compass";
-  return id===TORCH_ITEM?"Torch":id===WATER_ITEM?"Water":isFishItem(id)?FISH_NAMES[id-FISH_ITEM]:
+  return id===TORCH_ITEM?"Torch":id===WATER_ITEM?"Water":isFishItem(id)?FISH_NAMES[WC_FIDS.indexOf(id)]:
     blocks[id]?.name||"Unknown item";
 }
 function itemCount(id,n) {
@@ -2355,7 +2403,9 @@ function itemPixels(id) {
     out=new Uint8ClampedArray(TILE*TILE*4);
     for(let y=0;y<TILE;y++) for(let x=0;x<TILE;x++) {
       let rgb=null;
-      if(id===COMPASS_ITEM) {
+      if(id>=262){
+        rgb=wcPixel(id,x,y);
+      }else if(id===COMPASS_ITEM) {
         const r=Math.hypot(x-3.5,y-3.5);
         if(r<3.7)rgb=r>2.6?[180,124,62]:[235,214,163];
         if(x===3&&y>=1&&y<=5)rgb=y<4?[166,55,48]:[59,77,80];
@@ -2367,7 +2417,7 @@ function itemPixels(id) {
         rgb=(y===1||y===5)&&((x+y)%3!==0)?[135,236,242]:
           [32+x*3,133+y*5,188+y*4];
       } else if(isFishItem(id)) {
-        const variant=id-FISH_ITEM;
+        const variant=WC_FIDS.indexOf(id);
         const body=((x-4)/2.65)**2+((y-3.5)/1.75)**2<=1;
         const tail=x<=2&&Math.abs(y-3.5)<=2-x*.45;
         const fin=x>=3&&x<=4&&(y===1||y===6);
@@ -2496,24 +2546,39 @@ class FishSystem {
     this.rng=x>>>0;
     return this.rng/4294967296;
   }
-  free(x,y,z) {
+  free(x,y,z,variant=0) {
+    const [wcRadius,wcHalfHeight]=WC_ROOM[variant];
     return Math.abs(x)<=SAVE_COORD&&Math.abs(z)<=SAVE_COORD&&
       y>=0&&y<=H*EDGE+1&&
-      !this.w.square(x,y-FISH_HALF_HEIGHT,z,FISH_RADIUS,FISH_HALF_HEIGHT*2)&&
-      !this.sim.fleet.overlap(x,y-FISH_HALF_HEIGHT,z,FISH_RADIUS,FISH_HALF_HEIGHT*2);
+      !this.w.square(x,y-wcHalfHeight,z,wcRadius,wcHalfHeight*2)&&
+      !this.sim.fleet.overlap(x,y-wcHalfHeight,z,wcRadius,wcHalfHeight*2);
   }
-  canSwim(x,y,z) {
-    if(!this.free(x,y,z)) return false;
-    if(this.sim.fleet.ships.some(v=>Math.hypot(x-v.x,z-v.z)<v.radius+EDGE)){
+  canSwim(x,y,z,variant=0) {
+    const [wcRadius,wcHalfHeight]=WC_ROOM[variant];
+    if(!this.free(x,y,z,variant)) return false;
+    if(this.sim.fleet.ships.some(v=>Math.hypot(x-v.x,z-v.z)<v.radius+EDGE+wcRadius)){
       // Near a rotated hull, query actual positions, not raw terrain voxels.
-      const a=FISH_RADIUS-.001,b=FISH_HALF_HEIGHT-.001;
+      const a=wcRadius-.001,b=wcHalfHeight-.001;
+      if(variant>=3){
+        const nx=Math.max(2,Math.ceil(2*a/.22));
+        const ny=Math.max(2,Math.ceil(2*b/.22));
+        for(let ix=0;ix<=nx;ix++)
+        for(let iz=0;iz<=nx;iz++)
+        for(let iy=0;iy<=ny;iy++){
+          if(!pointWet(this.w,
+            x+lerp(-a,a,ix/nx),
+            y+lerp(-b,b,iy/ny),
+            z+lerp(-a,a,iz/nx)))return false;
+        }
+        return true;
+      }
       for(const dx of [-a,0,a])for(const dz of [-a,0,a])for(const dy of [-b,0,b])
         if(!pointWet(this.w,x+dx,y+dy,z+dz))return false;
       return true;
     }
-    const x0=voxel(x-FISH_RADIUS+EPS),x1=voxel(x+FISH_RADIUS-EPS);
-    const z0=voxel(z-FISH_RADIUS+EPS),z1=voxel(z+FISH_RADIUS-EPS);
-    const low=y-FISH_HALF_HEIGHT,high=y+FISH_HALF_HEIGHT;
+    const x0=voxel(x-wcRadius+EPS),x1=voxel(x+wcRadius-EPS);
+    const z0=voxel(z-wcRadius+EPS),z1=voxel(z+wcRadius-EPS);
+    const low=y-wcHalfHeight,high=y+wcHalfHeight;
     const y0=voxel(low+EPS),y1=voxel(high-EPS);
     for(let iz=z0;iz<=z1;iz++) for(let ix=x0;ix<=x1;ix++)
     for(let iy=y0;iy<=y1;iy++) {
@@ -2545,16 +2610,16 @@ class FishSystem {
     this.entities.delete(f.id);
     this.active=this.active.filter(q=>q!==f);
   }
-  nearbyCount(x,z,r=FISH_ACTIVE_RADIUS) {
+  nearbyCount(x,z,r=FISH_ACTIVE_RADIUS,reefOnly=false) {
     let n=0;
     for(const f of this.entities.values())
-      if((f.x-x)**2+(f.z-z)**2<r*r) n++;
+      if((!reefOnly||f.variant<3)&&(f.x-x)**2+(f.z-z)**2<r*r) n++;
     return n;
   }
   trySpawn() {
     const p=this.mpSpawn||this.sim.p;
     if(this.entities.size>=FISH_TOTAL_MAX||
-       this.nearbyCount(p.x,p.z)>=FISH_AMBIENT_MAX) return;
+       this.nearbyCount(p.x,p.z,FISH_ACTIVE_RADIUS,true)>=FISH_AMBIENT_MAX) return;
     for(let attempt=0;attempt<8;attempt++) {
       const angle=this.random()*TAU,d=7+this.random()*23;
       const x=p.x+Math.cos(angle)*d,z=p.z+Math.sin(angle)*d;
@@ -2570,7 +2635,7 @@ class FishSystem {
       if(depth<.28) continue;
       const y=surface.y-.17-this.random()*Math.min(1.35,Math.max(.02,depth-.29));
       if(!this.canSwim(x,y,z)||this.nearbyCount(x,z,.65)) continue;
-      const f=this.create(x,y,z,Math.floor(this.random()*FISH_NAMES.length),false,k,slot);
+      const f=this.create(x,y,z,Math.floor(this.random()*3),false,k,slot);
       if(f) {
         this.regions.set(k,slot+1);
         this.refreshActive();
@@ -2580,20 +2645,20 @@ class FishSystem {
   }
   tickFish(f,dt) {
     f.px=f.x; f.py=f.y; f.pz=f.z; f.pyaw=f.yaw; f.ppitch=f.pitch;
-    const wet=this.canSwim(f.x,f.y,f.z);
+    const wet=this.canSwim(f.x,f.y,f.z,f.variant);
     if(!wet) {
       f.state=1; f.timer=Math.max(0,f.timer-dt);
       f.vx*=Math.exp(-dt*3); f.vz*=Math.exp(-dt*3);
-      if(this.free(f.x+f.vx*dt,f.y,f.z)) f.x+=f.vx*dt; else f.vx=0;
-      if(this.free(f.x,f.y,f.z+f.vz*dt)) f.z+=f.vz*dt; else f.vz=0;
+      if(this.free(f.x+f.vx*dt,f.y,f.z,f.variant)) f.x+=f.vx*dt; else f.vx=0;
+      if(this.free(f.x,f.y,f.z+f.vz*dt,f.variant)) f.z+=f.vz*dt; else f.vz=0;
       f.vy=Math.max(-5,f.vy-8*dt);
       const old=f.y,delta=f.vy*dt;
-      if(this.free(f.x,old+delta,f.z)) f.y+=delta;
+      if(this.free(f.x,old+delta,f.z,f.variant)) f.y+=delta;
       else {
         let lo=0,hi=1;
         for(let i=0;i<7;i++) {
           const m=(lo+hi)*.5;
-          if(this.free(f.x,old+delta*m,f.z)) lo=m; else hi=m;
+          if(this.free(f.x,old+delta*m,f.z,f.variant)) lo=m; else hi=m;
         }
         f.y=old+delta*lo; f.vy=0;
       }
@@ -2603,26 +2668,32 @@ class FishSystem {
     if(f.state) {f.state=0;f.timer=0;}
     f.timer=Math.max(0,f.timer-dt);
     if(!f.timer) {
-      const angle=f.yaw+(this.random()-.5)*2.8;
+      const angle=f.yaw+(this.random()-.5)*(f.variant>=3?1.65:2.8);
       f.ux=Math.cos(angle); f.uz=Math.sin(angle);
-      f.uy=(this.random()-.5)*.38;
-      f.timer=1+this.random()*2.8;
+      f.uy=(this.random()-.5)*(f.variant>=3?.24:.38);
+      if(f.variant>=3&&!f.owned){
+        const surface=this.w.surface(f.x,f.y,f.z,0);
+        if(surface&&surface.y-f.y<1.25)f.uy=-.22;
+      }
+      f.timer=f.variant>=3?2.1+this.random()*2.7:1+this.random()*2.8;
     }
     const c=this.w.col(voxel(f.x),voxel(f.z));
     const flow=c?this.w.current(c,pack(voxel(f.x),voxel(f.y),voxel(f.z))):[0,0];
-    const speed=.24+f.variant*.025,a=Math.min(1,dt*3.2);
+    const speedLimit=f.variant>=3?1.65:.75;
+    const speed=f.variant===4?1.29:
+      f.variant===3?1.06:.24+f.variant*.025,a=Math.min(1,dt*3.2);
     f.vx=lerp(f.vx,f.ux*speed+flow[0]*.12,a);
     f.vy=lerp(f.vy,f.uy*speed,a);
     f.vz=lerp(f.vz,f.uz*speed+flow[1]*.12,a);
     const speedNow=Math.hypot(f.vx,f.vy,f.vz);
-    if(speedNow>.75) {
-      f.vx*=.75/speedNow; f.vy*=.75/speedNow; f.vz*=.75/speedNow;
+    if(speedNow>speedLimit) {
+      f.vx*=speedLimit/speedNow; f.vy*=speedLimit/speedNow; f.vz*=speedLimit/speedNow;
     }
     const steps=Math.max(1,Math.ceil(Math.hypot(f.vx,f.vy,f.vz)*dt/.035));
     let blocked=false;
     for(let i=0;i<steps;i++) {
       const x=f.x+f.vx*dt/steps,y=f.y+f.vy*dt/steps,z=f.z+f.vz*dt/steps;
-      if(!this.canSwim(x,y,z)) {blocked=true;break;}
+      if(!this.canSwim(x,y,z,f.variant)) {blocked=true;break;}
       f.x=x; f.y=y; f.z=z;
     }
     if(blocked) {
@@ -2650,6 +2721,7 @@ class FishSystem {
   trace(cam,limit) {
     let best=null;
     for(const f of this.active) {
+      if(f.variant>=3)continue;
       const x=cam.x-f.x,y=cam.y-f.y,z=cam.z-f.z;
       const b=x*cam.f[0]+y*cam.f[1]+z*cam.f[2];
       const c=x*x+y*y+z*z-.16*.16,disc=b*b-c;
@@ -2657,7 +2729,7 @@ class FishSystem {
       let t=-b-Math.sqrt(disc);
       if(t<.02) t=-b+Math.sqrt(disc);
       if(t>=.02&&t<limit-.001) {
-        best={kind:"fish",fish:f,id:FISH_ITEM+f.variant,t};
+        best={kind:"fish",fish:f,id:WC_FIDS[f.variant],t};
         limit=t;
       }
     }
@@ -2692,6 +2764,8 @@ Simulation.prototype.target=function(cam=this.camera()) {
   if(solid) solid.kind=solid.ship?"ship":"block";
   const limit=solid?.t??REACH;
   const fish=this.fish.trace(cam,limit);
+  const animal=wcTarget(this,cam,fish?.t??limit);
+  if(animal)return animal;
   if(fish) return fish; // Water is transparent to fish selection.
   return liquidRay(this.w,cam,Math.max(0,limit-EPS))||solid;
 };
@@ -2704,6 +2778,11 @@ Simulation.prototype.placeLadder=function(hit){
     return this.say("Mount the ladder on the vertical face of a solid wall.");
   if(v&&!v.moored)return this.say("Moor the ship before mounting a ladder.");
   const [dx,,dz]=ADJ[face],x=hit.x+dx,y=hit.y,z=hit.z+dz;
+
+  if(!v&&(
+    nvLockedCell(w,x,y,z)||
+    nvLockedCell(w,hit.x,hit.y,hit.z)
+  ))return this.say(NV_LOCK_MESSAGE);
   if(grid.id(x,y,z)||(!v&&(y<0||y>=H||!w.col(x,z)))||
      (v&&!fixtureFitsHull(v,[[x,y,z]])))return this.say("No room for a ladder there.");
   const local=[(x+.5)*EDGE,y*EDGE,(z+.5)*EDGE];
@@ -2736,6 +2815,9 @@ Simulation.prototype.placeWater=function(cam,solid) {
      this.fleet.waterCell((x+.5)*EDGE,(y+.5)*EDGE,(z+.5)*EDGE)||
      this.fleet.overlap((x+.5)*EDGE,y*EDGE,(z+.5)*EDGE,HALF,EDGE))
     return this.say("Water cannot be placed in that occupied space.");
+  if(nvLockedCell(w,x,y,z))
+    return this.say(NV_LOCK_MESSAGE);
+
   const old=w.wet(x,y,z),amount=Math.min(8-old,inv.counts.get(WATER_ITEM)||0);
   if(!amount) return this.say("That water tile is already full.");
   if(w.setWet(x,y,z,old+amount)) {
@@ -2744,16 +2826,16 @@ Simulation.prototype.placeWater=function(cam,solid) {
   }
 };
 Simulation.prototype.releaseFish=function(cam,solid) {
-  const inv=this.inv,variant=inv.selected-FISH_ITEM,limit=solid?.t??REACH;
+  const inv=this.inv,variant=WC_FIDS.indexOf(inv.selected),limit=solid?.t??REACH;
   if(this.fish.entities.size>=FISH_TOTAL_MAX||
      this.fish.nearbyCount(this.p.x,this.p.z)>=96)
     return this.say("There are too many fish nearby. Try a different pool.");
   const wet=liquidRay(this.w,cam,Math.max(0,limit-EPS)),points=[];
   if(wet) {
     const top=(wet.y+wet.water/8)*EDGE;
-    const p=[(wet.x+.5)*EDGE,top-.105,(wet.z+.5)*EDGE];
+    const p=[(wet.x+.5)*EDGE,top-(WC_ROOM[variant][1]+.02),(wet.z+.5)*EDGE];
     points.push(wet.ship?wet.ship.world(...p):p);
-    points.push([cam.x+cam.f[0]*wet.t,top+(wet.ship?.y??0)-.105,cam.z+cam.f[2]*wet.t]);
+    points.push([cam.x+cam.f[0]*wet.t,top+(wet.ship?.y??0)-(WC_ROOM[variant][1]+.02),cam.z+cam.f[2]*wet.t]);
   }
   // Allows release while already swimming, without needing an exposed surface.
   for(const d of [1.0,1.5,2.1,Math.max(.25,limit-.2)]) {
@@ -2763,10 +2845,10 @@ Simulation.prototype.releaseFish=function(cam,solid) {
   for(const point of points) for(const dy of [0,-.09,-.18]) {
     const [x,y0,z]=point,y=y0+dy;
     if(Math.hypot(x-cam.x,y-cam.y,z-cam.z)>REACH) continue;
-    if(!this.fish.canSwim(x,y,z)) continue;
+    if(!this.fish.canSwim(x,y,z,variant)) continue;
     const f=this.fish.create(x,y,z,variant,true);
     if(!f) return this.say("The persistent fish limit has been reached.");
-    inv.take(FISH_ITEM+variant);
+    inv.take(WC_FIDS[variant]);
     this.fish.refreshActive();
     this.say("Fish released into the water.");
     return;
@@ -2786,6 +2868,7 @@ Simulation.prototype.edit=function(action) {
       return this.useFixture(hit);
     }
     if(!hit) return this.say("No item within reach.");
+    if(hit.wild)return this.wild.take(this,hit.wild);
     const amount=hit.water||1;
     if(!inv.canAdd(hit.id,amount)) return this.say("That inventory stack is full.");
     if(hit.fish) {
@@ -2842,6 +2925,7 @@ Simulation.prototype.edit=function(action) {
   }
   if(inv.selected===WATER_ITEM) return this.placeWater(cam,solid);
   if(isFishItem(inv.selected)) return this.releaseFish(cam,solid);
+  if(WC_ITEMS.has(inv.selected))return this.wild.place(this,solid);
 
   if(!solid&&hullPart) {
     const a=this.wetTarget(cam,REACH);
@@ -2877,7 +2961,7 @@ function readEnhancements(a,budget) {
   const ids=new Set(),homes=new Set(),entities=[];
   for(const q of f.entities) {
     saveOK(saveObject(q)&&saveInt(q.id,1,f.nextId-1)&&!ids.has(q.id)&&
-      saveInt(q.variant,0,FISH_NAMES.length-1)&&saveBool(q.owned)&&
+      saveInt(q.variant,0,a.version>=11?FISH_NAMES.length-1:2)&&saveBool(q.owned)&&
       saveInt(q.state,0,1),"Invalid or duplicate fish.");
     saveOK([q.x,q.z].every(v=>saveNum(v,-SAVE_COORD,SAVE_COORD))&&
       saveNum(q.y,0,H*EDGE+1)&&
@@ -4207,6 +4291,7 @@ class FishRenderer {
     const alpha=clamp(sim.fish.acc/FISH_TICK,0,1);
     let count=0;
     for(const f of sim.fish.active) {
+      if(f.variant>=3)continue;
       const d=fishDisplay(f,alpha,sim.w.clock);
       const x=d.x-ox,z=d.z-oz;
       if(!visible(renderer.fr,x-.2,d.y-.2,z-.2,x+.2,d.y+.2,z+.2)) continue;
@@ -4722,6 +4807,7 @@ class Renderer {
       a.id=f.id;a.bounds=avWorldBounds(a);
       return a;
     });
+    wcRender(this,sim,actors,figures,cam,ox,oz,distance);
     const water=sim.fleet.playSurface(cam.x,cam.y,cam.z);
     const under=water&&water.y>cam.y+.013?1:0;
     this.clouds.prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under);
@@ -4796,6 +4882,10 @@ class Renderer {
           v.x-ox+rr,q[1]+h.ny*EDGE,v.z-oz+rr,true,false,v.c,v.s,true);
       }
     }
+    nvRenderTowers(
+      this,sim,cam,ox,oz,distance,add
+    );
+
     const issue=(p,d,rot)=>{
       g.uniform3f(p.u.uOffset,d.x,d.y,d.z);
       if(rot)g.uniform2f(p.u.uRot,d.c,d.s);
@@ -4853,7 +4943,7 @@ class Renderer {
       if(!visible(this.fr,...a.bounds))continue;
       const owner=a.id===cam.avViewOwner;
       const policy=owner?cam.avSelfDraw:"full",bodyOnly=policy==="arms"?"arms":policy==="body";
-      if(policy==="none"||(owner&&avLensInside(a,eye,bodyOnly)))continue;
+      if(a.wcHidden||policy==="none"||(owner&&avLensInside(a,eye,bodyOnly)))continue;
       this.avatarDraw.draw(a,eye,sun,under,distance,shadow,bodyOnly);
     }
 
@@ -4909,7 +4999,9 @@ class Renderer {
     if(hit) {
       const line=this.line,v=hit.ship;
       let p,c=v?.c??1,s=v?.s??0,size=[EDGE,EDGE,EDGE];
-      if(hit.fish) {
+      if(hit.wcBox){
+        ({p,c,s,size}=hit.wcBox);
+      } else if(hit.fish) {
         const f=fishDisplay(hit.fish,clamp(sim.fish.acc/FISH_TICK,0,1),sim.w.clock);
         c=Math.cos(f.yaw);s=Math.sin(f.yaw);size=[.285,.19,.12];
         const along=-.02-size[0]/2,side=-size[2]/2;
@@ -5115,7 +5207,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=10;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=12;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -5138,6 +5230,7 @@ function saveMaterialMax(version){
 }
 function saveItemOK(id,version){
   if(!isItem(id))return false;
+  if(id>=262)return version>=11;
   if(id===COMPASS_ITEM)return version>=10;
   if(id===TORCH_ITEM)return version>=9;
   if(id<WATER_ITEM)return id<=saveMaterialMax(version);
@@ -5224,7 +5317,9 @@ function encodeGame(game) {
     settings:{viewDistance:game.settings.viewDistance,view:s.shoulder?"shoulder":"first"},
     character:avCopy(s.look),
     weather:s.weather.snapshot(),fish:s.fish.snapshot(),
-    ordnance:{version:2,balls:s.ordnance.balls.map(b=>b.slice())},
+    wildlife:s.wild.snapshot(link,budget),
+    ordnance:{version:3,balls:s.ordnance.balls.map(b=>b.slice())},
+    naval:s.naval.snapshot(budget),
     world:{...w.editSnapshot(),clock:w.clock},
     player:{x:p.x,y:p.y,z:p.z,vy:p.vy,ground:p.ground,swim:p.swim,
       yaw:s.yaw,pitch:s.pitch,rider:link(p.rider),driver:link(p.driver),seat:p.seat,
@@ -5338,7 +5433,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,6,7,8,9,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,7,8,9,10,11,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
@@ -5399,6 +5494,8 @@ function decodeGame(text) {
 
   saveOK(Array.isArray(a.ships)&&a.ships.length<=MAX_SHIPS,"Invalid fleet size.");
   const ships=a.ships.map(v=>readSavedShip(v,a.version,budget));
+  enhancements.wildlife=wcReadSave(a,budget,ships);
+  enhancements.naval=nvReadSave(a,budget,ships);
   const shipLink=v=>v===null||saveInt(v,0,ships.length-1);
   saveOK([p.x,p.z].every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
     saveNum(p.y,-EDGE,H*EDGE+96)&&saveNum(p.vy,-24,8)&&saveNum(p.yaw,-TAU,TAU)&&
@@ -5868,6 +5965,11 @@ Simulation.prototype.placeBed=function(x,y,z,v=null){
   if(v&&!v.moored)return this.say("Moor the ship before placing a bed.");
   const r=BED_HEAD.indexOf(placementBow(this.yaw,v));
   const cells=bedFootprint(x,y,z,r);
+
+  if(!v&&cells.some(([a,b,c])=>
+    nvLockedCell(w,a,b,c)
+  ))return this.say(NV_LOCK_MESSAGE);
+
   if(!v&&(y<=0||y>=H))return this.say("The bed needs a supported 1 × 2 space.");
   if(v&&!fixtureFitsHull(v,cells))
     return this.say("The bed would exceed the hull's block or size limit.");
@@ -6353,7 +6455,12 @@ const AV_DRESS_LEG=[[0.16,0.071,0.075],[0.31,0.07,0.07],[0.39,0.065,0.062],[0.44
 const AV_DRESS_SKIRT=[[0.425,0.249,0.19],[0.451,0.246,0.186],[0.485,0.239,0.176],[0.61,0.216,0.156],[0.685,0.198,0.142],[0.72,0.185,0.132],[0.765,0.153,0.108],[0.807,0.148,0.103]];
 
 function avMesh(sex){
-  const female=sex==="female",out=[];
+  const nvHatted=sex.startsWith("nv:");
+
+  if(nvHatted)sex=sex.slice(3);
+
+  const mer=sex==="wc0";
+  const female=mer||sex==="female",out=[];
   const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
   function tri(b,k,a,c,d,na,nc,nd){
     const n=cross(sub(c,a),sub(d,a));
@@ -6407,7 +6514,11 @@ function avMesh(sex){
   }
 
   // Rigid joints: 0 trunk, 1 head, 2/3 arms, 4/5 legs.
-  for(const side of [-1,1]){
+  if(sex.startsWith("wc")){
+    wcGeometry(Number(sex.slice(2)),loft,oval,box);
+    if(!mer)return new Float32Array(out);
+  }
+  if(!mer)for(const side of [-1,1]){
     const leg=side<0?4:5,x=.100*side;
     if(female){
       // The covered thigh is garment geometry. Give the visible shin a
@@ -6427,7 +6538,7 @@ function avMesh(sex){
 
   if(female){
     // Flared skirt, a darker hem, fitted bodice, and a woven waist sash.
-    loft(0,2,AV_DRESS_SKIRT,12,3);
+    if(!mer)loft(0,2,AV_DRESS_SKIRT,12,3);
     loft(0,2,[[.765,.154,.108],[.90,.151,.110],[1.07,.185,.132],[1.171,.161,.107]]);
     loft(0,12,[[.764,.157,.112],[.814,.156,.113]]);
     box(0,8,0,.79,-.114,.047,.026,.012);
@@ -6485,6 +6596,11 @@ function avMesh(sex){
     oval(1,1,-.071,1.593,-.143,.116,.052,.060);
     oval(1,1,.081,1.608,-.132,.093,.044,.055);
   }
+
+  if(nvHatted&&!mer){
+    nvTricorn(loft,flat);
+  }
+
   return new Float32Array(out);
 }
 
@@ -6572,6 +6688,7 @@ function compassMount(f,ox,oz,arm=null){
 function avFigure(s){
   const f=avBaseFigure(s),q=s.climb,a=s.av;
   f.climb=0;f.climbGait=0;f.torch=0;
+  f.parrot=wcShoulder(s.inv);
   f.compass=!s.rest&&s.inv?.selected===COMPASS_ITEM&&s.inv.counts.get(COMPASS_ITEM)>0;
   if(q&&!s.rest&&!s.p.driver){
     const [nx,nz]=ladderNormal(q),p=s.p;
@@ -6852,7 +6969,11 @@ class AvatarDraw{
     }
     const key=[look.sex,look.hair,look.skin,look.outfit].join("/");
     if(key!==this.paintKey){this.paintKey=key;this.colors=avPaint(look);}
-    return {mesh:this.mesh(look.sex),bones,colors:this.colors,
+    return {
+      mesh:this.mesh(
+        f.nvCaptain?"nv:"+look.sex:look.sex
+      ),
+      bones,colors:this.colors,
       torch:f.torch?torchMount(f,ox,oz,bones.subarray(48,64)):null,
       compass:f.compass?compassMount(f,ox,oz,bones.subarray(48,64)):null};
   }
@@ -7312,6 +7433,10 @@ function gunPlace(s,v,x,y,z){
   const inv=s.inv,w=s.w,id=inv.selected,spec=GUN_SPECS[id];
   if(!spec||!(inv.counts.get(id)>0))return;
   const d=placementBow(s.yaw,v),parts=gunFoot(x,y,z,d,id);
+
+  if(!v&&parts.some(([a,b,c])=>
+    nvLockedCell(w,a,b,c)
+  ))return s.say(NV_LOCK_MESSAGE);
   if(v&&!v.moored)return s.say("Moor the ship before mounting a cannon.");
   if(!cubeBody(v?v.id(x,y-1,z):w.id(x,y-1,z)))
     return s.say("The breech needs a solid block underneath it.");
@@ -7342,6 +7467,13 @@ function gunPlace(s,v,x,y,z){
   s.say(itemName(id)+" mounted. Its muzzle points in the placement direction.");
 }
 function gunCollect(s,v,x,y,z){
+
+  if(v?.nvTower||(!v&&nvLockedCell(s.w,x,y,z)))
+    return s.say(NV_LOCK_MESSAGE);
+
+  if(v?.nvPirate)
+    return s.say(NV_PIRATE_MESSAGE);
+
   if(v&&!v.moored)return s.say("Moor the ship before removing a cannon.");
   const q=gunCell(s,v,x,y,z),id=q?.id,p=q?.cannon;
   if(!isCannon(id)||!gunPartOK(p,id))return s.say("Invalid cannon assembly.");
@@ -7368,25 +7500,46 @@ function gunHeight(d,q){
   return slope*d*(1-d/range);
 }
 function gunPoint(b,d){
-  return [b[0]+b[3]*d,b[1]+gunHeight(d,b[5]),b[2]+b[4]*d];
+  return [b[0]+b[3]*d,b[1]+nvShotHeight(b,d),b[2]+b[4]*d];
 }
+
 function gunReadBalls(a,budget){
   if(a.version<6)return [];
-  const r=a.ordnance,modern=a.version>=7;
-  saveOK(saveObject(r)&&r.version===(modern?2:1)&&Array.isArray(r.balls)&&
-    r.balls.length<=GUN_MAX_LIVE,"Invalid cannonball records.");
+
+  const r=a.ordnance;
+  const latest=a.version>=12;
+  const modern=a.version>=7;
+
+  saveOK(
+    saveObject(r)&&
+    r.version===(latest?3:modern?2:1)&&
+    Array.isArray(r.balls)&&
+    r.balls.length<=GUN_MAX_LIVE,
+    "Invalid cannonball records."
+  );
+
   chargeSave(budget,r.balls.length);
-  return r.balls.map(b=>{
-    saveOK(Array.isArray(b)&&b.length===(modern?8:7)&&
-      b.slice(0,3).every(n=>saveNum(n,-SAVE_COORD-256,SAVE_COORD+256))&&
-      b.slice(3,5).every(n=>saveNum(n,-1.000001,1.000001))&&
-      Math.abs(Math.hypot(b[3],b[4])-1)<1e-6&&
-      saveNum(b[5],0,1)&&saveNum(b[6],0,GUN_MAX_RANGE)&&
-      Math.hypot(b[6],gunHeight(b[6],b[5]))<=GUN_MAX_RANGE+EPS&&
-      (!modern||isCannon(b[7])),"Invalid cannonball position or flight.");
-    return modern?b.slice():[...b,GUN];
+
+  return r.balls.map(source=>{
+    saveOK(
+      Array.isArray(source)&&
+      source.length===(latest?10:modern?8:7),
+      "Invalid cannonball record length."
+    );
+
+    const b=latest?
+      source.slice():
+      modern?[...source,0,0]:[...source,GUN,0,0];
+
+    saveOK(
+      nvBallValid(b),
+      "Invalid cannonball position or flight."
+    );
+
+    return b;
   });
 }
+
 function gunCheckPart(x,y,z,q,at){
   if(!isCannon(q.id))return;
   const t=q.cannon,id=q.id;
@@ -7582,7 +7735,10 @@ class CannonSystem{
         (g.x+.5)*EDGE+fx*off+rx*across,
         (g.y+.5)*EDGE+up,
         (g.z+.5)*EDGE+fz*off+rz*across);
-      this.balls.push([...p,dx,dz,q,0,g.id]);
+      this.balls.push([
+        ...p,dx,dz,q,0,g.id,
+        NV_PLAYER_SHOT,0
+      ]);
       for(let i=0;i<3;i++)muzzleSum[i]+=p[i];
       if(g.id===GUN)small++;else large++;
     }
@@ -7612,13 +7768,18 @@ class CannonSystem{
   trace(a,b,previous,timeFrac,bins,radius){
     const s=this.sim,span=Math.hypot(...b.map((n,i)=>n-a[i]));
     let best=Infinity,wet=false,contact=null;
-    const note=(t,isWater,p)=>{
+    let nvBody=null;
+
+    const note=(t,isWater,p,body=null)=>{
       if(t<best||(Math.abs(t-best)<1e-10&&!isWater&&wet)){
         best=t;wet=isWater;contact=p;
+        nvBody=body;
       }
     };
     const masks=[];
-    for(const v of s.fleet.ships){
+    for(const v of nvNearbyBodies(
+      s.fleet,a[0],a[2],span+radius
+    )){
       const old=previous?.get(v);
       const motion=old?Math.hypot(v.x-old[0],v.z-old[2]):0;
       if(Math.hypot(a[0]-v.x,a[2]-v.z)>v.radius+span+motion+EDGE*2+radius)continue;
@@ -7630,7 +7791,14 @@ class CannonSystem{
         const [lo,hi]=ladderBox(x,y,z,id===B.LADDER?fixtureRecord(v,x,y,z)?.ladder:null);
         const t=gunSphereHit(la,lb,lo,hi,radius);
         if(t!==null&&t<=best)
-          note(t,false,gunWorldAt(v,gunContact(la,lb,t,lo,hi),old,t*timeFrac));
+          note(
+            t,false,
+            gunWorldAt(
+              v,gunContact(la,lb,t,lo,hi),
+              old,t*timeFrac
+            ),
+            v
+          );
       });
 
       // Retain the existing fractional-liquid / hull-mask semantics.
@@ -7682,7 +7850,9 @@ class CannonSystem{
       const t=gunSphereHit(a,b,lo,hi,radius);
       if(t!==null)note(t,false,gunContact(a,b,t,lo,hi));
     });
-    return best===Infinity?null:{p:contact,t:best*timeFrac,wet};
+    return best===Infinity?null:{
+      p:contact,t:best*timeFrac,wet,nvBody
+    };
   }
 
   step(dt,previous){
@@ -7693,18 +7863,22 @@ class CannonSystem{
     for(const b of this.balls){
       const d=b[6],q=b[5],move=(17+23*q)*dt;
       let next=d+move,limited=false;
-      if(Math.hypot(next,gunHeight(next,q))>=GUN_MAX_RANGE){
+      if(Math.hypot(next,nvShotHeight(b,next))>=GUN_MAX_RANGE){
         let lo=d,hi=next;
         for(let j=0;j<22;j++){
           const m=(lo+hi)*.5;
-          if(Math.hypot(m,gunHeight(m,q))>GUN_MAX_RANGE)hi=m;else lo=m;
+          if(Math.hypot(m,nvShotHeight(b,m))>GUN_MAX_RANGE)hi=m;else lo=m;
         }
         next=lo;limited=true;
       }
       const id=b[7]??GUN,spec=GUN_SPECS[id];
       const h=this.trace(gunPoint(b,d),gunPoint(b,next),previous,
         clamp((next-d)/move,0,1),bins,spec.ball);
-      if(h){h.id=id;hits.push(h);}
+      if(h){
+        h.id=id;
+        h.nvSource=b[8]??NV_PLAYER_SHOT;
+        hits.push(h);
+      }
       else if(!limited){b[6]=next;keep.push(b);}
     }
     this.balls=keep;
@@ -7938,6 +8112,2934 @@ function gunHud(s){
   if(bar.getAttribute("aria-label")!==aria)bar.setAttribute("aria-label",aria);
 }
 
+// tidelands-patch: wildlife-and-pets-v1 sha256=48b8e53e68a1df36937bea800227db9c5414e749608daabb94b012cbc79080cb
+// ========================================================================
+// Pirate Tidelands: Wildlife and Pets
+// All coordinates use world units unless explicitly identified as voxels.
+// ========================================================================
+
+const WC_MER=0, WC_CAT=1, WC_BIRD=2, WC_CRAB=3, WC_TUNA=4;
+
+const WC_DT=DT*6;
+const WC_RANGE=38;
+const WC_MAX=2048;
+const WC_ACTIVE=128;
+const WC_REGION_MAX=8192;
+const WC_BED_RANGE=6;
+const WC_HOME_DAY=5.5;
+const WC_HOME_NIGHT=11;
+const WC_FEAR=5;
+const WC_ESCAPE=12;
+const WC_GRAVITY=21;
+
+const WC_WILD_CAP=[1,2,4,5,5];
+const WC_SPAWN_MIN=[3,13,9,12,8];
+const WC_SPAWN_SPAN=[3,13,12,10,9];
+
+// Foot-based physical dimensions for terrestrial animals.
+const WC_RADIUS=[1.38,.205,.115,.145];
+const WC_HEIGHT=[1.95,.64,.37,.19];
+
+// Center-based aquatic clearance.
+// Index 5 is a special swimming volume for mermaids.
+const WC_ROOM=[
+  [FISH_RADIUS,FISH_HALF_HEIGHT],
+  [FISH_RADIUS,FISH_HALF_HEIGHT],
+  [FISH_RADIUS,FISH_HALF_HEIGHT],
+  [.58,.285],
+  [.75,.365],
+  [1.40,1.02]
+];
+
+const WC_MODES=new Set([
+  "idle","walk","run","sit","sleep","swim","perch",
+  "fly","jump","fall"
+]);
+
+const WC_DIRS=[
+  [1,0],[1,1],[0,1],[-1,1],
+  [-1,0],[-1,-1],[0,-1],[1,-1]
+];
+
+// The reference jump is integrated using the existing player's
+// semi-implicit gravity and 120 Hz physics timestep.
+const WC_JUMP_HEIGHT=(()=>{
+  let velocity=7.35,height=0;
+  for(let i=0;i<200;i++){
+    velocity-=WC_GRAVITY*DT;
+    if(velocity<=0)break;
+    height+=velocity*DT;
+  }
+  return 2*height;
+})();
+
+const WC_JUMP_V=Math.sqrt(2*WC_GRAVITY*WC_JUMP_HEIGHT);
+
+function wcAngle(a){
+  return Math.atan2(Math.sin(a),Math.cos(a));
+}
+
+function wcDeltaAngle(a,b,t){
+  return a+wcAngle(b-a)*t;
+}
+
+function wcDistance(a,b){
+  return Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+}
+
+function wcPos(e){
+  return [e.x,e.y,e.z];
+}
+
+function wcWorldPoint(e,x=e.x,y=e.y,z=e.z){
+  return e.ship?e.ship.world(x,y,z):[x,y,z];
+}
+
+function wcCell(x,z){
+  return key2(section(voxel(x)),section(voxel(z)));
+}
+
+function wcSnap(e){
+  if(e.k===WC_CAT&&e.placed){
+    e.nvPrevStep=e.nvStep??0;
+  }
+
+  e.px=e.x;
+  e.py=e.y;
+  e.pz=e.z;
+  e.pyaw=e.yaw;
+  e.ppitch=e.pitch;
+  return e;
+}
+
+function wcDisplay(e,alpha){
+  const p=wcWorldPoint(
+    e,
+    lerp(e.px,e.x,alpha),
+    lerp(e.py,e.y,alpha),
+    lerp(e.pz,e.z,alpha)
+  );
+  return {
+    x:p[0],y:p[1],z:p[2],
+
+    nvStride:e.k===WC_CAT&&e.placed?
+      wcDeltaAngle(
+        e.nvPrevStep??e.nvStep??0,
+        e.nvStep??0,
+        alpha
+      ):undefined,
+
+    nvPace:e.k===WC_CAT&&e.placed?
+      clamp((e.nvSpeed||0)/.68,0,1.05):
+      undefined,
+
+    yaw:wcDeltaAngle(e.pyaw,e.yaw,alpha)+(e.ship?.yaw||0),
+    pitch:lerp(e.ppitch,e.pitch,alpha)
+  };
+}
+
+function wcTunaScale(variant){
+  return variant===4?1.26:.96;
+}
+
+function wcItem(e){
+  if(e.k===WC_CAT)return WC_CAT_ITEM;
+  if(e.k===WC_CRAB)return WC_CRAB_ITEM;
+  if(e.k===WC_BIRD)return WC_BIRD_ITEMS[e.skin];
+  return 0;
+}
+
+function wcLabel(e){
+  if(e.k===WC_CAT)return e.placed?"Pet Bobcat":"Bobcat";
+  if(e.k===WC_BIRD)return e.placed?"Pet Parrot":"Parrot";
+  if(e.k===WC_CRAB)return "Crab";
+  return "Mermaid";
+}
+
+// ========================================================================
+// Shared color palettes.
+// ========================================================================
+
+const WC_COLOR_CACHE=new Map();
+
+function wcColors(kind,skin=0,identity=0){
+  const suffix=kind===WC_MER?identity%64:0;
+  const key=kind+":"+skin+":"+suffix;
+  let result=WC_COLOR_CACHE.get(key);
+  if(result)return result;
+
+  if(kind===WC_MER){
+    const a=hash(identity,skin,11,0x4923ac);
+    result=avPaint({
+      sex:"female",
+      hair:a%AV_HAIR.length,
+      skin:(a>>>8)%AV_SKIN.length,
+      outfit:(a>>>16)%AV_OUTFIT.length
+    });
+
+    const tails=[
+      ["#16866d","#45d7bc","#0c584e"],
+      ["#226391","#62cce2","#163f6c"],
+      ["#79519e","#c58ce0","#523978"],
+      ["#19877f","#e7b85b","#0d5b65"]
+    ];
+
+    const colors=tails[skin%tails.length];
+    colors.forEach((c,i)=>result.set(avRGB(c),(5+i)*3));
+
+    const trim=avRGB(colors[1]);
+    result.set(trim.map(n=>n*.73),12*3);
+  }else{
+    let palette;
+
+    if(kind===WC_CAT){
+      palette=[
+        "#bd8346","#edd4a6","#67432c","#27221e",
+        "#d6ae44","#b87365","#976035","#fff1d3"
+      ];
+    }else if(kind===WC_BIRD){
+      const birds=[
+        ["#da3434","#3185d7","#f4c333"],
+        ["#2479c4","#164c90","#f4b622"],
+        ["#4eaf50","#24734c","#dc443e"],
+        ["#1eb6b9","#6b4baf","#78d56e"]
+      ];
+      palette=[
+        ...birds[skin%4],
+        "#f5e7ca","#efba53","#242329","#785d43"
+      ];
+    }else if(kind===WC_CRAB){
+      const shells=[
+        ["#b94026","#ed7040","#852f24"],
+        ["#d87232","#ef9956","#995125"],
+        ["#a86942","#d8a36d","#77462d"]
+      ];
+      palette=[
+        ...shells[skin%3],
+        "#171e20","#f2d0a0","#ad4d33"
+      ];
+    }else{
+      palette=skin===4?
+        ["#819eb3","#19496e","#d7e3e8","#55768a",
+         "#101c28","#bacbd5","#346283"]:
+        ["#8aaabd","#23577d","#e2ebec","#eac039",
+         "#141d29","#f8d869","#2c789d"];
+    }
+
+    result=new Float32Array(AV_COLORS*3);
+    palette.forEach((hex,i)=>result.set(avRGB(hex),i*3));
+  }
+
+  WC_COLOR_CACHE.set(key,result);
+  return result;
+}
+
+
+// ========================================================================
+// Pixel art for inventories, chests and the hotbar.
+// ========================================================================
+
+const WC_ICONS={
+  cat:[
+    "3......3",
+    "03....30",
+    "00000000",
+    "02400420",
+    "00155100",
+    ".011110.",
+    "..0110..",
+    "...00..."
+  ],
+  bird:[
+    "..000...",
+    ".00033..",
+    ".0035344",
+    "..000.4.",
+    ".11000..",
+    ".11120..",
+    "..1126..",
+    "..12...."
+  ],
+  crab:[
+    "1......1",
+    "11.33.11",
+    ".100001.",
+    "20000002",
+    ".100001.",
+    "2.1001.2",
+    ".2....2.",
+    "........"
+  ],
+  tuna:[
+    "........",
+    "...3....",
+    "3.11111.",
+    ".1000041",
+    ".002222.",
+    "3..222..",
+    "....3...",
+    "........"
+  ]
+};
+
+function wcPixel(id,x,y){
+  let art,palette;
+
+  if(id===WC_CAT_ITEM){
+    art=WC_ICONS.cat;
+    palette=wcColors(WC_CAT);
+  }else if(id===WC_CRAB_ITEM){
+    art=WC_ICONS.crab;
+    palette=wcColors(WC_CRAB);
+  }else if(WC_BIRD_ITEMS.includes(id)){
+    art=WC_ICONS.bird;
+    palette=wcColors(WC_BIRD,WC_BIRD_ITEMS.indexOf(id));
+  }else if(id===262||id===263){
+    art=WC_ICONS.tuna;
+    palette=wcColors(WC_TUNA,WC_FIDS.indexOf(id));
+  }else return null;
+
+  const code=art[y][x];
+  if(code===".")return null;
+  const i=Number(code)*3;
+  return [
+    Math.round(palette[i]*255),
+    Math.round(palette[i+1]*255),
+    Math.round(palette[i+2]*255)
+  ];
+}
+
+
+// ========================================================================
+// Procedural wildlife geometry.
+//
+// Uses the existing avatar loft, ellipsoid and box geometry functions.
+// Each creature uses the existing six-bone WebGL format, so the geometry
+// participates in the same lighting, fog and shadow passes.
+// Bind direction is -Z.
+// ========================================================================
+
+function wcGeometry(kind,loft,oval,box){
+  if(kind===WC_MER){
+    // Tail replaces the entire female lower body.
+    loft(0,5,[
+      [.394,.137,.106],
+      [.475,.168,.122],
+      [.615,.188,.143],
+      [.730,.171,.119],
+      [.802,.153,.108]
+    ],16,7);
+
+    loft(4,5,[
+      [-.026,.073,.058],
+      [.125,.099,.076],
+      [.256,.124,.092],
+      [.345,.140,.104],
+      [.457,.145,.111]
+    ],16,7);
+
+    loft(5,5,[
+      [-.365,.048,.041],
+      [-.268,.049,.044],
+      [-.161,.060,.048],
+      [-.034,.076,.060],
+      [.020,.078,.061]
+    ],14,7);
+
+    // Decorative rings and scales.
+    for(let j=0;j<5;j++){
+      const y=.445+j*.063;
+      const r=.148+.033*Math.sin(j*.72);
+      for(let n=0;n<10;n++){
+        const a=TAU*(n+(j&1)*.5)/10;
+        oval(0,j%3===0?6:7,
+          Math.sin(a)*r,y,-Math.cos(a)*r*.72,
+          .021,.012,.015,4,6);
+      }
+    }
+
+    for(const side of [-1,1]){
+      // Divided flukes.
+      loft(5,6,[
+        [-.633,.029,.018,side*.274,.035],
+        [-.578,.095,.024,side*.205,.022],
+        [-.487,.121,.030,side*.144,.012],
+        [-.410,.092,.033,side*.086,0],
+        [-.331,.042,.041,side*.027,0]
+      ],10);
+
+      // Side fins.
+      loft(4,6,[
+        [.045,.021,.018,side*.183,.046],
+        [.135,.036,.026,side*.158,.030],
+        [.278,.036,.032,side*.115,.008]
+      ],8);
+
+      oval(5,7,side*.15,-.502,.031,
+        .065,.014,.013,4,8);
+    }
+    return;
+  }
+
+  if(kind===WC_CAT){
+    // Body, chest, rump and belly.
+    oval(0,0,0,.354,.006,.149,.156,.322,8,14);
+    oval(0,6,0,.362,.187,.152,.155,.161,7,12);
+    oval(0,1,0,.309,-.175,.126,.139,.144,7,12);
+    oval(0,1,0,.256,-.012,.112,.072,.229,6,12);
+    oval(0,0,0,.425,-.203,.134,.137,.139,7,12);
+
+    // Short bobbed tail.
+    oval(0,0,0,.407,.331,.050,.058,.083,6,9);
+    oval(0,3,0,.431,.395,.046,.048,.047,5,9);
+
+    // Head and cheeks.
+    oval(1,0,0,.485,-.311,.153,.138,.137,9,15);
+    oval(1,1,0,.444,-.397,.108,.071,.068,6,12);
+    oval(1,3,0,.468,-.460,.026,.016,.014,5,8);
+    oval(1,2,0,.423,-.454,.021,.006,.008,4,7);
+
+    for(const side of [-1,1]){
+      oval(1,1,side*.093,.444,-.364,
+        .071,.061,.071,6,10);
+
+      // Pointed ears and ear tufts.
+      loft(1,0,[
+        [.548,.062,.054,side*.083,-.300],
+        [.599,.048,.041,side*.099,-.302],
+        [.652,.015,.013,side*.111,-.298]
+      ],8);
+
+      loft(1,3,[
+        [.628,.026,.025,side*.108,-.298],
+        [.657,.013,.012,side*.112,-.297],
+        [.690,.003,.003,side*.118,-.292]
+      ],7);
+
+      oval(1,5,side*.098,.601,-.339,
+        .021,.030,.009,5,7);
+
+      // Eyes.
+      oval(1,4,side*.065,.509,-.425,
+        .030,.023,.013,5,9);
+      oval(1,3,side*.065,.508,-.438,
+        .009,.019,.005,5,8);
+      oval(1,7,side*.068,.516,-.443,
+        .004,.005,.003,4,6);
+
+      // Dark facial lines.
+      oval(1,2,side*.105,.533,-.401,
+        .026,.009,.016,4,8);
+      oval(1,2,side*.125,.466,-.386,
+        .017,.008,.023,4,8);
+
+      // Visible coat spots.
+      for(let j=0;j<7;j++){
+        const z=-.184+j*.061;
+        const y=.385+.038*Math.sin(j*2.1);
+        const width=.141-.025*Math.abs(z);
+        oval(0,2,side*width,y,z,
+          .013,.019,.024,4,7);
+
+        if(j%2===0){
+          oval(0,2,side*.136,y-.078,z+.021,
+            .012,.013,.016,4,7);
+        }
+      }
+
+      for(let j=0;j<2;j++){
+        const bone=(side<0?2:3)+j*2;
+        const x=side*.097;
+        const z=j?.190:-.181;
+
+        oval(bone,j?6:0,x,.271,z,
+          .063,.132,.074,6,10);
+
+        loft(bone,0,[
+          [.045,.039,.046,x,z-.010],
+          [.144,.043,.049,x,z],
+          [.246,.055,.053,x,z]
+        ],9);
+
+        oval(bone,1,x,.042,z-.028,
+          .049,.040,.071,5,10);
+
+        oval(bone,2,x,.124,z,
+          .045,.010,.050,4,8);
+      }
+    }
+    return;
+  }
+
+  if(kind===WC_BIRD){
+    // Body and contrasting chest.
+    oval(0,0,0,.158,0,.086,.112,.087,8,12);
+    oval(0,2,0,.151,-.044,.070,.093,.059,7,12);
+    oval(0,0,0,.213,-.018,.078,.071,.066,6,10);
+
+    // Head and hooked bill.
+    oval(1,0,0,.291,-.049,.088,.086,.084,8,14);
+    oval(1,4,0,.279,-.126,.048,.035,.047,6,10);
+    oval(1,5,0,.257,-.154,.030,.032,.023,5,9);
+    oval(1,4,0,.248,-.122,.034,.018,.029,5,9);
+
+    for(const side of [-1,1]){
+      oval(1,3,side*.063,.290,-.092,
+        .029,.038,.035,6,10);
+      oval(1,5,side*.079,.299,-.105,
+        .013,.015,.013,5,8);
+      oval(1,3,side*.085,.304,-.113,
+        .004,.005,.004,4,6);
+
+      const wing=side<0?2:3;
+
+      loft(wing,1,[
+        [.039,.017,.041,side*.086,.108],
+        [.100,.029,.078,side*.085,.057],
+        [.183,.034,.085,side*.081,.018],
+        [.228,.027,.055,side*.071,-.008]
+      ],10);
+
+      oval(wing,2,side*.104,.167,.018,
+        .016,.039,.063,5,9);
+      oval(wing,0,side*.087,.222,-.010,
+        .033,.037,.048,6,9);
+
+      // Tail feathers.
+      const tail=side<0?4:5;
+      loft(tail,1,[
+        [.026,.019,.024,side*.028,.264],
+        [.061,.024,.055,side*.025,.202],
+        [.111,.029,.073,side*.020,.104]
+      ],8);
+
+      oval(tail,2,side*.026,.045,.230,
+        .018,.011,.038,4,7);
+
+      // Feet and toes.
+      box(0,6,side*.034,.037,.005,.015,.067,.016);
+      box(0,6,side*.034,.012,-.020,.026,.018,.069);
+      box(0,6,side*.034,.012,.022,.018,.018,.035);
+    }
+    return;
+  }
+
+  if(kind===WC_CRAB){
+    oval(0,0,0,.074,0,.111,.057,.082,7,13);
+    oval(0,2,0,.051,.004,.101,.032,.073,6,12);
+    oval(0,1,0,.102,-.009,.082,.024,.058,5,11);
+
+    for(const side of [-1,1]){
+      const claw=side<0?2:3;
+
+      oval(claw,0,side*.111,.078,-.054,
+        .047,.027,.029,5,9);
+      oval(claw,1,side*.147,.090,-.092,
+        .037,.036,.040,6,10);
+      oval(claw,1,side*.165,.109,-.122,
+        .015,.017,.030,5,8);
+      oval(claw,1,side*.137,.095,-.128,
+        .014,.015,.028,5,8);
+
+      box(1,2,side*.039,.123,-.051,.012,.051,.013);
+      oval(1,3,side*.039,.151,-.051,
+        .015,.015,.015,5,8);
+      oval(1,4,side*.042,.156,-.061,
+        .005,.005,.005,4,6);
+
+      for(let j=0;j<4;j++){
+        const leg=4+((j+(side>0?1:0))&1);
+        const z=-.043+j*.033;
+        const reach=.153+.012*Math.sin(j*1.3);
+
+        loft(leg,5,[
+          [.010,.009,.009,side*(reach+.016),z+.012],
+          [.043,.012,.014,side*reach,z],
+          [.064,.013,.014,side*.105,z-.003]
+        ],7);
+      }
+    }
+    return;
+  }
+
+  if(kind===WC_TUNA){
+    // Long, hydrodynamic body.
+    oval(0,0,0,0,-.077,.121,.153,.410,10,18);
+    oval(0,1,0,.060,-.068,.118,.108,.385,9,16);
+    oval(0,2,0,-.063,-.082,.112,.101,.369,9,16);
+
+    for(const side of [-1,1]){
+      // Lateral stripe and gill markings.
+      oval(0,5,side*.115,.006,-.069,
+        .009,.010,.275,4,11);
+
+      oval(0,6,side*.100,-.001,-.264,
+        .012,.061,.016,5,9);
+
+      oval(1,4,side*.092,.029,-.349,
+        .015,.022,.022,6,9);
+
+      oval(1,2,side*.102,.035,-.355,
+        .006,.007,.008,4,7);
+
+      const fin=side<0?2:3;
+
+      loft(fin,3,[
+        [-.119,.016,.035,side*.202,.139],
+        [-.079,.023,.057,side*.165,.042],
+        [-.025,.021,.066,side*.110,-.079]
+      ],8);
+    }
+
+    // Mouth.
+    oval(1,4,0,-.025,-.472,
+      .048,.008,.016,5,8);
+
+    // Dorsal and ventral fins.
+    loft(0,3,[
+      [.103,.014,.092,0,-.050],
+      [.157,.012,.062,0,-.032],
+      [.233,.005,.015,0,.028]
+    ],8);
+
+    loft(0,3,[
+      [-.212,.005,.014,0,.139],
+      [-.158,.011,.038,0,.104],
+      [-.104,.013,.067,0,.071]
+    ],8);
+
+    oval(4,0,0,0,.281,.063,.070,.159,7,12);
+
+    // Tiny finlets.
+    for(let j=0;j<4;j++){
+      const z=.145+j*.053;
+      const h=.121-j*.015;
+      oval(4,3,0,h,z,.009,.022,.020,4,7);
+      oval(4,3,0,-h,z,.009,.017,.019,4,7);
+    }
+
+    // Forked caudal fin.
+    loft(5,3,[
+      [.000,.019,.038,0,.381],
+      [.066,.016,.052,0,.417],
+      [.137,.011,.046,0,.462],
+      [.210,.005,.010,0,.536]
+    ],9);
+
+    loft(5,3,[
+      [-.210,.005,.010,0,.536],
+      [-.137,.011,.046,0,.462],
+      [-.066,.016,.052,0,.417],
+      [.000,.019,.038,0,.381]
+    ],9);
+  }
+}
+
+
+// ========================================================================
+// Articulation and renderer integration.
+// ========================================================================
+
+function wcPacket(renderer,kind,skin,id,p,mode,time,phase,ox,oz,
+                  mount=null,scale=1){
+  const t=time+phase;
+  const bones=new Float32Array(16*AV_BONES);
+
+  let root;
+
+  if(mount){
+    root=mount.slice();
+  }else{
+    let y=p.y;
+    let pitch=p.pitch||0;
+    let roll=0;
+
+    if(kind===WC_MER){
+      pitch=-1.24+pitch+.025*Math.sin(t*2);
+      roll=.075*Math.sin(t*1.9);
+
+      root=avPivot(
+        avMatrix(p.x-ox,y,p.z-oz,
+          p.yaw+Math.PI*.5,pitch,roll),
+        0,.79,0
+      );
+    }else{
+      if(kind===WC_CAT){
+        if(mode==="sleep"){
+          y-=.146-.005*Math.sin(t*2.7);
+        }else if(mode==="sit"){
+          y-=.035;
+          pitch=.24;
+        }else if(mode==="run"){
+          y+=.022*Math.abs(Math.sin(t*13));
+        }else if(mode==="walk"){
+          y+=.009*(p.nvPace??1)*
+            Math.abs(Math.sin(p.nvStride??(t*7)));
+        }
+      }
+
+      if(kind===WC_BIRD&&mode==="fly"){
+        pitch=-.22+pitch*.4;
+        roll=.06*Math.sin(t*8);
+      }
+
+      root=avMatrix(
+        p.x-ox,y,p.z-oz,
+        p.yaw+Math.PI*.5,pitch,roll
+      );
+    }
+  }
+
+  if(scale!==1){
+    for(let j=0;j<12;j++)root[j]*=scale;
+  }
+
+  for(let i=0;i<AV_BONES;i++)bones.set(root,i*16);
+
+  const joint=(i,x,y,z,pitch=0,roll=0,yaw=0,parent=0)=>{
+    const local=avPivot(
+      avMatrix(x,y,z,yaw,pitch,roll),x,y,z
+    );
+    mul(
+      bones.subarray(i*16,i*16+16),
+      bones.subarray(parent*16,parent*16+16),
+      local
+    );
+  };
+
+  if(kind===WC_MER){
+    const wave=Math.sin(t*3.8);
+    const moving=mode==="swim"?1:.38;
+
+    joint(1,0,1.265,0,
+      .92+.08*Math.sin(t*2.1),0,
+      .19*Math.sin(t*.91));
+
+    for(const side of [-1,1]){
+      joint(side<0?2:3,
+        .215*side,1.153,0,
+        -.26+.28*Math.sin(t*2.5+side),
+        side*(.34+.16*Math.cos(t*2.5+side)));
+    }
+
+    joint(4,0,.435,0,
+      wave*.26*moving,0,
+      .08*Math.sin(t*2.2));
+
+    joint(5,0,.004,0,
+      Math.sin(t*3.8-1.1)*.42*moving,
+      .05*Math.sin(t*1.1),0,4);
+  }
+
+  if(kind===WC_CAT){
+    const running=mode==="run";
+    const walking=mode==="walk";
+    const sleeping=mode==="sleep";
+    const sitting=mode==="sit";
+
+    const wave=Math.sin(
+      !running&&p?.nvStride!==undefined?
+        p.nvStride:t*(running?13:7)
+    );
+
+    const gait=running?.79:
+      walking?.46*(p?.nvPace??1):0;
+
+    joint(1,0,.422,-.217,
+      sleeping?-.79:
+      sitting?.14:
+      .054*Math.sin(t*2.1),
+      sleeping?.20:0,
+      sleeping?1.07:
+      running?0:.32*Math.sin(t*.91));
+
+    for(const side of [-1,1]){
+      let front=side*wave*gait;
+      let rear=-side*wave*gait;
+
+      if(sleeping){
+        front=-1.19;
+        rear=1.15;
+      }else if(sitting){
+        rear=1.14;
+        front=-.18;
+      }else if(mode==="jump"){
+        front=.76;
+        rear=-.82;
+      }
+
+      joint(side<0?2:3,
+        side*.097,.321,-.181,front);
+
+      joint(side<0?4:5,
+        side*.097,.321,.190,rear);
+    }
+  }
+
+  if(kind===WC_BIRD){
+    const flight=mode==="fly";
+    const stretch=Math.pow(
+      .5+.5*Math.cos(t*1.21),22
+    );
+
+    const flap=flight?
+      1.20+.79*Math.sin(t*29):
+      .035+.41*stretch;
+
+    joint(1,0,.231,-.033,
+      .12*Math.sin(t*2.07)+.35*stretch,
+      .08*Math.sin(t*1.4),
+      .51*Math.sin(t*1.05));
+
+    for(const side of [-1,1]){
+      joint(side<0?2:3,
+        side*.075,.229,.003,
+        flight?.17:0,
+        side*flap);
+
+      joint(side<0?4:5,
+        side*.023,.115,.084,
+        .12*Math.sin(t*2.3),
+        side*.09*stretch);
+    }
+  }
+
+  if(kind===WC_CRAB){
+    const wave=Math.sin(t*18);
+
+    joint(1,0,.104,-.047,
+      .07*Math.sin(t*3.9));
+
+    joint(2,-.082,.076,-.038,
+      .18*Math.sin(t*3.2),-.08);
+
+    joint(3,.082,.076,-.038,
+      .18*Math.sin(t*3.2+1.3),.08);
+
+    const gait=mode==="walk"?.16:.025;
+    joint(4,0,.066,0,wave*gait);
+    joint(5,0,.066,0,-wave*gait);
+  }
+
+  if(kind===WC_TUNA){
+    const wave=Math.sin(t*8.4);
+    joint(2,-.11,-.024,-.08,0,-.12*wave);
+    joint(3,.11,-.024,-.08,0,.12*wave);
+
+    joint(4,0,0,.180,0,0,.23*wave);
+
+    joint(5,0,0,.345,
+      0,0,.31*Math.sin(t*8.4-.76),4);
+  }
+
+  const a={
+    id,
+    mesh:renderer.avatarDraw.mesh("wc"+kind),
+    bones,
+    colors:wcColors(kind,skin,
+      typeof id==="number"?id:
+      Math.floor(phase*100)),
+    torch:null,
+    compass:null
+  };
+
+  a.bounds=avWorldBounds(a);
+  return a;
+}
+
+function wcRender(renderer,s,actors,figures,cam,ox,oz,distance){
+  const wildlife=s.wild;
+  const clock=s.w.clock;
+  const limit=distance+2;
+
+  const add=(kind,skin,id,p,mode,phase,scale=1)=>{
+    if(Math.hypot(p.x-cam.x,p.z-cam.z)>limit)return;
+
+    actors.push(wcPacket(
+      renderer,kind,skin,id,p,mode,
+      clock,phase,ox,oz,null,scale
+    ));
+  };
+
+  const alpha=clamp(wildlife.acc/WC_DT,0,1);
+
+  for(const e of wildlife.active){
+    const p=wcDisplay(e,alpha);
+    add(e.k,e.skin,"wild:"+e.id,p,e.mode,e.phase);
+  }
+
+  const fishAlpha=clamp(s.fish.acc/FISH_TICK,0,1);
+
+  for(const f of s.fish.active){
+    if(f.variant<3)continue;
+
+    const p=fishDisplay(f,fishAlpha,clock);
+
+    add(WC_TUNA,f.variant,
+      "tuna:"+f.id,p,"swim",f.phase,
+      wcTunaScale(f.variant));
+  }
+
+  // The original pirate packets occupy the first figures.length entries.
+  // The mount transform follows the trunk and not the swinging hand.
+  for(let i=0;i<figures.length;i++){
+    const figure=figures[i];
+    const bird=figure.pose.parrot||0;
+    if(!bird)continue;
+
+    const actor=actors[i];
+    const parent=actor.bones.subarray(0,16);
+
+    const local=avMatrix(
+      -.277,1.163,.002,
+      -.14,.014,0
+    );
+
+    const mount=mat();
+    mul(mount,parent,local);
+
+    const packet=wcPacket(
+      renderer,WC_BIRD,bird-1,
+      "shoulder:"+String(figure.id),
+      null,"perch",clock,bird*.93,
+      ox,oz,mount,.77
+    );
+
+    const owner=figure.id===cam.avViewOwner;
+    const close=Math.hypot(
+      mount[12]-(cam.x-ox),
+      mount[13]-cam.y,
+      mount[14]-(cam.z-oz)
+    )<.38;
+
+    // Avoid local camera clipping without suppressing remote characters.
+    packet.wcHidden=owner&&(
+      cam.avSelfDraw!=="full"||close
+    );
+
+    actors.push(packet);
+  }
+}
+
+
+// ========================================================================
+// Picking against oriented animal-sized boxes.
+// ========================================================================
+
+function wcTestBox(cam,p,length,height,width,bottom,limit){
+  const c=Math.cos(p.yaw),s=Math.sin(p.yaw);
+  const dx=cam.x-p.x,dz=cam.z-p.z;
+
+  const origin=[
+    c*dx+s*dz,
+    cam.y-p.y,
+    -s*dx+c*dz
+  ];
+
+  const dir=[
+    c*cam.f[0]+s*cam.f[2],
+    cam.f[1],
+    -s*cam.f[0]+c*cam.f[2]
+  ];
+
+  const lo=[-length/2,bottom,-width/2];
+  const hi=[length/2,bottom+height,width/2];
+
+  const b=boxRay(origin,dir,lo,hi);
+  if(!b)return null;
+
+  const t=b.near>=.02?b.near:b.far;
+  if(t<.02||t>=limit-.001)return null;
+
+  return {
+    t,
+    box:{
+      p:[
+        p.x+c*lo[0]-s*lo[2],
+        p.y+lo[1],
+        p.z+s*lo[0]+c*lo[2]
+      ],
+      c,s,
+      size:[length,height,width]
+    }
+  };
+}
+
+function wcTarget(s,cam,limit){
+  let best=null;
+  const alpha=clamp(s.wild.acc/WC_DT,0,1);
+
+  for(const e of s.wild.active){
+    // Mermaids remain ambient and do not intercept building clicks.
+    if(e.k===WC_MER)continue;
+
+    const p=wcDisplay(e,alpha);
+    let dims;
+
+    if(e.k===WC_CAT){
+      dims=e.mode==="sleep"?
+        [.90,.49,.49,-.02]:
+        [.98,.70,.40,-.015];
+    }else if(e.k===WC_BIRD){
+      dims=[.46,.40,.25,-.015];
+    }else{
+      dims=[.31,.20,.39,-.012];
+    }
+
+    const h=wcTestBox(cam,p,...dims,limit);
+
+    if(h){
+      best={
+        kind:"wildlife",wild:e,
+        id:wcItem(e),t:h.t,wcBox:h.box
+      };
+      limit=h.t;
+    }
+  }
+
+  for(const f of s.fish.active){
+    if(f.variant<3)continue;
+
+    const p=fishDisplay(
+      f,clamp(s.fish.acc/FISH_TICK,0,1),s.w.clock
+    );
+
+    const size=wcTunaScale(f.variant);
+
+    const h=wcTestBox(
+      cam,p,1.10*size,.48*size,.43*size,
+      -.24*size,limit
+    );
+
+    if(h){
+      best={
+        kind:"fish",fish:f,
+        id:WC_FIDS[f.variant],
+        t:h.t,wcBox:h.box
+      };
+      limit=h.t;
+    }
+  }
+
+  return best;
+}
+
+
+// ========================================================================
+// Serialization and network records.
+// ========================================================================
+
+function wcPack(e,shipID,full){
+  const row=[
+    e.id,e.k,e.skin,e.placed,shipID,
+    e.x,e.y,e.z,e.yaw,e.pitch,e.phase,e.mode
+  ];
+
+  if(full){
+    row.push(
+      e.home.slice(),
+      e.bed?e.bed.slice():null,
+      e.origin,
+      e.timer,e.nap,e.fear,e.dir,e.vy,
+      e.arc?e.arc.slice():null
+    );
+  }
+
+  if(e.k===WC_CAT&&e.placed){
+    row.push(
+      e.nvStep??0,
+      e.nvSpeed??0
+    );
+  }
+
+  return row;
+}
+
+function wcReadRow(row,resolve,full){
+  saveOK(
+    Array.isArray(row)&&(
+      row.length===(full?21:12)||
+      row.length===(full?23:14)
+    ),
+    "Invalid wildlife record."
+  );
+
+  const [
+    id,k,skin,placed,sid,x,y,z,yaw,pitch,phase,mode
+  ]=row;
+
+  const ship=sid===null?null:resolve(sid);
+
+  saveOK(
+    saveInt(id,1,Number.MAX_SAFE_INTEGER-1)&&
+    saveInt(k,0,3)&&
+    saveInt(skin,0,k===WC_CRAB?2:k===WC_CAT?0:3)&&
+    saveBool(placed)&&
+    !(placed&&k===WC_MER)&&
+    (sid===null||(ship!==null&&ship!==undefined&&
+      placed&&(k===WC_CAT||k===WC_BIRD)))&&
+    [x,y,z].every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
+    saveNum(yaw,-TAU*2,TAU*2)&&
+    saveNum(pitch,-1.6,1.6)&&
+    saveNum(phase,0,TAU)&&
+    WC_MODES.has(mode),
+    "Invalid wildlife position or appearance."
+  );
+
+  const e={
+    id,k,skin,placed,ship,x,y,z,yaw,pitch,phase,mode,
+    home:[x,y,z],bed:null,origin:null,
+    timer:0,nap:0,fear:0,dir:yaw,vy:0,arc:null,
+    route:[],task:"",wait:0,goal:null
+  };
+
+  if(full){
+    const [
+      home,bed,origin,timer,nap,fear,dir,vy,arc
+    ]=row.slice(12);
+
+    saveOK(
+      Array.isArray(home)&&home.length===3&&
+      home.every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
+      (bed===null||(placed&&k===WC_CAT&&
+        Array.isArray(bed)&&bed.length===3&&
+        bed.every(n=>saveInt(n,-SAVE_COORD/EDGE,SAVE_COORD/EDGE))))&&
+      (placed?origin===null:saveColumnKey(origin))&&
+      saveNum(timer,0,180)&&saveNum(nap,0,300)&&
+      saveNum(fear,0,30)&&saveNum(dir,-TAU*2,TAU*2)&&
+      saveNum(vy,-24,12),
+      "Invalid wildlife movement or home record."
+    );
+
+    if(arc!==null){
+      saveOK(
+        (k===WC_CAT||k===WC_BIRD)&&
+        Array.isArray(arc)&&arc.length===9&&
+        arc.slice(0,6).every(
+          n=>saveNum(n,-SAVE_COORD,SAVE_COORD)
+        )&&
+        saveNum(arc[7],.05,30)&&
+        saveNum(arc[6],0,arc[7]+EPS)&&
+        saveNum(arc[8],0,20)&&
+        Math.hypot(
+          arc[3]-arc[0],arc[4]-arc[1],arc[5]-arc[2]
+        )<=40&&
+        (k!==WC_CAT||arc[8]<arc[7]),
+        "Invalid animal flight or jump."
+      );
+    }
+
+    Object.assign(e,{
+      home:home.slice(),
+      bed:bed?.slice()??null,
+      origin,timer,nap,fear,dir,vy,
+      arc:arc?.slice()??null
+    });
+  }
+
+  const ordinary=full?21:12;
+
+  if(row.length===ordinary+2){
+
+    saveOK(
+      k===WC_CAT&&placed&&
+      saveNum(row[ordinary],0,TAU+EPS)&&
+      saveNum(row[ordinary+1],0,1.05),
+      "Invalid pet bobcat movement state."
+    );
+
+    e.nvStep=row[ordinary];
+    e.nvSpeed=row[ordinary+1];
+
+  }else if(k===WC_CAT&&placed){
+
+    e.nvStep=0;
+    e.nvSpeed=0;
+  }
+
+  return wcSnap(e);
+}
+
+function wcReadSave(a,budget,ships){
+  if(a.version<11)return null;
+
+  const w=a.wildlife;
+
+  saveOK(
+    saveObject(w)&&w.version===1&&
+    saveInt(w.nextId,1,Number.MAX_SAFE_INTEGER-1)&&
+    saveInt(w.rng,0,4294967295)&&
+    saveNum(w.acc,-EPS,WC_DT+EPS)&&
+    Array.isArray(w.timers)&&w.timers.length===5&&
+    w.timers.every(n=>saveNum(n,0,120))&&
+    Array.isArray(w.regions)&&
+    w.regions.length<=WC_REGION_MAX&&
+    Array.isArray(w.entities)&&w.entities.length<=WC_MAX,
+    "Invalid wildlife system."
+  );
+
+  chargeSave(budget,w.regions.length+w.entities.length);
+
+  const regions=new Map();
+
+  for(const row of w.regions){
+    saveOK(
+      Array.isArray(row)&&row.length===2&&
+      typeof row[0]==="string"&&
+      /^[123]:/.test(row[0])&&
+      saveColumnKey(row[0].slice(2))&&
+      !regions.has(row[0])&&
+      saveNum(row[1],0,Number.MAX_SAFE_INTEGER),
+      "Invalid wildlife spawning region."
+    );
+    regions.set(row[0],row[1]);
+  }
+
+  const ids=new Set(),sources=new Set();
+
+  const entities=w.entities.map(row=>{
+    const e=wcReadRow(
+      row,
+      id=>saveInt(id,0,ships.length-1)?id:undefined,
+      true
+    );
+
+    saveOK(
+      e.id<w.nextId&&!ids.has(e.id),
+      "Duplicate wildlife entity."
+    );
+
+    ids.add(e.id);
+
+    if(!e.placed){
+      const key=e.k+":"+e.origin;
+      saveOK(!sources.has(key),
+        "Duplicate natural wildlife spawn.");
+      sources.add(key);
+    }
+
+    return e;
+  });
+
+  return {
+    nextId:w.nextId,rng:w.rng,acc:w.acc,
+    timers:w.timers.slice(),regions,entities
+  };
+}
+
+
+// ========================================================================
+// Wildlife navigation and movement.
+// ========================================================================
+
+function wcArcPoint(kind,a,time){
+  const [x0,y0,z0,x1,y1,z1,,duration,extra]=a;
+
+  if(time>=duration-EPS)return [x1,y1,z1];
+
+  const t=clamp(time/duration,0,1);
+
+  if(kind===WC_BIRD){
+    const u=ease(t);
+    return [
+      lerp(x0,x1,u),
+      lerp(y0,y1,u)+Math.sin(Math.PI*t)*extra,
+      lerp(z0,z1,u)
+    ];
+  }
+
+  const u=clamp(
+    (time-extra)/Math.max(.001,duration-extra),0,1
+  );
+
+  return [
+    lerp(x0,x1,u),
+    y0+WC_JUMP_V*time-.5*WC_GRAVITY*time*time,
+    lerp(z0,z1,u)
+  ];
+}
+
+class WCWorld{
+  constructor(s){
+    this.s=s;
+    this.w=s.w;
+
+    this.entities=new Map();
+    this.active=[];
+    this.regions=new Map();
+
+    this.nextId=1;
+    this.rng=(this.w.gen.s^0x934fd6a3)>>>0;
+    this.acc=0;
+    this.timers=[1.5,3,2.5,4.5,5.5];
+    this.pathBudget=1;
+  }
+
+  random(){
+    this.rng=(Math.imul(1664525,this.rng)+1013904223)>>>0;
+    return this.rng/4294967296;
+  }
+
+  between(a,b){
+    return lerp(a,b,this.random());
+  }
+
+  make(k,skin,x,y,z,placed=false,ship=null,origin=null){
+    if(this.entities.size>=WC_MAX||
+       this.nextId>=Number.MAX_SAFE_INTEGER-1)return null;
+
+    const yaw=this.between(-Math.PI,Math.PI);
+
+    const e=wcSnap({
+      id:this.nextId++,
+      k,skin,placed,ship,origin,
+      x,y,z,yaw,pitch:0,
+      phase:this.random()*TAU,
+      mode:k===WC_MER?"swim":k===WC_BIRD?"perch":"idle",
+      home:[x,y,z],
+      bed:null,
+      timer:this.between(.6,3),
+      nap:this.between(12,38),
+      fear:0,dir:yaw,vy:0,
+      arc:null,route:[],task:"",wait:0,goal:null
+    });
+
+    this.entities.set(e.id,e);
+    return e;
+  }
+
+  remove(e){
+    this.entities.delete(e.id);
+    this.active=this.active.filter(q=>q!==e);
+  }
+
+  clearRoute(e){
+    e.route=[];
+    e.task="";
+    e.goal=null;
+  }
+
+  repairShips(){
+    const fleet=this.s.fleet;
+
+    for(const e of this.entities.values()){
+      const v=e.ship;
+      if(!v||fleet.ships.includes(v))continue;
+
+      const p=v.world(e.x,e.y,e.z);
+      const yaw=wcAngle(e.yaw+v.yaw);
+
+      e.ship=null;
+      [e.x,e.y,e.z]=p;
+      e.yaw=e.dir=yaw;
+      e.home=p.slice();
+      e.bed=null;
+      e.arc=null;
+      e.mode=e.k===WC_BIRD?"perch":"idle";
+      e.timer=0;
+      this.clearRoute(e);
+
+      // If the supporting deck has become another vessel, remount.
+      const deck=fleet.overlap(
+        p[0],p[1]-.035,p[2],.07,.038
+      );
+
+      if(deck){
+        const local=deck.local(...p);
+        e.ship=deck;
+        [e.x,e.y,e.z]=local;
+        e.yaw=e.dir=wcAngle(yaw-deck.yaw);
+        e.home=local.slice();
+
+        if(e.k===WC_CAT)this.associateBed(e);
+      }
+
+      wcSnap(e);
+    }
+  }
+
+  onLaunch(v,x0,y0,z0){
+    for(const e of this.entities.values()){
+      if(!e.placed||e.ship||
+         (e.k!==WC_CAT&&e.k!==WC_BIRD))continue;
+
+      const ix=voxel(e.x)-x0;
+      const iy=voxel(e.y-.025)-y0;
+      const iz=voxel(e.z)-z0;
+
+      if(!cubeBody(v.id(ix,iy,iz)))continue;
+
+      e.ship=v;
+      e.x-=x0*EDGE;e.y-=y0*EDGE;e.z-=z0*EDGE;
+      e.home=[e.x,e.y,e.z];
+      e.bed=null;
+      e.arc=null;
+      this.clearRoute(e);
+
+      if(e.k===WC_CAT)this.associateBed(e);
+
+      wcSnap(e);
+    }
+  }
+
+  refresh(){
+    this.repairShips();
+
+    const players=mpActors(this.w,this.s);
+    const rows=[];
+
+    for(const e of this.entities.values()){
+      const [x,,z]=wcWorldPoint(e);
+      if(!this.w.col(voxel(x),voxel(z)))continue;
+
+      let d=Infinity;
+      for(const a of players){
+        d=Math.min(d,(a.p.x-x)**2+(a.p.z-z)**2);
+      }
+
+      if(d<=WC_RANGE**2)rows.push([e,d]);
+    }
+
+    rows.sort((a,b)=>
+      Number(b[0].placed)-Number(a[0].placed)||
+      a[1]-b[1]||a[0].id-b[0].id
+    );
+
+    this.active=rows.slice(0,WC_ACTIVE).map(row=>row[0]);
+  }
+
+  count(k,x,z,r=WC_RANGE,placed=null){
+    let count=0;
+
+    for(const e of this.entities.values()){
+      if(e.k!==k||
+         (placed!==null&&e.placed!==placed))continue;
+
+      const p=wcWorldPoint(e);
+      if((p[0]-x)**2+(p[2]-z)**2<r*r)count++;
+    }
+
+    return count;
+  }
+
+  nearby(x,y,z,r=.48,ignore=null){
+    for(const e of this.entities.values()){
+      if(e===ignore)continue;
+
+      const p=wcWorldPoint(e);
+      if(Math.hypot(p[0]-x,p[1]-y,p[2]-z)<r)return true;
+    }
+
+    return false;
+  }
+
+  occupied(x,y,z){
+    for(const e of this.active){
+      if(!e.placed||e.k===WC_MER)continue;
+      const [a,b,c]=wcWorldPoint(e);
+      const r=WC_RADIUS[e.k];
+
+      if(y+EDGE>b+EPS&&y<b+WC_HEIGHT[e.k]-EPS&&
+         Math.abs(x-a)<HALF+r&&
+         Math.abs(z-c)<HALF+r)return true;
+    }
+
+    return false;
+  }
+
+  clear(e,x,y,z){
+    const k=e.k,v=e.ship;
+    const r=WC_RADIUS[k],h=WC_HEIGHT[k];
+
+    const [wx,wy,wz]=v?v.world(x,y,z):[x,y,z];
+
+    if(Math.abs(wx)>SAVE_COORD||
+       Math.abs(wz)>SAVE_COORD||
+       wy<0||wy>H*EDGE+20)return false;
+
+    if(!this.w.col(voxel(wx),voxel(wz)))return false;
+
+    const co=v?.c??1,si=v?.s??0;
+
+    return !this.w.square(wx,wy,wz,r,h,co,si)&&
+      !this.s.fleet.overlap(wx,wy,wz,r,h,co,si)&&
+      !pointWet(this.w,wx,wy+.025,wz)&&
+      !pointWet(this.w,wx,wy+h*.7,wz);
+  }
+
+  support(e,x=e.x,y=e.y,z=e.z){
+    const grid=e.ship||this.w;
+    return grid.id(
+      voxel(x),voxel(y-.026),voxel(z)
+    );
+  }
+
+  stand(e,x,y,z){
+    const id=this.support(e,x,y,z);
+
+    if(!cubeBody(id)||id===B.CAMPFIRE)return false;
+
+    if(e.k===WC_CRAB){
+      if(id!==B.SAND)return false;
+
+      if(!e.placed&&
+         this.w.gen.profile(x,z).b!==BEACH)return false;
+    }
+
+    return this.clear(e,x,y,z);
+  }
+
+  sweep(e,a,b){
+    const n=Math.max(1,Math.ceil(wcDistance(a,b)/.085));
+
+    for(let i=1;i<=n;i++){
+      const t=i/n;
+      if(!this.clear(
+        e,
+        lerp(a[0],b[0],t),
+        lerp(a[1],b[1],t),
+        lerp(a[2],b[2],t)
+      ))return false;
+    }
+
+    return true;
+  }
+
+  fall(e){
+    e.mode="fall";
+    e.vy=Math.max(-9,e.vy-WC_GRAVITY*WC_DT);
+
+    const target=e.y+e.vy*WC_DT;
+
+    if(this.clear(e,e.x,target,e.z)){
+      e.y=target;
+      return;
+    }
+
+    let lo=target,hi=e.y;
+
+    for(let i=0;i<12;i++){
+      const mid=(lo+hi)/2;
+      if(this.clear(e,e.x,mid,e.z))hi=mid;
+      else lo=mid;
+    }
+
+    const y=Math.round(hi/EDGE)*EDGE;
+
+    if(Math.abs(y-hi)<.005&&this.stand(e,e.x,y,e.z)){
+      e.y=y;
+      e.timer=0;
+      e.mode=e.k===WC_BIRD?"perch":"idle";
+    }else{
+      e.y=hi;
+    }
+
+    e.vy=0;
+  }
+
+  outside(e,p=wcPos(e)){
+    const [x,y,z]=p;
+    const grid=e.ship||this.w;
+
+    const ix=voxel(x),iz=voxel(z);
+    const top=e.ship?e.ship.max[1]+1:H;
+
+    for(let j=voxel(y+.7);j<top;j++){
+      const id=grid.id(ix,j,iz);
+
+      if(cubeBody(id)&&id!==B.LEAF&&id!==B.NEEDLE){
+        return false;
+      }
+    }
+
+    if(e.ship){
+      const [wx,wy,wz]=e.ship.world(x,y,z);
+
+      for(let j=voxel(wy+.7);j<H;j++){
+        const id=this.w.id(voxel(wx),j,voxel(wz));
+        if(cubeBody(id)&&id!==B.LEAF&&id!==B.NEEDLE)
+          return false;
+      }
+    }
+
+    return true;
+  }
+
+  // ----------------------------------------------------------------------
+  // Complete-bed discovery and association.
+  // ----------------------------------------------------------------------
+
+  associateBed(e){
+    if(e.k!==WC_CAT||!e.placed)return;
+
+    const v=e.ship,grid=v||this.w;
+
+    let best=null,range=WC_BED_RANGE;
+
+    const test=(x,y,z,record)=>{
+      if(record.id!==B.BED)return;
+
+      const part=record.bed;
+      if(part&&(part[1]||part[2]))return;
+
+      if(Math.abs((x+.5)*EDGE-e.x)>WC_BED_RANGE+2||
+         Math.abs((z+.5)*EDGE-e.z)>WC_BED_RANGE+2||
+         Math.abs((y+1)*EDGE-e.y)>WC_BED_RANGE)return;
+
+      const h={id:B.BED,x,y,z,ship:v};
+
+      if(!this.s.bedUsable(h))return;
+
+      const b=avBedInfo(this.s,h);
+      if(!b)return;
+
+      const point=[b.local.x,b.local.top,b.local.z];
+
+      const d=wcDistance(wcPos(e),point);
+      if(d>range)return;
+
+      range=d;
+      best={point,bed:[x,y,z]};
+    };
+
+    if(v){
+      for(const q of v.list)test(q.x,q.y,q.z,q);
+    }else{
+      const radius=WC_BED_RANGE+2;
+      const ax=section(voxel(e.x-radius));
+      const bx=section(voxel(e.x+radius));
+      const az=section(voxel(e.z-radius));
+      const bz=section(voxel(e.z+radius));
+
+      for(let cz=az;cz<=bz;cz++){
+        for(let cx=ax;cx<=bx;cx++){
+          const edits=this.w.edits.get(key2(cx,cz));
+          if(!edits)continue;
+
+          for(const [i,q] of edits){
+            if(q.id!==B.BED)continue;
+
+            test(
+              cx*N+(i&15),
+              i>>8,
+              cz*N+((i>>4)&15),
+              q
+            );
+          }
+        }
+      }
+    }
+
+    if(best){
+      e.home=best.point;
+      e.bed=best.bed;
+      e.nap=this.between(8,25);
+    }
+  }
+
+  bedInfo(e){
+    if(!e.bed)return null;
+
+    const [x,y,z]=e.bed;
+    const hit={id:B.BED,x,y,z,ship:e.ship};
+
+    if(!this.s.bedUsable(hit))return null;
+
+    return avBedInfo(this.s,hit);
+  }
+
+  bedBusy(e){
+    if(!e.bed)return false;
+
+    const [x,y,z]=e.bed;
+
+    for(const actor of mpActors(this.w,this.s)){
+      const h=actor.rest?.hit;
+      if(!h||(h.ship||null)!==e.ship)continue;
+
+      const a=bedAnchor(
+        h.ship||this.w,h.x,h.y,h.z
+      )||[h.x,h.y,h.z];
+
+      if(a[0]===x&&a[1]===y&&a[2]===z)return true;
+    }
+
+    for(const q of this.active){
+      if(q===e||q.k!==WC_CAT||q.ship!==e.ship||
+         !q.bed||
+         (q.mode!=="sleep"&&q.task!=="nap"))continue;
+
+      if(q.bed[0]===x&&q.bed[1]===y&&q.bed[2]===z)
+        return true;
+    }
+
+    return false;
+  }
+
+  checkBed(e){
+    if(!e.bed)return false;
+
+    const [x,y,z]=e.bed;
+    const grid=e.ship||this.w;
+    const record=fixtureRecord(grid,x,y,z);
+
+    if(record?.id===B.BED)return true;
+
+    e.bed=null;
+    e.home=wcPos(e);
+    e.mode="idle";
+    e.timer=0;
+    this.clearRoute(e);
+    return false;
+  }
+
+  // ----------------------------------------------------------------------
+  // Bounded grid navigation.
+  // ----------------------------------------------------------------------
+
+  neighbor(e,p,dx,dz){
+    const x=(voxel(p[0])+dx+.5)*EDGE;
+    const z=(voxel(p[2])+dz+.5)*EDGE;
+
+    for(const rise of [0,1,-1]){
+      const y=p[1]+rise*EDGE;
+      if(!this.stand(e,x,y,z))continue;
+
+      const high=Math.max(p[1],y);
+
+      if(!this.clear(e,p[0],high,p[2])||
+         !this.clear(e,x,high,z))continue;
+
+      if(dx&&dz){
+        if(!this.clear(e,x,high,p[2])||
+           !this.clear(e,p[0],high,z))continue;
+      }
+
+      return [x,y,z];
+    }
+
+    return null;
+  }
+
+  plan(e,task){
+    if(this.pathBudget<=0)return false;
+    this.pathBudget--;
+
+    const origin=wcPos(e);
+    const goal=e.home;
+    const limit=task==="off"?85:650;
+
+    const key=p=>key3(
+      voxel(p[0]),Math.round(p[1]/EDGE),voxel(p[2])
+    );
+
+    const list=[{p:origin,from:-1}];
+    const seen=new Set([key(origin)]);
+
+    const hit=p=>{
+      const d=wcDistance(p,goal);
+
+      if(task==="nap"){
+        return d<.39&&Math.abs(p[1]-goal[1])<.04&&
+          this.support(e,...p)===B.BED;
+      }
+
+      if(task==="home")return d<2.2;
+
+      if(task==="off"){
+        return this.support(e,...p)!==B.BED;
+      }
+
+      if(task==="outside"){
+        return this.outside(e,p)&&
+          this.support(e,...p)!==B.BED;
+      }
+
+      return false;
+    };
+
+    let found=-1;
+
+    for(let i=0;i<list.length&&i<limit;i++){
+      const p=list[i].p;
+
+      if(hit(p)){
+        found=i;
+        break;
+      }
+
+      for(const [dx,dz] of SIDES){
+        const q=this.neighbor(e,p,dx,dz);
+        if(!q)continue;
+
+        if(Math.hypot(
+          q[0]-origin[0],q[2]-origin[2]
+        )>13)continue;
+
+        const k=key(q);
+        if(seen.has(k))continue;
+        seen.add(k);
+
+        list.push({p:q,from:i});
+      }
+    }
+
+    if(found<0)return false;
+
+    const route=[];
+
+    while(found>0){
+      route.push(list[found].p);
+      found=list[found].from;
+    }
+
+    route.reverse();
+
+    if(task==="nap"){
+      if(!this.stand(e,...goal))return false;
+      route.push(goal.slice());
+    }
+
+    e.route=route;
+    e.task=task;
+    e.mode="walk";
+    e.timer=0;
+    return true;
+  }
+
+  startArc(e,target){
+    if(!this.stand(e,...target))return false;
+
+    const origin=wcPos(e);
+    const bird=e.k===WC_BIRD;
+
+    const d=wcDistance(origin,target);
+    if(d<.2||d>32)return false;
+
+    const dy=target[1]-origin[1];
+    let duration,extra;
+
+    if(bird){
+      duration=Math.max(.85,d/this.between(3.4,4.3));
+
+      extra=clamp(
+        1.65+Math.abs(dy)*.40+d*.12,
+        1.7,7.0
+      );
+    }else{
+      if(dy>WC_JUMP_HEIGHT+EPS||dy< -2.5)return false;
+
+      const apex=WC_JUMP_V/WC_GRAVITY;
+      const remaining=Math.sqrt(
+        2*Math.max(0,WC_JUMP_HEIGHT-dy)/WC_GRAVITY
+      );
+
+      duration=apex+remaining;
+
+      // Delay horizontal movement for a raised destination until
+      // the animal's feet can clear the ledge.
+      extra=dy>0?Math.max(0,apex-remaining):0;
+
+      if(duration-extra<.02)return false;
+    }
+
+    const a=[
+      ...origin,...target,0,duration,extra
+    ];
+
+    const checks=Math.max(10,
+      Math.ceil((d+(bird?2*extra:5.2))/.105)
+    );
+
+    for(let i=1;i<=checks;i++){
+      const p=wcArcPoint(e.k,a,duration*i/checks);
+      if(!this.clear(e,...p))return false;
+    }
+
+    e.arc=a;
+    e.mode=bird?"fly":"jump";
+    e.yaw=Math.atan2(
+      target[2]-origin[2],
+      target[0]-origin[0]
+    );
+
+    this.clearRoute(e);
+    return true;
+  }
+
+  advanceArc(e){
+    const a=e.arc;
+    const old=wcPos(e);
+
+    const t=Math.min(a[7],a[6]+WC_DT);
+    const p=wcArcPoint(e.k,a,t);
+
+    if(!this.sweep(e,old,p)){
+      e.arc=null;
+      e.mode="fall";
+      e.timer=0;
+      e.pitch=0;
+      return;
+    }
+
+    a[6]=t;
+    [e.x,e.y,e.z]=p;
+
+    const horizontal=Math.hypot(
+      p[0]-old[0],p[2]-old[2]
+    );
+
+    e.pitch=clamp(
+      Math.atan2(p[1]-old[1],horizontal+.001),
+      -.43,.43
+    );
+
+    if(t>=a[7]-EPS){
+      e.arc=null;
+      e.pitch=0;
+      e.vy=0;
+
+      if(e.k===WC_BIRD){
+        e.mode="perch";
+        e.home=wcPos(e);
+        e.timer=this.between(4,12);
+      }else{
+        e.mode="idle";
+        e.timer=0;
+      }
+    }
+  }
+
+  tryLeap(e,dx,dz,force=false){
+    if(e.k!==WC_CAT)return false;
+
+    const ix=voxel(e.x),iz=voxel(e.z);
+    const lengths=force?[4,3,2]:[1,2,3];
+
+    for(const length of lengths){
+      const x=(ix+dx*length+.5)*EDGE;
+      const z=(iz+dz*length+.5)*EDGE;
+
+      for(const up of force?[0,1,2,3,4,5,-1]:[2,3,4,5,1,0]){
+        const y=e.y+up*EDGE;
+
+        if(!this.stand(e,x,y,z))continue;
+
+        if(this.startArc(e,[x,y,z]))return true;
+      }
+    }
+
+    return false;
+  }
+
+  nextGroundStep(e){
+    const primary=Math.round(e.dir/(TAU/8));
+    const sign=this.random()<.5?-1:1;
+
+    const order=[
+      0,sign,-sign,2*sign,-2*sign,3*sign,-3*sign,4
+    ];
+
+    for(const offset of order){
+      const [dx,dz]=WC_DIRS[(primary+offset+16)%8];
+
+      if(offset===0&&e.mode==="run"&&
+         this.random()<.045&&
+         this.tryLeap(e,dx,dz,true))return true;
+
+      const p=this.neighbor(e,wcPos(e),dx,dz);
+
+      if(p){
+        if(e.placed&&e.k===WC_CAT){
+          const day=this.s.phase>=.25&&this.s.phase<.75;
+          const bound=e.bed&&!day?
+            WC_HOME_NIGHT+1:WC_HOME_DAY+1;
+
+          const now=Math.hypot(
+            e.x-e.home[0],e.z-e.home[2]
+          );
+
+          const next=Math.hypot(
+            p[0]-e.home[0],p[2]-e.home[2]
+          );
+
+          if(next>bound&&next>=now)continue;
+
+          if(this.support(e,...p)===B.BED&&
+             e.bed&&this.bedBusy(e))continue;
+        }
+
+        e.route=[p];
+        return true;
+      }
+
+      if(offset===0&&e.k===WC_CAT&&
+         (!e.placed||e.mode==="run")&&
+         this.tryLeap(e,dx,dz))return true;
+    }
+
+    e.timer=0;
+    e.dir=wcAngle(e.dir+Math.PI);
+    return false;
+  }
+
+  moveGround(e,speed){
+    let left=speed*WC_DT;
+
+    for(let j=0;j<4&&left>EPS;j++){
+      if(!e.route.length){
+        if(e.task)return;
+        if(!this.nextGroundStep(e)||e.arc)return;
+      }
+
+      const target=e.route[0];
+      const [x,y,z]=target;
+
+      const dx=x-e.x,dz=z-e.z;
+      const dist=Math.hypot(dx,dz);
+
+      const t=dist<EPS?1:Math.min(1,left/dist);
+      const nx=e.x+dx*t,nz=e.z+dz*t;
+      const high=Math.max(y,e.y);
+
+      if(!this.stand(e,x,y,z)||
+         !this.sweep(e,wcPos(e),[e.x,high,e.z])||
+         !this.sweep(e,[e.x,high,e.z],[nx,high,nz])){
+        this.clearRoute(e);
+        e.timer=0;
+        return;
+      }
+
+      e.x=nx;e.z=nz;e.y=high;
+
+      if(dist>EPS){
+        const angle=Math.atan2(dz,dx)+
+          (e.k===WC_CRAB?Math.PI*.5:0);
+
+        e.yaw=wcAngle(angle);
+      }
+
+      left-=dist*t;
+
+      if(t>=1-EPS){
+        e.x=x;e.y=y;e.z=z;
+        e.route.shift();
+
+        if(e.task&&!e.route.length)return;
+      }else break;
+    }
+  }
+
+  groundBrain(e){
+    if(e.k===WC_CAT&&e.placed){
+      return nvPetBrain(this,e);
+    }
+
+    const cat=e.k===WC_CAT;
+    const day=this.s.phase>=6/24&&this.s.phase<18/24;
+
+    if(!e.route.length&&!this.stand(e,e.x,e.y,e.z)){
+      this.fall(e);
+      return;
+    }
+
+    if(e.mode==="fall"){
+      e.mode="idle";
+      e.timer=0;
+      e.vy=0;
+    }
+
+    let fleeing=false;
+
+    if(cat&&!e.placed){
+      let distance=Infinity,nearest=null;
+
+      for(const actor of mpActors(this.w,this.s)){
+        const p=actor.p;
+        const d=Math.hypot(p.x-e.x,p.y-e.y,p.z-e.z);
+
+        if(d<distance){
+          distance=d;
+          nearest=p;
+        }
+      }
+
+      if(distance<WC_FEAR)e.fear=3.4;
+
+      if(nearest&&e.fear>0&&distance<WC_ESCAPE){
+        fleeing=true;
+
+        if(e.mode!=="run")this.clearRoute(e);
+
+        e.mode="run";
+        e.dir=Math.atan2(
+          e.z-nearest.z,e.x-nearest.x
+        );
+
+        e.timer=0;
+      }else if(e.mode==="run"){
+        e.mode="idle";
+        e.timer=.45;
+      }
+    }
+
+    if(cat&&e.placed&&this.checkBed(e)){
+      const busy=this.bedBusy(e);
+      const onBed=this.support(e)===B.BED;
+
+      if(e.day!==undefined&&e.day!==day){
+        this.clearRoute(e);
+        e.wait=0;e.timer=0;
+      }
+      e.day=day;
+
+      if(e.mode==="sleep"){
+        if(day&&!busy&&e.timer>0){
+          if(e.wait<=0){
+            e.wait=.55;
+            if(this.bedInfo(e))return;
+          }else return;
+        }
+
+        e.mode="idle";
+        e.timer=0;
+        e.nap=this.between(35,85);
+        e.wait=0;
+        this.clearRoute(e);
+      }
+
+      if(e.task==="nap"&&(!day||busy)){
+        this.clearRoute(e);
+        e.wait=0;
+        e.nap=this.between(7,18);
+      }
+
+      if(e.task&&!e.route.length){
+        const task=e.task;
+        e.task="";
+
+        if(task==="nap"&&day&&!busy&&
+           wcDistance(wcPos(e),e.home)<.09){
+
+          const bed=this.bedInfo(e);
+
+          if(bed){
+            e.mode="sleep";
+            e.timer=this.between(15,42);
+
+            e.yaw=Math.atan2(
+              bed.local.hz,bed.local.hx
+            );
+
+            e.wait=.5;
+            return;
+          }
+        }
+
+        e.mode="idle";
+        e.timer=this.between(.5,2.5);
+        e.wait=1;
+      }
+
+      if(!e.route.length&&!e.task){
+        const d=wcDistance(wcPos(e),e.home);
+
+        if(busy&&onBed){
+          if(!this.plan(e,"off")){
+            e.mode="walk";
+            e.timer=.7;
+            e.dir=this.random()*TAU;
+          }
+        }else if(e.wait<=0){
+          if(day&&d>WC_HOME_DAY){
+            this.plan(e,"home");
+            e.wait=this.between(2,4);
+          }else if(day&&!busy&&e.nap<=0){
+            if(!this.bedInfo(e)||!this.plan(e,"nap")){
+              e.nap=this.between(5,15);
+            }
+            e.wait=1;
+          }else if(!day&&!this.outside(e)){
+            this.plan(e,"outside");
+            e.wait=this.between(3,7);
+          }else{
+            e.wait=this.between(1.5,3.5);
+          }
+        }
+      }
+    }
+
+    if(!fleeing&&!e.task&&!e.route.length&&e.timer<=0){
+      const dx=e.home[0]-e.x;
+      const dz=e.home[2]-e.z;
+
+      const radius=e.placed?
+        (cat&&e.bed&&!day?WC_HOME_NIGHT:WC_HOME_DAY):
+        cat?13:5;
+
+      const returning=Math.hypot(dx,dz)>radius;
+      const roll=this.random();
+
+      if(returning||roll<.63){
+        e.mode="walk";
+        e.timer=cat?
+          this.between(1.1,3.7):
+          this.between(1.3,4.4);
+
+        e.dir=returning?
+          Math.atan2(dz,dx):
+          this.between(-Math.PI,Math.PI);
+      }else{
+        e.mode=cat&&roll>.83?"sit":"idle";
+
+        e.timer=cat?
+          this.between(1.4,5.7):
+          this.between(.8,3.8);
+      }
+    }
+
+    if(e.mode==="walk"||e.mode==="run"){
+      const speed=cat?
+        (fleeing?7.8:1.28):
+        .39;
+
+      this.moveGround(e,speed);
+    }else{
+      e.yaw=wcAngle(e.yaw+
+        .012*Math.sin(this.w.clock*1.7+e.phase));
+    }
+  }
+
+  // ----------------------------------------------------------------------
+  // Forest perches and parrot flights.
+  // ----------------------------------------------------------------------
+
+  forestPerch(x,z,from=null){
+    let best=null,bestScore=Infinity;
+
+    const test=from||{
+      k:WC_BIRD,placed:false,ship:null
+    };
+
+    const attempts=from?32:45;
+
+    for(let a=0;a<attempts;a++){
+      const angle=this.random()*TAU;
+      const distance=from?
+        this.between(5.5,13.5):
+        this.between(7,29);
+
+      const ix=voxel(x+Math.cos(angle)*distance);
+      const iz=voxel(z+Math.sin(angle)*distance);
+      const col=this.w.col(ix,iz);
+
+      if(!col)continue;
+
+      const wx=(ix+.5)*EDGE,wz=(iz+.5)*EDGE;
+      const profile=this.w.gen.profile(wx,wz);
+
+      if(profile.b!==WOOD&&profile.b!==TAIGA)continue;
+
+      const g=col.g[pack(ix,0,iz)&255];
+
+      for(let j=g+3;j<Math.min(H-2,g+23);j++){
+        const id=this.w.id(ix,j,iz);
+
+        if(id!==B.LEAF&&id!==B.NEEDLE&&
+           id!==B.OAK&&id!==B.PINE)continue;
+
+        if(this.w.placed(ix,j,iz))continue;
+
+        const y=(j+1)*EDGE;
+
+        if(!this.stand(test,wx,y,wz))continue;
+
+        if(this.nearby(wx,y,wz,.48,from))continue;
+
+        const q=[wx,y,wz];
+
+        if(from){
+          if(this.startArc(from,q))return q;
+        }else{
+          // Prefer a subset of lower, accessible branches.
+          const score=(j-g)*.055+this.random();
+
+          if(score<bestScore){
+            best=q;
+            bestScore=score;
+          }
+        }
+
+        break;
+      }
+    }
+
+    return best;
+  }
+
+  birdBrain(e){
+    if(!this.stand(e,e.x,e.y,e.z)){
+      if(!e.placed&&e.wait<=0){
+        e.wait=1;
+
+        if(this.forestPerch(e.x,e.z,e))return;
+      }
+
+      this.fall(e);
+      return;
+    }
+
+    e.mode="perch";
+    e.vy=0;
+
+    if(e.timer<=0){
+      if(!e.placed&&this.forestPerch(e.x,e.z,e)){
+        return;
+      }
+
+      e.timer=this.between(3.5,10);
+
+      // A placed parrot does not change its perch coordinates.
+      e.yaw=wcAngle(e.yaw+this.between(-.55,.55));
+    }
+  }
+
+  // ----------------------------------------------------------------------
+  // Mermaid movement around a natural landmark.
+  // ----------------------------------------------------------------------
+
+  mermaidBrain(e){
+    const h=e.home;
+    const fish=this.s.fish;
+
+    if(e.timer>0&&!e.goal){
+      e.mode="idle";
+      e.pitch*=.92;
+      return;
+    }
+
+    if(!e.goal){
+      const angle=Math.atan2(
+        e.z-h[2],e.x-h[0]
+      )+this.between(.55,1.34);
+
+      const radius=this.between(6.5,12.5);
+
+      for(let i=0;i<8;i++){
+        const a=angle+i*.63;
+
+        const x=h[0]+Math.cos(a)*radius;
+        const z=h[2]+Math.sin(a)*radius;
+
+        const y=clamp(
+          h[1]+this.between(-1.2,3.4),
+          2,SEA-1.15
+        );
+
+        if(fish.canSwim(x,y,z,5)){
+          e.goal=[x,y,z];
+          break;
+        }
+      }
+
+      if(!e.goal){
+        e.timer=.9;
+        return;
+      }
+    }
+
+    const dx=e.goal[0]-e.x;
+    const dy=e.goal[1]-e.y;
+    const dz=e.goal[2]-e.z;
+
+    const dist=Math.hypot(dx,dy,dz);
+
+    if(dist<.42){
+      e.goal=null;
+      e.timer=this.between(.4,3.5);
+      e.mode="idle";
+      return;
+    }
+
+    const speed=.95+.24*Math.sin(
+      this.w.clock*.53+e.phase
+    );
+
+    const step=Math.min(dist,speed*WC_DT);
+    const heading=Math.atan2(dz,dx);
+
+    for(const offset of [0,.42,-.42,.93,-.93,1.65,-1.65]){
+      const angle=heading+offset;
+      const planar=Math.hypot(dx,dz)/dist;
+
+      const x=e.x+Math.cos(angle)*step*planar;
+      const z=e.z+Math.sin(angle)*step*planar;
+      const y=e.y+step*dy/dist;
+
+      if(Math.hypot(x-h[0],z-h[2])>20)continue;
+
+      if(!fish.canSwim(x,y,z,5))continue;
+
+      e.x=x;e.y=y;e.z=z;
+      e.mode="swim";
+
+      e.yaw=wcAngle(
+        wcDeltaAngle(e.yaw,angle,.21)
+      );
+
+      e.pitch=lerp(
+        e.pitch,
+        clamp(Math.atan2(dy,Math.hypot(dx,dz)),-.34,.34),
+        .15
+      );
+
+      return;
+    }
+
+    e.goal=null;
+    e.timer=.6;
+  }
+
+  // ----------------------------------------------------------------------
+  // Habitat spawning.
+  // ----------------------------------------------------------------------
+
+  sourceTaken(k,origin){
+    for(const e of this.entities.values()){
+      if(!e.placed&&e.k===k&&e.origin===origin)
+        return true;
+    }
+
+    return (this.regions.get(k+":"+origin)||0)>this.w.clock;
+  }
+
+  natural(k,skin,p,origin){
+    if(this.sourceTaken(k,origin))return null;
+
+    const e=this.make(
+      k,skin,p[0],p[1],p[2],
+      false,null,origin
+    );
+
+    if(e&&k!==WC_MER&&this.regions.size<WC_REGION_MAX){
+      this.regions.set(
+        k+":"+origin,
+        this.w.clock+this.between(95,210)
+      );
+    }
+
+    return e;
+  }
+
+  spawnMermaid(p){
+    const site=this.w.gen.poiNear(p.x,p.z,WC_RANGE);
+
+    if(site?.kind!==0)return;
+
+    const x=(site.x+.5)*EDGE;
+    const z=(site.z+.5)*EDGE;
+
+    if(Math.hypot(x-p.x,z-p.z)>31)return;
+
+    // Exactly one stable eligibility roll per generated cutter.
+    const roll=rnd(
+      site.x,site.y,site.z,
+      site.salt^0x148b3c29
+    );
+
+    if(roll>=1/3)return;
+
+    const origin=key2(section(site.x),section(site.z));
+
+    if(this.sourceTaken(WC_MER,origin))return;
+
+    const centerY=Math.min(
+      SEA-1.5,(site.y+6.3)*EDGE
+    );
+
+    for(let i=0;i<20;i++){
+      const a=this.random()*TAU;
+      const r=this.between(7.2,11.6);
+
+      const q=[
+        x+Math.cos(a)*r,
+        Math.min(SEA-1.15,centerY+this.between(-.2,2)),
+        z+Math.sin(a)*r
+      ];
+
+      if(!this.s.fish.canSwim(...q,5))continue;
+
+      const e=this.natural(
+        WC_MER,
+        hash(site.x,4,site.z,site.salt)%4,
+        q,origin
+      );
+
+      if(e){
+        e.home=[x,centerY,z];
+        e.timer=.1;
+      }
+      return;
+    }
+  }
+
+  spawnTuna(p){
+    const fish=this.s.fish;
+
+    if(fish.entities.size>=FISH_TOTAL_MAX)return;
+
+    let nearby=0;
+
+    for(const f of fish.entities.values()){
+      if(f.variant>=3&&!f.owned&&
+         Math.hypot(f.x-p.x,f.z-p.z)<WC_RANGE)nearby++;
+    }
+
+    if(nearby>=WC_WILD_CAP[WC_TUNA])return;
+
+    for(let a=0;a<14;a++){
+      const angle=this.random()*TAU;
+      const d=this.between(8,30);
+
+      const x=p.x+Math.cos(angle)*d;
+      const z=p.z+Math.sin(angle)*d;
+
+      if(!this.w.col(voxel(x),voxel(z)))continue;
+
+      const profile=this.w.gen.profile(x,z);
+
+      if(profile.b!==OCEAN||!profile.w)continue;
+
+      const surface=this.w.surface(
+        x,profile.w/8*EDGE+.08,z,3
+      );
+
+      if(!surface)continue;
+
+      const variant=this.random()<.29?4:3;
+      const depth=surface.y-profile.g*EDGE;
+
+      if(depth<(variant===4?5.0:3.0))continue;
+
+      const origin=wcCell(x,z);
+      const slot=fish.regions.get(origin)||0;
+
+      if(slot>=2||
+        (!fish.regions.has(origin)&&
+          fish.regions.size>=FISH_REGION_MAX))continue;
+
+      const y=surface.y-this.between(
+        1.15,Math.min(depth-.8,variant===4?5.2:3.7)
+      );
+
+      if(!fish.canSwim(x,y,z,variant)||
+         fish.nearbyCount(x,z,1.4))continue;
+
+      const f=fish.create(
+        x,y,z,variant,false,origin,slot
+      );
+
+      if(f){
+        fish.regions.set(origin,slot+1);
+        fish.refreshActive();
+      }
+      return;
+    }
+  }
+
+  spawn(k,p){
+    if(k===WC_TUNA){
+      this.spawnTuna(p);
+      return;
+    }
+
+    // Reserve capacity for pets and player placement.
+    if(this.entities.size>=WC_MAX-128)return;
+
+    if(k===WC_MER){
+      this.spawnMermaid(p);
+      return;
+    }
+
+    if(this.count(k,p.x,p.z,WC_RANGE,false)>=WC_WILD_CAP[k])
+      return;
+
+    if(k===WC_BIRD){
+      const point=this.forestPerch(p.x,p.z);
+
+      if(point){
+        this.natural(
+          k,Math.floor(this.random()*4),
+          point,wcCell(point[0],point[2])
+        );
+      }
+
+      return;
+    }
+
+    const test={k,placed:false,ship:null};
+
+    for(let i=0;i<22;i++){
+      const a=this.random()*TAU;
+      const d=this.between(7,29);
+
+      const ix=voxel(p.x+Math.cos(a)*d);
+      const iz=voxel(p.z+Math.sin(a)*d);
+
+      if(!this.w.col(ix,iz))continue;
+
+      const x=(ix+.5)*EDGE,z=(iz+.5)*EDGE;
+      const profile=this.w.gen.profile(x,z);
+
+      if(profile.w||profile.shelter)continue;
+
+      if(k===WC_CAT&&profile.b!==ALPINE)continue;
+      if(k===WC_CRAB&&profile.b!==BEACH)continue;
+
+      const y=profile.g*EDGE;
+      const origin=wcCell(x,z);
+
+      if(this.sourceTaken(k,origin))continue;
+
+      if(!this.stand(test,x,y,z)||
+         this.nearby(x,y,z,1.2))continue;
+
+      if(k===WC_CAT){
+        const ground=this.w.id(ix,profile.g-1,iz);
+
+        if(ground!==B.SNOW&&ground!==B.BASALT)continue;
+      }
+
+      this.natural(
+        k,k===WC_CRAB?Math.floor(this.random()*3):0,
+        [x,y,z],origin
+      );
+
+      return;
+    }
+  }
+
+  // ----------------------------------------------------------------------
+  // Inventory transactions.
+  // ----------------------------------------------------------------------
+
+  take(s,e){
+    if(!e||e.k===WC_MER||
+       this.entities.get(e.id)!==e)return;
+
+    const id=wcItem(e);
+
+    if(!s.inv.canAdd(id))
+      return s.say("That inventory stack is full.");
+
+    const previous=e.placed;
+
+    if(!s.inv.add(id))return;
+
+    this.remove(e);
+
+    if(e.k===WC_CAT){
+      s.say(previous?
+        "Pet Bobcat collected.":
+        "Bobcat caught and tamed. Place it near a bed to give it a home.");
+    }else if(e.k===WC_BIRD){
+      s.say(previous?
+        "Pet Parrot collected.":
+        "Parrot caught and tamed. It will ride on your left shoulder.");
+    }else{
+      s.say("Crab collected. Right click on sand to release it.");
+    }
+  }
+
+  place(s,hit){
+    const inv=s.inv,id=inv.selected;
+
+    if(!WC_ITEMS.has(id)||!(inv.counts.get(id)>0))return;
+
+    const k=id===WC_CAT_ITEM?WC_CAT:
+      id===WC_CRAB_ITEM?WC_CRAB:WC_BIRD;
+
+    const skin=k===WC_BIRD?
+      WC_BIRD_ITEMS.indexOf(id):
+      k===WC_CRAB?Math.floor(this.random()*3):0;
+
+    if(!hit||hit.ny!==1||!cubeBody(hit.id)){
+      return s.say(
+        k===WC_CRAB?
+          "Aim at the top of a sandy beach block.":
+          "Aim at a clear, supported top surface."
+      );
+    }
+
+    const v=hit.ship||null;
+
+    if(v&&(!v.moored||v.wreck)){
+      return s.say("Moor the boat before placing a pet.");
+    }
+
+    if(k===WC_CRAB&&hit.id!==B.SAND)
+      return s.say("Crabs need a sandy surface.");
+
+    if(this.entities.size>=WC_MAX)
+      return s.say("The persistent wildlife limit has been reached.");
+
+    const x=(hit.x+.5)*EDGE;
+    const y=(hit.y+1)*EDGE;
+    const z=(hit.z+.5)*EDGE;
+
+    const test={k,placed:true,ship:v};
+
+    if(!this.stand(test,x,y,z))
+      return s.say("That animal needs a dry, clear, supported space.");
+
+    const [wx,wy,wz]=v?v.world(x,y,z):[x,y,z];
+
+    if(this.nearby(wx,wy,wz,.48))
+      return s.say("Another animal occupies that spot.");
+
+    if(s.playerOverlaps(wx,wy,wz,v?.c??1,v?.s??0))
+      return s.say("That space is occupied.");
+
+    if(this.count(k,wx,wz,WC_RANGE,true)>=24)
+      return s.say("There are too many placed animals of that kind nearby.");
+
+    const e=this.make(k,skin,x,y,z,true,v,null);
+
+    if(!e)return s.say("Unable to place that animal.");
+
+    if(!inv.take(id)){
+      this.remove(e);
+      return;
+    }
+
+    e.yaw=e.dir=wcAngle(
+      s.yaw-Math.PI*.5-(v?.yaw||0)
+    );
+
+    if(k===WC_CAT)this.associateBed(e);
+
+    wcSnap(e);
+    this.refresh();
+
+    if(k===WC_CAT){
+      s.say(e.bed?
+        "Pet Bobcat placed. It has found a bed to call home.":
+        "Pet Bobcat placed. It will wander nearby.");
+    }else if(k===WC_BIRD){
+      s.say("Pet Parrot perched.");
+    }else{
+      s.say("Crab released onto the sand.");
+    }
+  }
+
+  // ----------------------------------------------------------------------
+  // Fixed simulation stepping.
+  // ----------------------------------------------------------------------
+
+  tick(e){
+    wcSnap(e);
+
+    e.timer=Math.max(0,e.timer-WC_DT);
+    e.nap=Math.max(0,e.nap-WC_DT);
+    e.fear=Math.max(0,e.fear-WC_DT);
+    e.wait=Math.max(0,(e.wait||0)-WC_DT);
+
+    if(e.arc){
+      this.advanceArc(e);
+      return;
+    }
+
+    if(e.k===WC_MER){
+      this.mermaidBrain(e);
+    }else if(e.k===WC_BIRD){
+      this.birdBrain(e);
+    }else{
+      this.groundBrain(e);
+    }
+  }
+
+  step(dt){
+    this.acc+=dt;
+
+    while(this.acc+EPS>=WC_DT){
+      this.acc-=WC_DT;
+      this.pathBudget=2;
+
+      let spawning=false;
+
+      for(let k=0;k<5;k++){
+        this.timers[k]-=WC_DT;
+
+        if(this.timers[k]<=0){
+          spawning=true;
+
+          this.timers[k]=WC_SPAWN_MIN[k]+
+            this.random()*WC_SPAWN_SPAN[k];
+
+          for(const a of mpActors(this.w,this.s)){
+            this.spawn(k,a.p);
+          }
+        }
+      }
+
+      if(spawning){
+        for(const [key,until] of this.regions){
+          if(until<=this.w.clock)this.regions.delete(key);
+        }
+      }
+
+      this.refresh();
+
+      for(const e of this.active){
+        if(this.entities.has(e.id))this.tick(e);
+      }
+    }
+  }
+
+  // ----------------------------------------------------------------------
+  // Persistent world state.
+  // ----------------------------------------------------------------------
+
+  snapshot(link,budget){
+    this.repairShips();
+
+    chargeSave(
+      budget,this.entities.size+this.regions.size
+    );
+
+    return {
+      version:1,
+      nextId:this.nextId,
+      rng:this.rng,
+      acc:this.acc,
+      timers:this.timers.slice(),
+      regions:[...this.regions],
+      entities:[...this.entities.values()].map(
+        e=>wcPack(e,link(e.ship),true)
+      )
+    };
+  }
+
+  restore(data,ships){
+    this.nextId=data.nextId;
+    this.rng=data.rng;
+    this.acc=data.acc;
+    this.timers=data.timers.slice();
+    this.regions=new Map(data.regions);
+    this.entities.clear();
+
+    for(const source of data.entities){
+      const e={
+        ...source,
+        ship:source.ship===null?
+          null:ships[source.ship],
+        home:source.home.slice(),
+        bed:source.bed?.slice()??null,
+        arc:source.arc?.slice()??null,
+        route:[],task:"",wait:0,goal:null
+      };
+
+      this.entities.set(e.id,wcSnap(e));
+    }
+
+    this.active=[];
+  }
+
+  // ----------------------------------------------------------------------
+  // Host-to-guest compact entity updates.
+  // ----------------------------------------------------------------------
+
+  network(known,full){
+    this.repairShips();
+
+    const changed=[],removed=[];
+
+    for(const id of known.keys()){
+      if(!this.entities.has(id)){
+        removed.push(id);
+        known.delete(id);
+      }
+    }
+
+    for(const e of this.entities.values()){
+      const row=wcPack(
+        e,e.ship?mpID(e.ship):null,false
+      );
+
+      const old=known.get(e.id);
+
+      if(full||!old||row.some((n,i)=>old[i]!==n)){
+        changed.push(row);
+        known.set(e.id,row);
+      }
+    }
+
+    return {changed,removed};
+  }
+
+  applyNetwork(packet,ships,initial){
+    saveOK(
+      saveObject(packet)&&
+      Array.isArray(packet.changed)&&
+      Array.isArray(packet.removed)&&
+      packet.changed.length<=WC_MAX&&
+      packet.removed.length<=WC_MAX,
+      "Invalid wildlife network update."
+    );
+
+    if(initial)this.entities.clear();
+
+    for(const e of this.entities.values())wcSnap(e);
+
+    for(const id of packet.removed){
+      saveOK(
+        saveInt(id,1,Number.MAX_SAFE_INTEGER),
+        "Invalid removed wildlife ID."
+      );
+
+      this.entities.delete(id);
+    }
+
+    const seen=new Set();
+
+    for(const row of packet.changed){
+      const e=wcReadRow(row,id=>ships.get(id),false);
+
+      saveOK(!seen.has(e.id),
+        "Duplicate wildlife network ID.");
+
+      seen.add(e.id);
+
+      const previous=this.entities.get(e.id);
+
+      if(previous&&previous.ship===e.ship&&
+         previous.k===e.k&&
+         wcDistance(wcPos(previous),wcPos(e))<3){
+        e.px=previous.x;
+        e.py=previous.y;
+        e.pz=previous.z;
+        e.pyaw=previous.yaw;
+        e.ppitch=previous.pitch;
+
+        if(e.k===WC_CAT&&e.placed){
+          e.nvPrevStep=previous.nvStep??0;
+        }
+      }
+
+      this.entities.set(e.id,e);
+    }
+
+    saveOK(
+      this.entities.size<=WC_MAX,
+      "Too many wildlife entities."
+    );
+
+    this.acc=0;
+    this.refresh();
+  }
+}
+// end tidelands-patch: wildlife-and-pets-v1
+
 // Browser adapter: pointer lock, HUD, save files and the local checkpoint.
 const keys=new Set();
 let renderer,session,world,sim,stream;
@@ -8060,12 +11162,14 @@ function buildSession(seed,saved=null) {
       s.inv.counts=saved.counts;s.inv.selected=saved.selected;
       s.weather=new Weather(seed,saved.weatherSeed);
       if(saved.fish) s.fish.restore(saved.fish);
+      if(saved.wildlife)s.wild.restore(saved.wildlife,boats.ships);
       s.ordnance.balls=saved.shots.map(b=>b.slice());gunLimitPitch(s);
       s.say("Save restored.");
     } else {
       s.say(w.gen.camp.shoreX===null?"Six helms on the cabin bench.":
         "Six helms inside · the path points toward the coast.");
     }
+    if(saved)s.naval.restore(saved);
     st.prime(s.p,!saved);
     if(saved?.player.climb){
       const q=saved.player.climb,v=q.ship===null?null:boats.ships[q.ship];
@@ -8081,6 +11185,7 @@ function buildSession(seed,saved=null) {
       }
     }
     s.fish.refreshActive();
+    s.wild.refresh();
     st.focus(s.p,g.settings.viewDistance);f.focus(s.p);
     return g;
   } catch(e) {
@@ -8707,10 +11812,14 @@ function hotbar(){
   const sel=stock.findIndex(([id])=>id===inv.selected);
   el.replaceChildren();
   if(sel<0) {
-    const msg=document.createElement("div");msg.className="chip";msg.textContent="Left click to collect blocks, water, or fish.";
+    const msg=document.createElement("div");msg.className="chip";msg.textContent="Left click to collect blocks, water, fish, or animals.";
     el.append(msg);$("held").textContent="";return;
   }
-  $("held").textContent=`${itemName(inv.selected)} × ${itemCount(inv.selected,stock[sel][1])}${inv.selected===WATER_ITEM?" blocks":isFishItem(inv.selected)?" · Right click into water":isHullPart(inv.selected)?" · Hull part":""}`;
+  $("held").textContent=`${itemName(inv.selected)} × ${itemCount(inv.selected,stock[sel][1])}${inv.selected===WATER_ITEM?" blocks":isFishItem(inv.selected)?" · Right click into water":
+    inv.selected===WC_CAT_ITEM?" · Right click on dry ground":
+    inv.selected===WC_CRAB_ITEM?" · Right click on sand":
+    WC_BIRD_ITEMS.includes(inv.selected)?" · Right click to perch":
+    isHullPart(inv.selected)?" · Hull part":""}`;
   const start=stock.length>9?clamp(sel-4,0,stock.length-9):0;
   for(const [id,n] of stock.slice(start,start+9)){
     const s=document.createElement("div"),icon=document.createElement("canvas"),count=document.createElement("span");
@@ -8733,7 +11842,10 @@ function hud(now,hit,pose=null) {
       (f.torch===2?"Lit":f.torch===1?"Extinguished":"Stowed");
     if($("held").textContent!==held)$("held").textContent=held;
   }
-  const label=hit?hit.fish?
+  const label=hit?hit.wild?
+    wcLabel(hit.wild)+(hit.wild.placed?
+      " · Left click to collect":" · Left click to catch"):
+    hit.fish?
     itemName(hit.id)+" · Left click to collect":hit.water?
     `Water · ${itemCount(WATER_ITEM,hit.water)} block · Left click to collect`:
     blocks[hit.id].name+(hit.id===B.CHEST?(hit.ship&&!hit.ship.moored?" · L to moor":" · F to open"):
@@ -9006,6 +12118,7 @@ function mpValidateFigure(q,ids){
     ["yaw","lean","gait","head","stroke","swim","helm"].every(k=>Number.isFinite(p[k]))&&
     saveNum(p.climb,0,1)&&saveNum(p.climbGait,-1,1)&&saveInt(p.torch,0,2)&&
     saveBool(p.compass)&&!(p.compass&&p.torch)&&
+    saveInt(p.parrot,0,4)&&
     (p.parent===undefined||(ids.has(p.parent)&&vec(p.local)&&Number.isFinite(p.relativeYaw))),
     "Invalid player pose.");
 }
@@ -9054,13 +12167,13 @@ const MP={
   moveAcc:0,unsent:[],history:[],sendingMoves:false,cut:false,pred:null,correction:null,
   out:mpOutbox(),partSerial:0,round:0,pumpAt:0,pumpBytes:0,pumpCount:0,
   blocks:new Map(),water:new Map(),flows:new Map(),chests:new Map(),
-  knownShips:new Map(),knownHolds:new Map(),knownFish:new Set(),shotSerial:0,
+  knownShips:new Map(),knownHolds:new Map(),knownFish:new Set(),knownWild:new Map(),shotSerial:0,
   fxSerial:0,fxCache:new Map(),sounds:[],sleeping:null,undo:null,selfPose:null,
   renderPeers:null,physicsAt:0,loads:[],physicsWorld:null,bannerAt:0,autoJoin:null,
 
   resetJournal(){
     this.blocks.clear();this.water.clear();this.flows.clear();this.chests.clear();
-    this.knownShips.clear();this.knownHolds.clear();this.knownFish.clear();
+    this.knownShips.clear();this.knownHolds.clear();this.knownFish.clear();this.knownWild.clear();
     this.sounds.length=0;
     this.seq=0;
   },
@@ -9237,7 +12350,7 @@ const MP={
               this.synced=this.everSynced=false;this.received=-1;this.samples=[];this.fxCache.clear();
               let resume="";
               if(!hello.fresh)try{resume=sessionStorage.getItem(mpTokenKey(this.room))||"";}catch(_){}
-              this.send({kind:"hello",protocol:MP_PROTOCOL,build:MP_BUILD,
+              this.send({kind:"hello",protocol:MP_PROTOCOL,build:MP_BUILD+WC_BUILD_SUFFIX,
                 name:hello.name,look:hello.look,distance:hello.distance,shoulder:hello.shoulder,resume});
             }
             controls();
@@ -9297,7 +12410,7 @@ const MP={
   },
   hostHello(l,b){
     mpAssert(!l.actor,"Duplicate join request.");
-    mpAssert(b.protocol===MP_PROTOCOL&&b.build===MP_BUILD,
+    mpAssert(b.protocol===MP_PROTOCOL&&b.build===MP_BUILD+WC_BUILD_SUFFIX,
       "Game builds do not match. Reload the game from the host.");
     const name=mpNick(b.name),same=n=>n.toLowerCase()===name.toLowerCase();
     mpAssert(name&&!same(sim.mpName),"Enter a nickname different from the host's.");
@@ -9387,7 +12500,7 @@ const MP={
     // Full ship/hold/fish data uses scratch baselines, not the live diff cursors.
     const scratch=Object.assign(Object.create(this),{
       blocks:new Map(),water:new Map(),flows:new Map(),chests:new Map(),
-      knownShips:new Map(),knownHolds:new Map(),knownFish:new Set()
+      knownShips:new Map(),knownHolds:new Map(),knownFish:new Set(),knownWild:new Map()
     });
     const shared=scratch.captureState(true,true);shared.seq=this.seq;
     l.sync=mpRandom();l.deadline=mpNow()+300000;
@@ -9597,6 +12710,8 @@ const MP={
       const d={id:v.mpId,x:v.x,y:v.y,z:v.z,px:v.px,pz:v.pz,yaw:v.yaw,
         vx:v.vx,vy:v.vy,vz:v.vz,turn:v.turn,moored:v.moored,
         aground:v.aground,primaryHelm:v.primaryHelm,wreck:!!v.wreck,
+        captain:v.nvPirate&&!v.wreck?
+          avCopy(v.nvPirate.look):null,
         reload:[...v.reloadUntil],hold:this.holdDelta(v,full)};
       if(topology&&!baseline)d.cells=mpClone([...v.cells.values()]);
       this.knownShips.set(v.mpId,v.rev);
@@ -9636,6 +12751,8 @@ const MP={
     }
     const players=this.hostActors().map(a=>mpPackPlayer(a));
     const result={kind:"state",epoch:this.epoch,seq:++this.seq,
+      wildlife:sim.wild.network(this.knownWild,full),
+      naval:world.naval.network(full,baseline),
       clock:world.clock,phase:sim.phase,blocks:blockChanges,water:wetChanges,
       flows:[...this.flows.values()],chests:chestChanges,ships,players,
       fish:{changed,removed},balls,fx,sounds:baseline?[]:this.sounds.splice(0)};
@@ -9732,6 +12849,17 @@ const MP={
       for(const k of ["x","y","z","vx","vy","vz","turn","moored","aground","primaryHelm","wreck"])
         v[k]=d[k];
       v.setYaw(d.yaw);v.reloadUntil=Float64Array.from(d.reload);
+
+      mpAssert(
+        d.captain===null||
+        (avValid(d.captain)&&
+          !d.wreck&&!d.moored&&
+          d.primaryHelm!==null),
+        "Invalid pirate vessel appearance."
+      );
+
+      v.nvPirate=d.captain?
+        {look:avCopy(d.captain)}:null;
       if(d.hold){
         const h=v.hold,q=d.hold;
         mpAssert(Array.isArray(q.fill)&&Array.isArray(q.raw)&&
@@ -9804,7 +12932,15 @@ const MP={
       {v:ids.get(charge.ship),helm:charge.helm,t:charge.t}:null;
     world.clock=b.clock;sim.phase=b.phase;
     mpAssert(b.balls.length<=GUN_MAX_LIVE&&b.fx.length<=GUN_MAX_FX,"Too many projectiles.");
-    sim.ordnance.balls=b.balls.map(q=>q.b.slice());
+    sim.ordnance.balls=b.balls.map(q=>{
+
+      mpAssert(
+        saveObject(q)&&nvBallValid(q.b),
+        "Invalid replicated cannonball."
+      );
+
+      return q.b.slice();
+    });
     for(const f of b.fx)this.fxCache.set(f.id,f);
     for(const id of b.fish.removed)sim.fish.entities.delete(id);
     for(const row of b.fish.changed){
@@ -9822,6 +12958,9 @@ const MP={
     }
     mpAssert(sim.fish.entities.size<=FISH_TOTAL_MAX,"Too many fish.");
     sim.fish.acc=0;sim.fish.refreshActive();
+    sim.wild.applyNetwork(b.wildlife,ids,initial);
+
+    world.naval.applyNetwork(b.naval);
     this.peers=b.players;this.received=b.seq;this.lastPacketAt=mpNow();
     this.samples.push({
       clock:b.clock,phase:b.phase,players:b.players,balls:b.balls,
@@ -9858,10 +12997,13 @@ const MP={
     }
     let previous=null;
     if(sim.boatTime+EPS>=1/60){
-      sim.boatTime-=1/60;previous=sim.ordnance.previousFleet();
+      sim.boatTime-=1/60;
+      sim.naval.step(1/60);
+      previous=sim.ordnance.previousFleet();
       session.fleet.step(sim,1/60,keys);
     }
     sim.ordnance.step(dt,previous);sim.fish.step(dt);
+    sim.wild.step(dt);
     for(const a of actors)mpBodyStep(a,dt,mpKeys(a),jumps.get(a));
     for(const [l,tick] of consumed)l.ack=tick;
     const all=actors.length>1&&actors.every(a=>
@@ -9891,9 +13033,10 @@ const MP={
         for(let dz=-4;dz<=4;dz++)for(let dx=-4;dx<=4;dx++)take(cx+dx,cz+dz);
       }
       for(const v of session.fleet.ships){
-        if(!v.wreck&&!actors.some(a=>a.p.driver===v||
+        if(!v.wreck&&!v.nvPirate&&!actors.some(a=>a.p.driver===v||
           Math.hypot(v.x-a.p.x,v.z-a.p.z)<36+v.radius))continue;
-        const r=v.radius+EDGE*2;
+        const r=v.radius+EDGE*2+
+          (v.nvPirate?4:0);
         for(let z=Math.floor((v.z-r)/SUB);z<=Math.floor((v.z+r)/SUB);z++)
           for(let x=Math.floor((v.x-r)/SUB);x<=Math.floor((v.x+r)/SUB);x++)take(x,z);
       }
@@ -9919,6 +13062,7 @@ const MP={
           (+keys.has("ArrowUp")-+keys.has("ArrowDown"))*1.35*dt);
       }
       sim.fish.acc=Math.min(FISH_TICK,sim.fish.acc+dt);
+      sim.wild.acc=Math.min(WC_DT,sim.wild.acc+dt);
       this.advanceMovement(now,dt);this.input();
     }
     this.pump();
@@ -9990,6 +13134,7 @@ const MP={
         p[k]=lerp(xp[k],yp[k],f);
       p.torch=f<1?xp.torch:yp.torch;
       p.compass=f<1?xp.compass:yp.compass;
+      p.parrot=yp.parrot;
       p.yaw=mpAngle(xp.yaw,yp.yaw,f);
       p.p=xp.p.map((n,i)=>lerp(n,yp.p[i],f));
       if(xp.parent&&xp.parent===yp.parent&&shipMap.has(yp.parent)){
@@ -10019,6 +13164,7 @@ const MP={
           sim.rest.blend=lerp(earlier.blend,own.record.rest.blend,f);
       }
       this.selfPose=own.pose;
+      this.selfPose.parrot=wcShoulder(sim.inv);
       const pred=this.canMove(now)?this.pred:null;
       if(pred&&!sim.p.driver&&!sim.p.rider&&!sim.rest){
         let [dx,dy,dz]=this.correctionAt(now);
@@ -10034,6 +13180,7 @@ const MP={
         this.selfPose=mpFigure(pred);
         this.selfPose.torch=own.pose.torch;
         this.selfPose.compass=own.pose.compass;
+        this.selfPose.parrot=wcShoulder(sim.inv);
         this.selfPose.p[0]+=dx;this.selfPose.p[2]+=dz;
       }
       if(!sim.p.driver&&!sim.rest){
@@ -10478,13 +13625,15 @@ Fluid.prototype.focus=function(p){
   const add=(x,z)=>centers.set(key2(section(voxel(x)),section(voxel(z))),
     [section(voxel(x)),section(voxel(z))]);
   for(const a of mpActors(this.w))add(a.p.x,a.p.z);
-  for(const v of this.w.fleet?.ships||[])if(v.wreck)add(v.x,v.z);
+  for(const v of this.w.fleet?.ships||[])
+    if(v.wreck||v.nvPirate)add(v.x,v.z);
   this.mpCenters=centers.size?[...centers.values()]:[[this.cx,this.cz]];
 };
 Fleet.prototype.waterTick=function(p){
   const actors=mpActors(this.w);
   for(const v of this.ships)
-    if((v.wreck||actors.some(a=>Math.hypot(v.x-a.p.x,v.z-a.p.z)<36+v.radius))&&
+    if((v.wreck||v.nvPirate||
+       actors.some(a=>Math.hypot(v.x-a.p.x,v.z-a.p.z)<36+v.radius))&&
        this.w.col(voxel(v.x),voxel(v.z)))updateHold(this.w,v);
 };
 FishSystem.prototype.refreshActive=function(){
@@ -10504,6 +13653,7 @@ FishSystem.prototype.trySpawn=function(){
 /* Occupancy, destruction, and persistent wrecks. */
 const mpOverlap=Simulation.prototype.playerOverlaps;
 Simulation.prototype.playerOverlaps=function(x,y,z,c=1,s=0){
+  if(this.wild?.occupied(x,y,z))return true;
   for(const actor of mpActors(this.w,this)){
     if(mpOverlap.call(actor,x,y,z,c,s))return true;
     const bed=actor.rest?.bed;
@@ -10897,6 +14047,4347 @@ setTimeout(()=>{
 },0);
 
 
+
+
+// tidelands-patch: naval-encounters-and-pet-bobcats-v1
+
+// ======================================================================
+// Pirate Tidelands: pet behavior and naval encounters.
+//
+// All ordinary positions and gameplay distances are WORLD units.
+// Structure coordinates and fixture footprints use voxel indices.
+//
+// This extension deliberately uses the existing game simulation,
+// Ship class, voxel materials, renderer, projectile system and audio
+// event interface.
+// ======================================================================
+
+const NAV_CFG=Object.freeze({
+
+  // Pet bobcat behavior.
+  PET_DAY_SPEED_MIN:.55,
+  PET_DAY_SPEED_MAX:.70,
+  PET_NIGHT_SPEED_MIN:.70,
+  PET_NIGHT_SPEED_MAX:.90,
+
+  PET_DAY_RADIUS:5.5,
+  PET_NIGHT_RADIUS_MIN:18,
+  PET_NIGHT_RADIUS_MAX:22,
+
+  PET_TURN_RATE:1.60,
+  PET_ACCELERATION:.90,
+  PET_DECELERATION:1.45,
+
+  PET_SIT_MIN:8,
+  PET_SIT_MAX:22,
+
+  PET_SLEEP_MIN:50,
+  PET_SLEEP_MAX:110,
+
+  PET_NAP_DELAY_MIN:15,
+  PET_NAP_DELAY_MAX:40,
+
+  // Coastal structures.
+  TOWER_EXCLUSION:200,
+  TOWER_SKIP_HOME_ISLAND:true,
+  TOWER_CANDIDATES:56,
+  TOWER_CACHE:32,
+
+  TOWER_TURN_RATE:1.35,
+  TOWER_FIRST_SHOT:2.5,
+  TOWER_INTERVAL:2.65,
+  TOWER_RETRY:.70,
+
+  // Pirate encounters.
+  PIRATE_EXCLUSION:300,
+  PIRATE_ROLL_INTERVAL:30,
+  PIRATE_ROLL_CHANCE:.15,
+  PIRATE_COOLDOWN:90,
+
+  PIRATE_SPAWN_MIN:65,
+  PIRATE_SPAWN_MAX:90,
+  PIRATE_SPAWN_ATTEMPTS:28,
+
+  PIRATE_FIRST_SHOT:4,
+  PIRATE_VOLLEY_MIN:4.4,
+  PIRATE_VOLLEY_MAX:6.8,
+
+  PIRATE_DISENGAGE:155,
+  PIRATE_REMOVE_DISTANCE:175,
+  PIRATE_REMOVE_DELAY:10,
+
+  // Shared AI decision interval.
+  THINK_INTERVAL:.10
+});
+
+const NV_PLAYER_SHOT=0;
+const NV_TOWER_SHOT=1;
+const NV_PIRATE_SHOT=2;
+
+const NV_LOCK_MESSAGE=
+  "Cannon Tower protected. Destroy all three cannons from a vessel.";
+
+const NV_PIRATE_MESSAGE=
+  "Enemy pirate vessel. Destroy its helm to disable it.";
+
+const nvClampAngle=a=>Math.atan2(Math.sin(a),Math.cos(a));
+
+function nvTurnTowards(current,target,amount){
+  return nvClampAngle(
+    current+clamp(
+      nvClampAngle(target-current),
+      -amount,amount
+    )
+  );
+}
+
+function nvOriginalSpawn(gen){
+  const q=gen.camp;
+  const [x,z]=orient(.5,9.5,q.r);
+
+  return [q.x+x,q.z+z];
+}
+
+function nvRegionIndex(n){
+  return Math.floor((n+RH)/REGION);
+}
+
+function nvAliveGun(g){
+  return !!g.nvTower&&
+    !(g.nvTower.state.mask&(1<<g.nvIndex));
+}
+
+function nvTowerCount(t){
+  const n=t.state.mask;
+
+  return 3-
+    (n&1)-
+    ((n>>1)&1)-
+    ((n>>2)&1);
+}
+
+function nvTowerMessage(t){
+  const n=nvTowerCount(t);
+
+  return n?
+    `Cannon Tower · ${n}/3 cannons operational · Protected`:
+    "Cannon Tower disabled · Structure unlocked";
+}
+
+
+// ======================================================================
+// PET BOBCAT NAVIGATION
+// ======================================================================
+
+function nvPetRadius(e,day){
+  if(day)return NAV_CFG.PET_DAY_RADIUS;
+
+  const n=hash(e.id,704,19,0x291bd71d)/4294967296;
+
+  return lerp(
+    NAV_CFG.PET_NIGHT_RADIUS_MIN,
+    NAV_CFG.PET_NIGHT_RADIUS_MAX,
+    n
+  );
+}
+
+function nvPetClear(W,e){
+  W.clearRoute(e);
+
+  e.nvCross=false;
+  e.nvStall=0;
+  e.nvSide=0;
+}
+
+function nvPetStop(W,e,mode,time){
+  nvPetClear(W,e);
+
+  e.mode=mode;
+  e.timer=time;
+  e.nvSpeed=0;
+  e.vy=0;
+}
+
+function nvPetSit(W,e){
+  nvPetStop(
+    W,e,"sit",
+    W.between(
+      NAV_CFG.PET_SIT_MIN,
+      NAV_CFG.PET_SIT_MAX
+    )
+  );
+}
+
+function nvPetNap(W,e,bed=null){
+  nvPetStop(
+    W,e,"sleep",
+    W.between(
+      NAV_CFG.PET_SLEEP_MIN,
+      NAV_CFG.PET_SLEEP_MAX
+    )
+  );
+
+  e.wait=.5;
+
+  if(bed){
+    e.dir=Math.atan2(
+      bed.local.hz,
+      bed.local.hx
+    );
+  }else{
+    e.dir=e.yaw;
+  }
+}
+
+function nvPetStride(e,travel){
+  if(!Number.isFinite(e.nvStep))e.nvStep=0;
+
+  e.nvStep=(e.nvStep+travel*8.6)%TAU;
+}
+
+function nvPetHeading(e,desired,maxTurn){
+  let delta=wcAngle(desired-e.yaw);
+
+  // Maintain a consistent turn direction through a near-180-degree
+  // reversal instead of changing sides every simulation tick.
+  if(Math.abs(delta)>2.65){
+    if(!e.nvSide){
+      e.nvSide=(hash(e.id,11,7,1973)&1)?1:-1;
+    }
+    delta=Math.abs(delta)*e.nvSide;
+  }else if(Math.abs(delta)<1.8){
+    e.nvSide=0;
+  }
+
+  e.yaw=wcAngle(
+    e.yaw+clamp(delta,-maxTurn,maxTurn)
+  );
+
+  return wcAngle(desired-e.yaw);
+}
+
+function nvPetCanRest(W,e,p){
+  if(!W.stand(e,...p))return false;
+
+  const id=W.support(e,...p);
+
+  return id!==B.CAMPFIRE&&
+    id!==B.HELM&&
+    !isCannon(id);
+}
+
+function nvPetStraight(W,e,target){
+  if(Math.abs(target[1]-e.y)>.02)return false;
+
+  const dx=target[0]-e.x;
+  const dz=target[2]-e.z;
+  const n=Math.max(1,Math.ceil(Math.hypot(dx,dz)/.12));
+
+  for(let j=1;j<=n;j++){
+    const t=j/n;
+
+    const x=e.x+dx*t;
+    const z=e.z+dz*t;
+
+    if(!W.stand(e,x,e.y,z))return false;
+  }
+
+  return true;
+}
+
+
+// Bounded, pet-only navigation.
+//
+// The old wild-animal navigation routine is not modified.
+// Home searches may extend beyond the original 13-unit search limit.
+
+function nvPetPlan(W,e,task,goal,day){
+
+  if(W.pathBudget<=0)return -1;
+
+  W.pathBudget--;
+
+  const origin=wcPos(e);
+
+  const homeTask=task==="home"||task==="nap";
+  const off=task==="off";
+  const outside=task==="outside";
+  const wander=task==="wander";
+
+  const radius=nvPetRadius(e,day);
+  const maxNodes=off?110:outside?390:
+    homeTask?850:190;
+
+  const initialDistance=Math.hypot(
+    origin[0]-goal[0],
+    origin[2]-goal[2]
+  );
+
+  const searchRadius=homeTask?
+    Math.max(8,Math.min(33,initialDistance+5)):
+    outside?13:off?5:radius+3;
+
+  const identify=p=>key3(
+    voxel(p[0]),
+    Math.round(p[1]/EDGE),
+    voxel(p[2])
+  );
+
+  const score=p=>{
+    if(off||outside)return 0;
+
+    return Math.hypot(
+      p[0]-goal[0],
+      p[2]-goal[2]
+    )+(homeTask?.22*Math.abs(p[1]-goal[1]):0);
+  };
+
+  const nodes=[{
+    p:origin,
+    from:-1,
+    g:0,
+    f:score(origin)
+  }];
+
+  const open=[0];
+  const seen=new Set([identify(origin)]);
+
+  let found=-1;
+  let closest=0;
+  let closestScore=score(origin);
+
+  const busy=!!e.bed&&W.bedBusy(e);
+
+  const matches=p=>{
+
+    if(task==="nap"){
+      return wcDistance(p,goal)<.39&&
+        Math.abs(p[1]-goal[1])<.04&&
+        W.support(e,...p)===B.BED;
+    }
+
+    if(task==="home"){
+      return Math.hypot(
+        p[0]-goal[0],
+        p[2]-goal[2]
+      )<1.75;
+    }
+
+    if(off){
+      return W.support(e,...p)!==B.BED;
+    }
+
+    if(outside){
+      return W.outside(e,p)&&
+        W.support(e,...p)!==B.BED;
+    }
+
+    return score(p)<.48;
+  };
+
+  let examined=0;
+
+  while(open.length&&examined++<maxNodes){
+
+    let best=0;
+
+    for(let j=1;j<open.length;j++){
+      if(nodes[open[j]].f<nodes[open[best]].f)
+        best=j;
+    }
+
+    const index=open[best];
+
+    open[best]=open[open.length-1];
+    open.pop();
+
+    const node=nodes[index];
+    const p=node.p;
+
+    if(matches(p)){
+      found=index;
+      break;
+    }
+
+    const distance=score(p);
+
+    if(distance<closestScore){
+      closest=index;
+      closestScore=distance;
+    }
+
+    const order=WC_DIRS;
+    const start=hash(e.id,index,29,46291)&7;
+
+    for(let j=0;j<8;j++){
+
+      const [dx,dz]=order[(j+start)&7];
+
+      const q=W.neighbor(e,p,dx,dz);
+
+      if(!q)continue;
+
+      const id=identify(q);
+
+      if(seen.has(id))continue;
+
+      if(Math.hypot(
+        q[0]-origin[0],
+        q[2]-origin[2]
+      )>searchRadius)continue;
+
+      const oldHomeDistance=Math.hypot(
+        p[0]-e.home[0],
+        p[2]-e.home[2]
+      );
+
+      const homeDistance=Math.hypot(
+        q[0]-e.home[0],
+        q[2]-e.home[2]
+      );
+
+      if(wander&&homeDistance>radius+.25&&
+         homeDistance>=oldHomeDistance)
+        continue;
+
+      const floor=W.support(e,...q);
+
+      if(isCannon(floor)||floor===B.HELM)
+        continue;
+
+      if(floor===B.BED&&task!=="nap"&&
+         task!=="off"&&busy)
+        continue;
+
+      // Keep ordinary strolling off beds.
+      if(wander&&floor===B.BED)
+        continue;
+
+      seen.add(id);
+
+      const cost=node.g+
+        (dx&&dz?EDGE*Math.SQRT2:EDGE)+
+        Math.abs(q[1]-p[1])*.42;
+
+      const next=nodes.length;
+
+      nodes.push({
+        p:q,
+        from:index,
+        g:cost,
+        f:cost+score(q)*(homeTask?1.27:1.42)
+      });
+
+      open.push(next);
+    }
+  }
+
+  // On a small deck, an outdoor destination may be inaccessible.
+  // Use a reachable partial route rather than walking off the vessel.
+  if(found<0&&(wander||task==="home")){
+    if(closest>0&&closestScore<initialDistance-.65){
+      found=closest;
+    }
+  }
+
+  if(found<0)return 0;
+
+  const route=[];
+
+  while(found>0){
+    route.push(nodes[found].p);
+    found=nodes[found].from;
+  }
+
+  route.reverse();
+
+  if(task==="nap"){
+    if(!W.stand(e,...goal))return 0;
+
+    route.push(goal.slice());
+  }
+
+  if(!route.length)return 0;
+
+  e.route=route;
+  e.task=task;
+  e.goal=goal.slice();
+  e.timer=0;
+  e.nvCross=false;
+  e.nvStall=0;
+
+  e.nvCruise=day?
+    W.between(
+      NAV_CFG.PET_DAY_SPEED_MIN,
+      NAV_CFG.PET_DAY_SPEED_MAX
+    ):
+    W.between(
+      NAV_CFG.PET_NIGHT_SPEED_MIN,
+      NAV_CFG.PET_NIGHT_SPEED_MAX
+    );
+
+  e.mode="walk";
+
+  return 1;
+}
+
+
+function nvPetWander(W,e,day){
+
+  const radius=nvPetRadius(e,day);
+
+  const homeDistance=Math.hypot(
+    e.x-e.home[0],
+    e.z-e.home[2]
+  );
+
+  let angle;
+  let travel;
+
+  if(!day&&homeDistance<radius*.52){
+
+    // Purposeful nighttime excursions.
+    angle=e.yaw+W.between(-1.15,1.15);
+    travel=W.between(radius*.68,radius);
+
+  }else if(homeDistance>radius*.77){
+
+    angle=Math.atan2(
+      e.home[2]-e.z,
+      e.home[0]-e.x
+    )+W.between(-.86,.86);
+
+    travel=day?
+      W.between(1.7,4.5):
+      W.between(5.0,11.0);
+
+  }else{
+
+    angle=e.yaw+W.between(-1.75,1.75);
+
+    travel=day?
+      W.between(1.4,4.4):
+      W.between(4.0,10.0);
+  }
+
+  let x=e.x+Math.cos(angle)*travel;
+  let z=e.z+Math.sin(angle)*travel;
+
+  const hx=x-e.home[0];
+  const hz=z-e.home[2];
+
+  const distance=Math.hypot(hx,hz);
+
+  if(distance>radius){
+
+    const scale=(radius-.20)/Math.max(distance,.01);
+
+    x=e.home[0]+hx*scale;
+    z=e.home[2]+hz*scale;
+  }
+
+  e.dir=wcAngle(angle);
+
+  return nvPetPlan(
+    W,e,"wander",
+    [x,e.y,z],
+    day
+  );
+}
+
+
+// Continuous, direction-limited ground movement for placed cats.
+// The cat actually follows a curved course; this is not merely
+// cosmetic interpolation of an instantaneous reversal.
+
+function nvPetMove(W,e,day){
+
+  const dt=WC_DT;
+
+  e.nvSpeed=Number.isFinite(e.nvSpeed)?
+    e.nvSpeed:0;
+
+  if(!e.route.length)return false;
+
+  let target=e.route[0];
+
+  if(!e.nvCross){
+
+    // Look ahead over level, unobstructed route nodes.
+    // This rounds grid corners and avoids zig-zag movement.
+    while(e.route.length>1){
+
+      const next=e.route[1];
+
+      if(Math.abs(next[1]-e.y)>.02||
+         Math.abs(target[1]-e.y)>.02)
+        break;
+
+      if(Math.hypot(
+        next[0]-e.x,next[2]-e.z
+      )>1.10)break;
+
+      if(!nvPetStraight(W,e,next))break;
+
+      e.route.shift();
+      target=e.route[0];
+    }
+  }
+
+  if(!W.stand(e,...target)){
+    nvPetStop(W,e,"idle",W.between(.8,2.2));
+    return false;
+  }
+
+  const dx=target[0]-e.x;
+  const dz=target[2]-e.z;
+  const dist=Math.hypot(dx,dz);
+
+  const raised=Math.abs(target[1]-e.y)>.02||
+    !!e.nvCross;
+
+  if(!raised&&dist<.075){
+    e.route.shift();
+    return !!e.route.length;
+  }
+
+  const desired=dist>EPS?
+    Math.atan2(dz,dx):e.yaw;
+
+  e.dir=wcAngle(desired);
+
+  const error=nvPetHeading(
+    e,desired,
+    NAV_CFG.PET_TURN_RATE*dt
+  );
+
+  const turn=Math.abs(error);
+
+  const cruise=e.nvCruise||
+    (day?.62:.80);
+
+  let wanted=cruise;
+
+  if(turn>.42){
+    wanted*=.78;
+  }
+
+  if(turn>1.65){
+    wanted*=.80;
+  }
+
+  if(e.route.length===1){
+    wanted=Math.min(wanted,.13+dist*1.28);
+  }
+
+  if(turn>.50){
+    wanted=Math.min(
+      wanted,
+      Math.max(.075,dist*.83)
+    );
+  }
+
+  // A voxel height transition must be approached squarely.
+  if(raised&&turn>.16){
+    wanted=0;
+  }
+
+  const change=wanted>e.nvSpeed?
+    NAV_CFG.PET_ACCELERATION:
+    NAV_CFG.PET_DECELERATION;
+
+  e.nvSpeed=clamp(
+    e.nvSpeed+
+      clamp(wanted-e.nvSpeed,-change*dt,change*dt),
+    0,1
+  );
+
+  const stride=Math.min(dist,e.nvSpeed*dt);
+
+  if(stride<EPS){
+    e.mode=turn>.10?"idle":"walk";
+    return true;
+  }
+
+  const old=wcPos(e);
+
+  if(raised){
+
+    if(turn>.16){
+      e.mode="idle";
+      return true;
+    }
+
+    e.nvCross=true;
+
+    const t=dist<EPS?1:
+      Math.min(1,stride/dist);
+
+    const nx=e.x+dx*t;
+    const nz=e.z+dz*t;
+    const high=Math.max(e.y,target[1]);
+
+    if(!W.sweep(W===null?null:e,old,[e.x,high,e.z])||
+       !W.sweep(e,[e.x,high,e.z],[nx,high,nz])){
+
+      nvPetStop(W,e,"idle",W.between(1.1,2.6));
+
+      return false;
+    }
+
+    e.x=nx;
+    e.z=nz;
+    e.y=high;
+
+    if(t>=1-EPS){
+      [e.x,e.y,e.z]=target;
+      e.route.shift();
+      e.nvCross=false;
+    }
+
+  }else{
+
+    const nx=e.x+Math.cos(e.yaw)*stride;
+    const nz=e.z+Math.sin(e.yaw)*stride;
+
+    const oldHome=Math.hypot(
+      e.x-e.home[0],e.z-e.home[2]
+    );
+
+    const nextHome=Math.hypot(
+      nx-e.home[0],nz-e.home[2]
+    );
+
+    const bound=nvPetRadius(e,day)+.32;
+
+    const permitted=e.task!=="wander"||
+      nextHome<=bound||
+      nextHome<oldHome;
+
+    if(permitted&&
+       W.stand(e,nx,e.y,nz)&&
+       W.sweep(e,old,[nx,e.y,nz])){
+
+      e.x=nx;
+      e.z=nz;
+      e.nvStall=0;
+
+    }else{
+
+      // Insufficient turning room: brake and turn gradually.
+      e.nvSpeed=0;
+
+      e.nvStall=(e.nvStall||0)+dt;
+
+      e.mode="idle";
+
+      if(e.nvStall>2.6){
+
+        if(e.task==="nap"){
+          e.nap=W.between(5,10);
+        }
+
+        nvPetSit(W,e);
+        return false;
+      }
+
+      return true;
+    }
+
+    if(Math.hypot(
+      target[0]-e.x,target[2]-e.z
+    )<.075){
+
+      e.route.shift();
+    }
+  }
+
+  const actual=Math.hypot(
+    e.x-old[0],e.z-old[2]
+  );
+
+  nvPetStride(e,actual);
+
+  e.mode=actual>.0001?"walk":"idle";
+
+  return !!e.route.length;
+}
+
+
+function nvPetBrain(W,e){
+
+  const day=W.s.phase>=6/24&&W.s.phase<18/24;
+
+  if(!Number.isFinite(e.nvSpeed))e.nvSpeed=0;
+  if(!Number.isFinite(e.nvStep))e.nvStep=0;
+
+  if(e.bed)W.checkBed(e);
+
+  if(e.nvDay!==undefined&&e.nvDay!==day){
+
+    nvPetClear(W,e);
+
+    e.timer=0;
+    e.wait=0;
+    e.nvSpeed=0;
+
+    e.nap=day?
+      W.between(4,12):
+      W.between(15,35);
+
+    if(e.mode==="sleep"){
+      e.mode="idle";
+    }
+  }
+
+  e.nvDay=day;
+
+  if(!e.route.length&&
+     !W.stand(e,e.x,e.y,e.z)){
+
+    e.nvSpeed=0;
+
+    W.fall(e);
+
+    return;
+  }
+
+  if(e.mode==="fall"){
+    e.mode="idle";
+    e.timer=0;
+    e.vy=0;
+    e.nvCross=false;
+  }
+
+  const busy=!!e.bed&&W.bedBusy(e);
+  const onBed=W.support(e)===B.BED;
+
+  if(e.mode==="sleep"){
+
+    let valid=day&&!busy&&e.timer>0;
+
+    if(e.bed&&!onBed)valid=false;
+
+    if(valid&&e.bed&&e.wait<=0){
+      e.wait=.55;
+
+      if(!W.bedInfo(e))valid=false;
+    }
+
+    if(valid){
+
+      e.yaw=nvTurnTowards(
+        e.yaw,e.dir,.55*WC_DT
+      );
+
+      e.nvSpeed=0;
+
+      return;
+    }
+
+    nvPetStop(W,e,"idle",W.between(.7,1.9));
+
+    e.wait=0;
+
+    e.nap=W.between(
+      NAV_CFG.PET_NAP_DELAY_MIN,
+      NAV_CFG.PET_NAP_DELAY_MAX
+    );
+  }
+
+  if(e.task==="nap"&&(!day||busy)){
+
+    nvPetClear(W,e);
+
+    e.timer=0;
+    e.wait=0;
+    e.nap=W.between(5,12);
+  }
+
+  if(busy&&onBed&&e.task!=="off"){
+
+    nvPetClear(W,e);
+
+    e.timer=0;
+    e.wait=0;
+  }
+
+  if(e.route.length){
+
+    const task=e.task;
+
+    const moving=nvPetMove(W,e,day);
+
+    if(moving)return;
+
+    if(e.route.length)return;
+
+    if(task==="nap"&&day&&!busy&&e.bed&&
+       wcDistance(wcPos(e),e.home)<.16){
+
+      const bed=W.bedInfo(e);
+
+      if(bed){
+        nvPetNap(W,e,bed);
+        return;
+      }
+    }
+
+    if(e.mode==="sit")return;
+
+    nvPetClear(W,e);
+
+    e.nvSpeed=0;
+
+    if(task==="home"){
+      e.mode="idle";
+      e.timer=.4;
+      e.wait=0;
+
+    }else if(task==="off"||task==="outside"){
+      e.mode="idle";
+      e.timer=W.between(.6,1.7);
+      e.wait=2;
+
+    }else if(W.random()<(day?.66:.43)){
+      nvPetSit(W,e);
+
+    }else{
+      e.mode="idle";
+      e.timer=W.between(2.5,6.0);
+    }
+
+    return;
+  }
+
+  if(e.task){
+    nvPetClear(W,e);
+  }
+
+  // Restored navigation tasks are reconstructed from the current
+  // world topology rather than trusting a stale saved route.
+  if(e.mode==="walk"||e.mode==="run"){
+    e.mode="idle";
+    e.timer=0;
+  }
+
+  const distance=Math.hypot(
+    e.x-e.home[0],
+    e.z-e.home[2]
+  );
+
+  if(busy&&onBed){
+
+    const result=nvPetPlan(
+      W,e,"off",e.home,day
+    );
+
+    if(result<=0){
+      e.mode="idle";
+      e.timer=.35;
+    }
+
+    return;
+  }
+
+  if(e.wait<=0){
+
+    if(day&&distance>NAV_CFG.PET_DAY_RADIUS+.20){
+
+      const result=nvPetPlan(
+        W,e,"home",e.home,day
+      );
+
+      if(result===1)return;
+
+      if(result<0)return;
+
+      e.wait=W.between(2,4);
+    }
+
+    if(day&&e.nap<=0){
+
+      if(e.bed&&!busy){
+
+        const bed=W.bedInfo(e);
+
+        if(bed&&
+           wcDistance(wcPos(e),e.home)<.16){
+
+          nvPetNap(W,e,bed);
+          return;
+        }
+
+        if(bed){
+
+          const result=nvPetPlan(
+            W,e,"nap",e.home,day
+          );
+
+          if(result===1)return;
+          if(result<0)return;
+        }
+
+        e.nap=W.between(5,12);
+        e.wait=1;
+
+      }else if(!e.bed&&
+               distance<NAV_CFG.PET_DAY_RADIUS+.5&&
+               nvPetCanRest(W,e,wcPos(e))&&
+               !onBed){
+
+        nvPetNap(W,e);
+        return;
+
+      }else if(busy){
+
+        e.nap=W.between(7,15);
+      }
+    }
+
+    if(!day&&e.bed&&!W.outside(e)){
+
+      const result=nvPetPlan(
+        W,e,"outside",e.home,day
+      );
+
+      if(result===1)return;
+      if(result<0)return;
+
+      e.wait=W.between(7,13);
+    }
+  }
+
+  if(e.timer>0){
+    e.nvSpeed=0;
+    return;
+  }
+
+  const roll=W.random();
+
+  if(roll<(day?.47:.24)){
+    nvPetSit(W,e);
+    return;
+  }
+
+  if(roll<(day?.61:.36)){
+
+    nvPetStop(
+      W,e,"idle",
+      W.between(2.7,6.5)
+    );
+
+    return;
+  }
+
+  const result=nvPetWander(W,e,day);
+
+  if(result===0){
+    nvPetSit(W,e);
+
+  }else if(result<0){
+    e.mode="idle";
+    e.timer=.15;
+  }
+}
+
+
+// ======================================================================
+// PROCEDURAL COASTAL TOWERS
+// ======================================================================
+
+function nvTowerStamps(site){
+
+  const columns=new Map();
+
+  function put(u,j,v,id){
+
+    const [dx,dz]=orient(u,v,site.r);
+
+    const x=site.x+dx;
+    const z=site.z+dz;
+    const y=site.y+j;
+
+    if(y<0||y>=H)return;
+
+    const k=key2(section(x),section(z));
+
+    let cells=columns.get(k);
+
+    if(!cells){
+      cells=new Map();
+      columns.set(k,cells);
+    }
+
+    cells.set(pack(x,y,z),id);
+  }
+
+  const wear=(u,j,v)=>
+    hash(u,j,v,site.salt);
+
+  // Broad stone foundation and accessible gun terrace.
+  for(let v=-8;v<=8;v++)
+  for(let u=-10;u<=10;u++){
+
+    const edge=Math.abs(u)===10||Math.abs(v)===8;
+    const corner=Math.abs(u)===10&&Math.abs(v)===8;
+
+    for(let j=site.low-site.y-2;j<=0;j++){
+
+      put(
+        u,j,v,
+        corner||wear(u,j,v)%13===0?
+          B.BASALT:B.STONE
+      );
+    }
+
+    let height=5;
+
+    // Rear approach stair.
+    if(Math.abs(u)<=2&&v<=-4){
+      height=clamp(v+9,1,5);
+    }
+
+    for(let j=1;j<=height;j++){
+
+      const structural=corner||
+        (Math.abs(u)===10&&v%4===0);
+
+      const id=j===height?
+        (edge||v<0?B.STONE:B.PLANK):
+        structural?B.BASALT:
+        j===4&&edge?B.SANDSTONE:
+        wear(u,j,v)%17===0?
+          B.BASALT:B.STONE;
+
+      put(u,j,v,id);
+    }
+  }
+
+  // The battlements stop behind the gun platform.
+  for(const side of [-1,1]){
+    for(let v=-8;v<=2;v++){
+
+      put(side*10,6,v,B.SANDSTONE);
+
+      if((v&1)===0){
+        put(side*10,7,v,B.STONE);
+        put(side*10,8,v,B.STONE);
+      }
+    }
+  }
+
+  for(let u=-10;u<=10;u++){
+
+    if(Math.abs(u)<=2)continue;
+
+    put(u,6,-8,B.SANDSTONE);
+
+    if((u&1)===0){
+      put(u,7,-8,B.STONE);
+      put(u,8,-8,B.STONE);
+    }
+  }
+
+  // Rear observation tower.
+  for(let v=-4;v<=1;v++)
+  for(let u=-5;u<=5;u++){
+
+    const wall=Math.abs(u)===5||v===-4||v===1;
+
+    if(!wall)continue;
+
+    for(let j=6;j<=13;j++){
+
+      const door=(v===-4||v===1)&&
+        Math.abs(u)<=1&&j<=9;
+
+      const window=j>=10&&j<=11&&(
+        (Math.abs(u)===5&&v===-2)||
+        ((v===-4||v===1)&&Math.abs(u)===3)
+      );
+
+      if(door||window)continue;
+
+      const corner=Math.abs(u)===5&&
+        (v===-4||v===1);
+
+      put(
+        u,j,v,
+        corner?B.BASALT:
+        j===9?B.BEAM:
+        j===13?B.SANDSTONE:
+        wear(u,j,v)%13===0?
+          B.BASALT:B.STONE
+      );
+    }
+  }
+
+  // Interior stair rising to the roof.
+  for(let i=0;i<9;i++){
+
+    const x=-4+i;
+
+    for(const z of [-3,-2]){
+
+      for(let j=6;j<=6+i;j++){
+        put(
+          x,j,z,
+          j===6+i?B.PLANK:B.STONE
+        );
+      }
+    }
+  }
+
+  // Roof and parapet.
+  for(let v=-5;v<=2;v++)
+  for(let u=-6;u<=6;u++){
+
+    const opening=(v===-3||v===-2)&&
+      u>=0&&u<=3;
+
+    if(!opening){
+      put(u,14,v,B.STONE);
+    }
+
+    const edge=Math.abs(u)===6||v===-5||v===2;
+
+    if(edge){
+
+      put(u,15,v,B.SANDSTONE);
+
+      if(((u+v)&1)===0){
+        put(u,16,v,B.STONE);
+        put(u,17,v,B.STONE);
+      }
+    }
+  }
+
+  // Timber-lined platforms beneath the three Large Cannons.
+  for(const center of [-7,0,7]){
+
+    for(let v=4;v<=8;v++)
+    for(let u=center-2;u<=center+2;u++){
+
+      if(Math.abs(u)<=10){
+
+        put(
+          u,5,v,
+          Math.abs(u-center)===2?
+            B.BEAM:B.PINE_PLANK
+        );
+      }
+    }
+  }
+
+  return columns;
+}
+
+
+// Generate a horizontal, independently rotatable fixture without
+// adding another vessel to the game's fleet.
+
+function nvCreateTowerGun(site,index){
+
+  const cells=new Map();
+
+  for(const [x,y,z,part] of gunFoot(
+    0,0,3,5,LARGE_GUN
+  )){
+
+    cells.set(
+      key3(x,y,z),
+      {
+        x,y,z,
+        id:LARGE_GUN,
+        cannon:part
+      }
+    );
+  }
+
+  const [dx,dz]=orient(
+    [-7,0,7][index]*EDGE,
+    6*EDGE,
+    site.r
+  );
+
+  const gun=new Ship(
+    site.wx+dx,
+    (site.y+6)*EDGE,
+    site.wz+dz,
+    cells,
+    EDGE,2*EDGE
+  );
+
+  gun.nvTower=site;
+  gun.nvIndex=index;
+
+  gun.setYaw(site.state.angles[index]);
+
+  // The fixture is not a naval vessel and never enters Fleet.ships.
+  gun.moored=true;
+
+  return gun;
+}
+
+
+function nvPlanTower(nav,rx,rz){
+
+  const gen=nav.w.gen;
+
+  if(NAV_CFG.TOWER_SKIP_HOME_ISLAND&&
+     rx===nvRegionIndex(nav.spawn[0])&&
+     rz===nvRegionIndex(nav.spawn[1]))
+    return null;
+
+  const region=gen.region(rx,rz);
+
+  const ox=region.x+region.dx;
+  const oz=region.z+region.dz;
+
+  const salt=hash(
+    rx,27319,rz,
+    gen.s^0x6b34e29d
+  );
+
+  const start=rnd(rx,17,rz,salt);
+
+  const key=key2(rx,rz);
+
+  for(let attempt=0;
+      attempt<NAV_CFG.TOWER_CANDIDATES;
+      attempt++){
+
+    const angle=TAU*(
+      start+attempt*.6180339887498949
+    );
+
+    const vx=Math.cos(angle);
+    const vz=Math.sin(angle);
+
+    let lo=0,hi=REGION;
+
+    // Locate this island's shoreline without generating chunks.
+    for(let i=0;i<12;i++){
+
+      const m=(lo+hi)*.5;
+
+      if(region.raw(
+        ox+vx*m,oz+vz*m
+      ).d>0)lo=m;
+      else hi=m;
+    }
+
+    const sx=ox+vx*lo;
+    const sz=oz+vz*lo;
+
+    const gx=region.raw(sx-3,sz).d-
+      region.raw(sx+3,sz).d;
+
+    const gz=region.raw(sx,sz-3).d-
+      region.raw(sx,sz+3).d;
+
+    const r=Math.abs(gx)>Math.abs(gz)?
+      (gx>0?1:3):(gz>0?0:2);
+
+    const [fx,fz]=orient(0,1,r);
+
+    for(const inset of [7.25,9.5,11.5]){
+
+      const x=voxel(sx-fx*inset);
+      const z=voxel(sz-fz*inset);
+
+      const wx=(x+.5)*EDGE;
+      const wz=(z+.5)*EDGE;
+
+      if(nvRegionIndex(wx)!==rx||
+         nvRegionIndex(wz)!==rz)
+        continue;
+
+      if(Math.hypot(
+        wx-nav.spawn[0],
+        wz-nav.spawn[1]
+      )<=NAV_CFG.TOWER_EXCLUSION+8)
+        continue;
+
+      const center=gen.profile(wx,wz);
+
+      if(center.w||center.b===RIVER||
+         center.d<3||
+         center.g*EDGE>SEA+5.5)
+        continue;
+
+      // Avoid existing landmarks, including the independently
+      // generated ruined Signal Tower.
+      const poi=gen.poiNear(wx,wz,15);
+
+      if(poi&&Math.hypot(
+        wx-(poi.x+.5)*EDGE,
+        wz-(poi.z+.5)*EDGE
+      )<POI_RADIUS+12)
+        continue;
+
+      // Verify that the seaward side has navigable open water.
+      let seaward=true;
+
+      for(const [ahead,side] of [
+        [19,0],[28,-6],[28,6],[37,0]
+      ]){
+
+        const q=gen.profile(
+          wx+fx*ahead-fz*side,
+          wz+fz*ahead+fx*side
+        );
+
+        const depth=(q.w/8-q.g)*EDGE;
+
+        if(q.b!==OCEAN||
+           !q.w||
+           depth<(ahead===19?.8:1.65)){
+
+          seaward=false;
+          break;
+        }
+      }
+
+      if(!seaward)continue;
+
+      // Imported worlds protect pre-existing construction using a
+      // stable snapshot of occupied columns, not current edit order.
+      let conflict=false;
+
+      for(let cz=section(z-16);
+          cz<=section(z+16);cz++)
+      for(let cx=section(x-16);
+          cx<=section(x+16);cx++){
+
+        if(nav.avoid.has(key2(cx,cz))){
+          conflict=true;
+        }
+      }
+
+      if(conflict)continue;
+
+      let low=Infinity;
+      let high=-Infinity;
+      let suitable=true;
+
+      footprint:
+      for(let v=-9;v<=9;v++)
+      for(let u=-11;u<=11;u++){
+
+        const [dx,dz]=orient(u,v,r);
+
+        const p=gen.profile(
+          (x+dx+.5)*EDGE,
+          (z+dz+.5)*EDGE
+        );
+
+        if(p.w||p.b===RIVER){
+
+          suitable=false;
+          break footprint;
+        }
+
+        low=Math.min(low,p.g);
+        high=Math.max(high,p.g);
+
+        if(high-low>7||
+           high*EDGE>SEA+5.5){
+
+          suitable=false;
+          break footprint;
+        }
+      }
+
+      if(!suitable||low<4||high+19>=H)
+        continue;
+
+      const yaw=Math.atan2(fx,-fz);
+
+      const state=nav.rows.get(key)||{
+        mask:0,
+        angles:[yaw,yaw,yaw],
+        cursor:0,
+        ready:0
+      };
+
+      const site={
+        key,rx,rz,x,z,
+        wx,wz,
+        y:high-1,
+        low,r,fx,fz,yaw,
+        salt:hash(x,attempt,z,salt),
+        state,
+        lastTarget:-Infinity,
+        lastNotice:-Infinity
+      };
+
+      site.stamps=nvTowerStamps(site);
+
+      site.guns=[0,1,2].map(
+        i=>nvCreateTowerGun(site,i)
+      );
+
+      return site;
+    }
+  }
+
+  return null;
+}
+
+
+// ======================================================================
+// MOUNT COLLISION, RENDERING AND PROTECTION
+// ======================================================================
+
+function nvLockedCell(w,x,y,z){
+
+  const nav=w?.naval;
+
+  if(!nav||y<0||y>=H)return null;
+
+  const t=nav.at(
+    (x+.5)*EDGE,
+    (z+.5)*EDGE
+  );
+
+  if(!t||t.state.mask===7)return null;
+
+  if(y<t.low-2||y>t.y+17)return null;
+
+  const [u,v]=orient(
+    x-t.x,z-t.z,
+    (4-t.r)&3
+  );
+
+  return Math.abs(u)<=10&&Math.abs(v)<=8?
+    t:null;
+}
+
+
+function nvHitTower(s,h){
+
+  if(!h||h.wild||h.fish||h.water)
+    return null;
+
+  if(h.ship?.nvTower){
+
+    return nvAliveGun(h.ship)?
+      h.ship.nvTower:null;
+  }
+
+  if(h.ship)return null;
+
+  return nvLockedCell(
+    s.w,h.x,h.y,h.z
+  );
+}
+
+
+function nvNearbyBodies(fleet,x,z,pad){
+
+  const nav=fleet.w.naval;
+
+  if(!nav)return fleet.ships;
+
+  const t=nav.gunsAt(x,z,pad);
+
+  if(!t)return fleet.ships;
+
+  const active=t.guns.filter(nvAliveGun);
+
+  return active.length?
+    fleet.ships.concat(active):
+    fleet.ships;
+}
+
+
+function nvTowerSolid(w,x,y,z,r,h,c,s){
+
+  const nav=w.naval;
+
+  if(!nav||
+     y+h<SEA+1||
+     y>SEA+11)
+    return false;
+
+  const site=nav.gunsAt(x,z,r+1);
+
+  if(!site)return false;
+
+  for(const gun of site.guns){
+
+    if(nvAliveGun(gun)&&
+       gun.overlap(x,y,z,r,h,c,s))
+      return true;
+  }
+
+  return false;
+}
+
+
+// Every rotating Large Cannon uses the same immutable GPU mesh.
+// Terrain masonry remains in the ordinary detailed/LOD mesh system.
+
+function nvRenderTowers(
+  renderer,s,cam,ox,oz,distance,add
+){
+
+  const nav=s.w.naval;
+
+  if(!nav)return;
+
+  nav.near(
+    cam.x,cam.z,distance+10,
+    site=>{
+
+      if(site.state.mask===7)return;
+
+      for(const gun of site.guns){
+
+        if(!nvAliveGun(gun))continue;
+
+        if(Math.hypot(
+          gun.x-cam.x,
+          gun.z-cam.z
+        )>distance+3)continue;
+
+        if(!renderer.nvGunMeshes){
+
+          const meshes=[];
+
+          const flush=(data,len)=>{
+            if(len){
+              meshes.push(
+                renderer.upload(
+                  null,data,len,false
+                )
+              );
+            }
+          };
+
+          const d=renderer.mesher.ship(
+            gun,flush,()=>{}
+          );
+
+          flush(d.s,d.si);
+
+          renderer.nvGunMeshes=meshes;
+        }
+
+        const p=gun.world(0,0,0);
+        const r=gun.radius;
+
+        for(const m of renderer.nvGunMeshes){
+
+          add(
+            m,
+            p[0]-ox,p[1],p[2]-oz,
+            gun.x-ox-r,
+            gun.y,
+            gun.z-oz-r,
+            gun.x-ox+r,
+            gun.y+2*EDGE,
+            gun.z-oz+r,
+            false,true,
+            gun.c,gun.s
+          );
+        }
+      }
+    }
+  );
+}
+
+
+// ======================================================================
+// ARCADE PROJECTILE INTEGRATION
+//
+// Original player projectile fields remain unchanged:
+// [x,y,z,dx,dz,charge,progress,material]
+//
+// Version 12 additionally stores:
+// [8] issuing gameplay system
+// [9] optional game-curve elevation adjustment
+// ======================================================================
+
+function nvShotHeight(b,d){
+
+  return gunHeight(d,b[5])+
+    (b[9]||0)*d;
+}
+
+function nvBallValid(b){
+
+  if(!Array.isArray(b)||b.length!==10)
+    return false;
+
+  if(!b.slice(0,3).every(n=>
+    saveNum(n,-SAVE_COORD-256,SAVE_COORD+256)
+  ))return false;
+
+  if(!b.slice(3,5).every(n=>
+    saveNum(n,-1.000001,1.000001)
+  ))return false;
+
+  if(Math.abs(Math.hypot(b[3],b[4])-1)>1e-6)
+    return false;
+
+  if(!saveNum(b[5],0,1)||
+     !saveNum(b[6],0,GUN_MAX_RANGE)||
+     !isCannon(b[7])||
+     !saveInt(b[8],0,2)||
+     !saveNum(b[9],-2.5,2.5))
+    return false;
+
+  if(b[8]===NV_PLAYER_SHOT&&b[9]!==0)
+    return false;
+
+  if(b[8]===NV_TOWER_SHOT&&b[7]!==LARGE_GUN)
+    return false;
+
+  if(b[8]===NV_PIRATE_SHOT&&b[7]!==GUN)
+    return false;
+
+  return Math.hypot(
+    b[6],nvShotHeight(b,b[6])
+  )<=GUN_MAX_RANGE+EPS;
+}
+
+
+// Use the original cannon fixture dimensions and muzzle placement.
+
+function nvMuzzle(v,q){
+
+  const spec=GUN_SPECS[q.id];
+  const d=q.cannon[0];
+
+  const [fx,,fz]=ADJ[d];
+
+  const rx=-fz,rz=fx;
+
+  const off=(spec.length-.5)*EDGE+
+    spec.ball+.0001;
+
+  const across=(spec.width-1)*HALF;
+  const up=(spec.height-1)*HALF;
+
+  return {
+
+    p:v.world(
+      (q.x+.5)*EDGE+fx*off+rx*across,
+      (q.y+.5)*EDGE+up,
+      (q.z+.5)*EDGE+fz*off+rz*across
+    ),
+
+    dx:v.c*fx-v.s*fz,
+    dz:v.s*fx+v.c*fz
+  };
+}
+
+
+// Choose actual occupied voxels instead of the ship's possibly
+// empty pivot. Avoid relying on a particular player hull blueprint.
+
+function nvHullPoints(v,origin){
+
+  const options=[];
+
+  const expected=Math.max(
+    SEA+.48,
+    v.y+(v.min[1]+1.35)*EDGE
+  );
+
+  for(const q of v.list){
+
+    if(!cubeBody(q.id))continue;
+
+    const lx=(q.x+.5)*EDGE;
+    const lz=(q.z+.5)*EDGE;
+
+    const ly=(q.y+.78)*EDGE;
+
+    const p=v.world(lx,ly,lz);
+
+    const d=Math.hypot(
+      p[0]-origin[0],
+      p[2]-origin[2]
+    );
+
+    if(d>GUN_MAX_RANGE+18)continue;
+
+    const value=
+      Math.abs(p[1]-expected)*1.6+
+      d*.19+
+      Math.hypot(lx-v.px,lz-v.pz)*.085+
+      (q.id===B.SAIL?4:0)+
+      (p[1]<SEA-.03?12:0);
+
+    options.push({
+      x:lx-v.px,
+      y:ly,
+      z:lz-v.pz,
+      value
+    });
+  }
+
+  options.sort((a,b)=>a.value-b.value);
+
+  const chosen=[];
+
+  for(const q of options){
+
+    if(chosen.some(a=>
+      Math.hypot(
+        q.x-a.x,q.y-a.y,q.z-a.z
+      )<1.05
+    ))continue;
+
+    chosen.push(q);
+
+    if(chosen.length>=5)break;
+  }
+
+  return chosen;
+}
+
+
+// Preview uses the same collision trace as a real gameplay shot.
+// No damage is applied by this function.
+
+function nvClearGameCurve(s,b,end,target){
+
+  const r=GUN_SPECS[b[7]].ball;
+
+  const bins=new Map();
+
+  const segments=Math.max(
+    4,Math.ceil(end/1.7)
+  );
+
+  let a=gunPoint(b,0);
+
+  for(let j=1;j<=segments;j++){
+
+    const next=gunPoint(
+      b,end*j/segments
+    );
+
+    const hit=s.ordnance.trace(
+      a,next,null,1,bins,r
+    );
+
+    if(hit){
+
+      if(hit.nvBody===target)
+        return true;
+
+      return false;
+    }
+
+    a=next;
+  }
+
+  // The target's future pose is not necessarily its present pose.
+  // A stationary target, however, must pass an actual collision test.
+  return Math.hypot(target.vx,target.vz)>.035||
+    Math.abs(target.turn)>.012;
+}
+
+
+function nvGameShot(s,shooter,fixture,target,source){
+
+  if(!target||target.wreck||
+     shooter===target)
+    return null;
+
+  const m=nvMuzzle(shooter,fixture);
+  const origin=m.p;
+
+  const candidates=nvHullPoints(
+    target,origin
+  );
+
+  for(const point of candidates){
+
+    let age=0;
+
+    let d=0;
+    let dx=0,dz=0;
+    let dy=0;
+    let charge=0;
+    let extra=0;
+
+    // Sample the existing game's arcade curve at the target's
+    // simulated future pose.
+    for(let pass=0;pass<5;pass++){
+
+      const angle=target.yaw+
+        target.turn*age;
+
+      const c=Math.cos(angle);
+      const sn=Math.sin(angle);
+
+      const x=target.x+
+        target.vx*age+
+        c*point.x-sn*point.z;
+
+      const z=target.z+
+        target.vz*age+
+        sn*point.x+c*point.z;
+
+      dx=x-origin[0];
+      dz=z-origin[2];
+
+      dy=target.y+point.y-origin[1];
+
+      d=Math.hypot(dx,dz);
+
+      if(d<.12)break;
+
+      let a=0,b=1;
+
+      for(let i=0;i<19;i++){
+
+        const q=(a+b)*.5;
+
+        if(gunHeight(d,q)<dy)a=q;
+        else b=q;
+      }
+
+      charge=(a+b)*.5;
+
+      if(dy<=gunHeight(d,0))charge=0;
+      if(dy>=gunHeight(d,1))charge=1;
+
+      extra=(dy-gunHeight(d,charge))/d;
+
+      if(Math.abs(extra)<.00001)extra=0;
+
+      age=d/(17+23*charge);
+    }
+
+    if(d<.12||
+       Math.hypot(d,dy)>GUN_MAX_RANGE||
+       Math.abs(extra)>2.5)
+      continue;
+
+    const fx=dx/d;
+    const fz=dz/d;
+
+    // Mounted batteries must actually be facing a usable sector.
+    // A pirate ship cannot fire a broadside through its stern.
+    const alignment=fx*m.dx+fz*m.dz;
+
+    if(alignment<(
+      source===NV_TOWER_SHOT?.935:.947
+    ))continue;
+
+    const shot=[
+      origin[0],origin[1],origin[2],
+      fx,fz,charge,0,
+      fixture.id,source,extra
+    ];
+
+    if(!nvBallValid(shot))continue;
+
+    if(nvClearGameCurve(
+      s,shot,d,target
+    )){
+      return shot;
+    }
+  }
+
+  return null;
+}
+
+
+function nvDischarge(s,shots){
+
+  if(!shots.length)return false;
+
+  const remaining=GUN_MAX_LIVE-
+    s.ordnance.balls.length;
+
+  if(remaining<shots.length)return false;
+
+  const center=[0,0,0];
+
+  let large=false;
+
+  for(const shot of shots){
+
+    s.ordnance.balls.push(shot);
+
+    large||=shot[7]===LARGE_GUN;
+
+    for(let i=0;i<3;i++){
+      center[i]+=shot[i];
+    }
+  }
+
+  for(let i=0;i<3;i++){
+    center[i]/=shots.length;
+  }
+
+  // Existing public audio interface. The mixer and embedded audio
+  // sections themselves are not rewritten.
+  tdaEmit(
+    s,
+    large?TDA_LARGE:TDA_SMALL,
+    center
+  );
+
+  return true;
+}
+
+
+// ======================================================================
+// NPC PIRATE SHIP BLUEPRINT
+// ======================================================================
+
+function nvSloop(x,z,yaw){
+
+  const cells=new Map();
+
+  const put=(a,b,c,id,extra=null)=>{
+
+    const key=key3(a,b,c);
+
+    if(cells.has(key)){
+      throw new Error(
+        "Pirate sloop blueprint overlap at "+key
+      );
+    }
+
+    cells.set(
+      key,
+      {x:a,y:b,z:c,id,...(extra||{})}
+    );
+  };
+
+  const middle=5;
+  const length=24;
+
+  function width(row){
+
+    if(row===0)return 0;
+    if(row===1)return 1;
+    if(row===2)return 2;
+    if(row===3)return 3;
+    if(row===4)return 4;
+
+    if(row===23)return 3;
+    if(row===22)return 4;
+
+    return 5;
+  }
+
+  const gunRows=[7,11,15];
+
+  for(let row=0;row<length;row++){
+
+    const half=width(row);
+
+    for(let xx=-half;xx<=half;xx++){
+
+      const col=middle+xx;
+
+      const edge=Math.abs(xx)===half||
+        row===0||row===length-1||
+        (row>0&&Math.abs(xx)>width(row-1))||
+        (row+1<length&&Math.abs(xx)>width(row+1));
+
+      // Lower shell, enclosing sides and deck.
+      put(
+        col,0,row,
+        xx===0?B.BEAM:B.PINE_PLANK
+      );
+
+      if(edge||xx===0){
+
+        put(
+          col,1,row,
+          edge?B.PINE_PLANK:B.BEAM
+        );
+      }
+
+      put(
+        col,2,row,
+        edge?B.PINE_PLANK:B.PLANK
+      );
+
+      const opening=gunRows.some(
+        n=>Math.abs(n-row)<=1
+      );
+
+      if(edge&&!opening&&row!==0){
+
+        put(
+          col,3,row,
+          row%3===0?B.BEAM:B.PINE_PLANK
+        );
+      }
+    }
+  }
+
+  // Main mast with an exposed working sail plane.
+  for(let y=3;y<=16;y++){
+    put(middle,y,9,B.BEAM);
+  }
+
+  for(let xx=-4;xx<=4;xx++){
+
+    put(middle+xx,15,8,B.BEAM);
+
+    for(let y=7;y<=14;y++){
+
+      if(y>=13&&Math.abs(xx)===4)
+        continue;
+
+      put(middle+xx,y,8,B.SAIL);
+    }
+  }
+
+  // Smaller forward sail.
+  for(let y=3;y<=12;y++){
+    put(middle,y,5,B.BEAM);
+  }
+
+  for(let xx=-3;xx<=3;xx++){
+
+    put(middle+xx,12,4,B.BEAM);
+
+    for(let y=6;y<=11;y++){
+
+      if(y>=10&&Math.abs(xx)===3)
+        continue;
+
+      put(middle+xx,y,4,B.SAIL);
+    }
+  }
+
+  // A short masthead pennant constructed from existing fittings.
+  put(middle,17,9,B.BEAM);
+  put(middle+1,17,9,B.RED_GLASS);
+  put(middle+2,17,9,B.RED_GLASS);
+
+  // Correctly raised helm with a clear standing position aft.
+  put(middle,3,19,B.BEAM);
+
+  put(
+    middle,4,19,B.HELM,
+    {bow:DEFAULT_BOW}
+  );
+
+  // Three Small Cannons on each side.
+  for(const row of gunRows){
+
+    for(const [root,d] of [[7,0],[3,1]]){
+
+      for(const [a,b,c,part] of gunFoot(
+        root,3,row,d,GUN
+      )){
+
+        put(a,b,c,GUN,{
+          cannon:part
+        });
+      }
+    }
+  }
+
+  if(cells.size>MAX_HULL)
+    throw new Error("Pirate sloop exceeds hull limit.");
+
+  if(gunComponents(cells).length!==1)
+    throw new Error("Pirate sloop is not connected.");
+
+  const v=new Ship(
+    x,SEA-1.02,z,
+    cells,
+    11*HALF,length*HALF
+  );
+
+  v.setYaw(yaw);
+
+  if(!v.primaryHelm||
+     v.batteries[0].length!==3||
+     v.batteries[1].length!==3||
+     v.sailArea<16){
+
+    throw new Error(
+      "Pirate sloop failed fixture validation."
+    );
+  }
+
+  v.moored=false;
+  v.aground=false;
+
+  return v;
+}
+
+
+// ======================================================================
+// PIRATE APPEARANCE
+// ======================================================================
+
+function nvTricorn(loft,flat){
+
+  // Existing avatar materials:
+  // 7 = dark leather
+  // 8 = brass trim
+  // 9 = near-black cloth
+
+  loft(1,9,[
+    [1.644,.232,.218],
+    [1.694,.253,.239],
+    [1.791,.229,.210],
+    [1.833,.190,.170]
+  ],18);
+
+  loft(1,8,[
+    [1.675,.255,.240],
+    [1.695,.255,.240]
+  ],18);
+
+  const count=36;
+
+  function brim(i,band){
+
+    const angle=TAU*i/count;
+
+    const corner=
+      (.5+.5*Math.cos(angle*3))**2;
+
+    let radius;
+    let height;
+
+    if(band===0){
+
+      radius=.207;
+      height=1.651;
+
+    }else if(band===1){
+
+      radius=.332+.105*corner;
+      height=1.638;
+
+    }else if(band===2){
+
+      radius=.301+.122*corner;
+      height=1.789-.128*corner;
+
+    }else{
+
+      radius=.298+.122*corner;
+      height=1.804-.128*corner;
+    }
+
+    return [
+      Math.sin(angle)*radius,
+      height,
+      -Math.cos(angle)*radius*.94
+    ];
+  }
+
+  for(let i=0;i<count;i++){
+
+    const j=(i+1)%count;
+
+    const a=TAU*(i+.5)/count;
+
+    const away=[
+      Math.sin(a),0,-Math.cos(a)
+    ];
+
+    const inward=away.map(n=>-n);
+
+    flat(
+      1,9,
+      brim(i,0),brim(j,0),
+      brim(j,1),brim(i,1),
+      [0,1,0]
+    );
+
+    flat(
+      1,7,
+      brim(i,0),brim(i,1),
+      brim(j,1),brim(j,0),
+      [0,-1,0]
+    );
+
+    flat(
+      1,9,
+      brim(i,1),brim(j,1),
+      brim(j,2),brim(i,2),
+      away
+    );
+
+    flat(
+      1,9,
+      brim(i,1),brim(i,2),
+      brim(j,2),brim(j,1),
+      inward
+    );
+
+    flat(
+      1,8,
+      brim(i,2),brim(j,2),
+      brim(j,3),brim(i,3),
+      away
+    );
+
+    flat(
+      1,8,
+      brim(i,2),brim(i,3),
+      brim(j,3),brim(j,2),
+      inward
+    );
+  }
+}
+
+
+function nvCaptainFigure(v){
+
+  const ai=v.nvPirate;
+
+  if(!ai||v.wreck||!v.primaryHelm)
+    return null;
+
+  const h=v.cells.get(v.primaryHelm);
+
+  if(!h||h.id!==B.HELM)return null;
+
+  const [fx,,fz]=ADJ[v.bow];
+
+  const local=[
+    (h.x+.5)*EDGE-fx*.55,
+    (h.y-1)*EDGE+3*EPS,
+    (h.z+.5)*EDGE-fz*.55
+  ];
+
+  const p=v.world(...local);
+
+  return {
+
+    id:"nv-captain:"+(v.mpId||"local"),
+
+    look:ai.look,
+
+    pose:{
+
+      p:[p[0],p[1]+AV_CENTER,p[2]],
+
+      yaw:gunYaw(v),
+
+      lean:0,
+      gait:0,
+      head:0,
+
+      stroke:0,
+      swim:0,
+      helm:1,
+
+      climb:0,
+      climbGait:0,
+
+      torch:0,
+      compass:false,
+      parrot:0,
+
+      nvCaptain:true
+    }
+  };
+}
+
+
+// ======================================================================
+// NAVAL WORLD SAVE VALIDATION
+// ======================================================================
+
+function nvReadTowerRow(row){
+
+  saveOK(
+    Array.isArray(row)&&
+    row.length===7&&
+    saveColumnKey(row[0])&&
+    saveInt(row[1],0,7)&&
+    row.slice(2,5).every(
+      n=>saveNum(n,-TAU,TAU)
+    )&&
+    saveInt(row[5],0,2)&&
+    saveNum(row[6],0,30),
+    "Invalid Cannon Tower state."
+  );
+
+  return row.slice();
+}
+
+
+function nvReadSave(a,budget,ships){
+
+  if(a.version<12)return null;
+
+  const n=a.naval;
+
+  saveOK(
+    saveObject(n)&&n.version===1&&
+    saveInt(n.rng,0,4294967295)&&
+    saveNum(n.roll,0,
+      NAV_CFG.PIRATE_ROLL_INTERVAL+EPS)&&
+    saveNum(n.cooldown,0,
+      NAV_CFG.PIRATE_COOLDOWN+EPS)&&
+    Array.isArray(n.avoid)&&
+    Array.isArray(n.towers),
+    "Invalid naval encounter scheduler."
+  );
+
+  chargeSave(
+    budget,n.avoid.length+n.towers.length
+  );
+
+  const avoided=new Set();
+
+  for(const key of n.avoid){
+
+    saveOK(
+      saveColumnKey(key)&&!avoided.has(key),
+      "Invalid protected legacy construction."
+    );
+
+    avoided.add(key);
+  }
+
+  const towers=[];
+  const towerIDs=new Set();
+
+  for(const src of n.towers){
+
+    const row=nvReadTowerRow(src);
+
+    saveOK(
+      !towerIDs.has(row[0]),
+      "Duplicate Cannon Tower state."
+    );
+
+    towerIDs.add(row[0]);
+    towers.push(row);
+  }
+
+  let pirate=null;
+
+  if(n.pirate!==null){
+
+    const q=n.pirate;
+
+    saveOK(
+      saveObject(q)&&
+      saveInt(q.ship,0,ships.length-1)&&
+      (q.target===null||
+        saveInt(q.target,0,ships.length-1))&&
+      q.target!==q.ship&&
+      avValid(q.look)&&
+      saveInt(q.side,0,1)&&
+      saveNum(q.wait,0,60)&&
+      saveNum(q.lost,0,1000000)&&
+      saveNum(q.evade,0,30)&&
+      saveNum(q.evadeYaw,-TAU,TAU),
+      "Invalid pirate captain state."
+    );
+
+    const v=ships[q.ship].record;
+
+    saveOK(
+      !v.wreck&&!v.moored&&
+      v.primaryHelm!==null&&
+      a.player.driver!==q.ship,
+      "Invalid active pirate vessel."
+    );
+
+    pirate={
+      ship:q.ship,
+      target:q.target,
+      look:avCopy(q.look),
+      side:q.side,
+      wait:q.wait,
+      lost:q.lost,
+      evade:q.evade,
+      evadeYaw:q.evadeYaw
+    };
+  }
+
+  return {
+    rng:n.rng,
+    roll:n.roll,
+    cooldown:n.cooldown,
+    avoid:avoided,
+    towers,pirate
+  };
+}
+
+
+// ======================================================================
+// SHARED NAVAL WORLD CONTROLLER
+// ======================================================================
+
+class NVSea{
+
+  constructor(s){
+
+    this.s=s;
+    this.w=s.w;
+
+    this.w.gen.naval=this;
+
+    this.spawn=nvOriginalSpawn(this.w.gen);
+
+    this.rng=(
+      this.w.gen.s^0x9a42c731
+    )>>>0;
+
+    this.roll=NAV_CFG.PIRATE_ROLL_INTERVAL;
+    this.cooldown=0;
+    this.acc=0;
+
+    this.plans=new Map();
+    this.rows=new Map();
+    this.changes=new Set();
+
+    this.avoid=new Set();
+
+    this.lastRegion=null;
+
+    this.encounter=null;
+  }
+
+  random(){
+
+    this.rng=(
+      Math.imul(1664525,this.rng)+1013904223
+    )>>>0;
+
+    return this.rng/4294967296;
+  }
+
+  between(a,b){
+    return lerp(a,b,this.random());
+  }
+
+  distance(x,z){
+
+    return Math.hypot(
+      x-this.spawn[0],
+      z-this.spawn[1]
+    );
+  }
+
+  actors(){
+    return mpActors(this.w,this.s);
+  }
+
+  tell(x,z,text,range=130){
+
+    for(const a of this.actors()){
+
+      if(Math.hypot(
+        a.p.x-x,a.p.z-z
+      )<=range){
+
+        a.say(text);
+      }
+    }
+  }
+
+  region(rx,rz){
+
+    if(this.lastRegion&&
+       this.lastRegion.rx===rx&&
+       this.lastRegion.rz===rz)
+      return this.lastRegion.site;
+
+    const key=key2(rx,rz);
+
+    let site;
+
+    if(this.plans.has(key)){
+
+      site=this.plans.get(key);
+
+      this.plans.delete(key);
+      this.plans.set(key,site);
+
+    }else{
+
+      site=nvPlanTower(this,rx,rz);
+
+      this.plans.set(key,site);
+
+      if(this.plans.size>NAV_CFG.TOWER_CACHE){
+
+        const oldest=this.plans.keys().next().value;
+
+        this.plans.delete(oldest);
+      }
+    }
+
+    this.lastRegion={rx,rz,site};
+
+    return site;
+  }
+
+  at(x,z){
+
+    return this.region(
+      nvRegionIndex(x),
+      nvRegionIndex(z)
+    );
+  }
+
+  near(x,z,r,callback){
+
+    const x0=nvRegionIndex(x-r);
+    const x1=nvRegionIndex(x+r);
+
+    const z0=nvRegionIndex(z-r);
+    const z1=nvRegionIndex(z+r);
+
+    for(let rz=z0;rz<=z1;rz++)
+    for(let rx=x0;rx<=x1;rx++){
+
+      const t=this.region(rx,rz);
+
+      if(t&&Math.hypot(
+        x-t.wx,z-t.wz
+      )<=r){
+
+        callback(t);
+      }
+    }
+  }
+
+  gunsAt(x,z,pad=0){
+
+    const site=this.at(x,z);
+
+    if(!site||site.state.mask===7)
+      return null;
+
+    if(Math.abs(x-site.wx)>pad+7||
+       Math.abs(z-site.wz)>pad+7)
+      return null;
+
+    return site;
+  }
+
+  remember(site){
+
+    this.rows.set(site.key,site.state);
+
+    if(MP.role==="host"){
+      this.changes.add(site.key);
+    }
+  }
+
+  packRow(key,state){
+
+    return [
+      key,
+      state.mask,
+      nvClampAngle(state.angles[0]),
+      nvClampAngle(state.angles[1]),
+      nvClampAngle(state.angles[2]),
+      state.cursor,
+      clamp(state.ready-this.w.clock,0,30)
+    ];
+  }
+
+  acceptRow(row){
+
+    const [key,mask,a,b,c,cursor,left]=
+      nvReadTowerRow(row);
+
+    const state={
+
+      mask,
+      angles:[a,b,c],
+      cursor,
+
+      ready:this.w.clock+left
+    };
+
+    this.rows.set(key,state);
+
+    const site=this.plans.get(key);
+
+    if(site){
+
+      site.state=state;
+
+      for(let i=0;i<3;i++){
+        site.guns[i].setYaw(
+          state.angles[i]
+        );
+      }
+    }
+  }
+
+  network(full,baseline){
+
+    // Initial recipients receive the complete persistent data
+    // through their normal save snapshot.
+    if(baseline)return [];
+
+    const rows=[];
+
+    const keys=full?
+      this.rows.keys():
+      this.changes;
+
+    for(const key of keys){
+
+      const state=this.rows.get(key);
+
+      if(state){
+
+        rows.push(
+          this.packRow(key,state)
+        );
+      }
+    }
+
+    this.changes.clear();
+
+    return rows;
+  }
+
+  applyNetwork(rows){
+
+    saveOK(
+      Array.isArray(rows)&&
+      rows.length<=SAVE_ENTRIES,
+      "Invalid naval network update."
+    );
+
+    const seen=new Set();
+
+    for(const source of rows){
+
+      const row=nvReadTowerRow(source);
+
+      saveOK(
+        !seen.has(row[0]),
+        "Duplicate Cannon Tower update."
+      );
+
+      seen.add(row[0]);
+
+      this.acceptRow(row);
+    }
+  }
+
+  snapshot(budget){
+
+    const towers=[];
+
+    for(const [key,state] of this.rows){
+
+      towers.push(
+        this.packRow(key,state)
+      );
+    }
+
+    chargeSave(
+      budget,towers.length+this.avoid.size
+    );
+
+    const ships=this.s.fleet.ships;
+
+    const index=ships.findIndex(
+      v=>v.nvPirate&&!v.wreck
+    );
+
+    let pirate=null;
+
+    if(index>=0){
+
+      const a=ships[index].nvPirate;
+
+      const selected=ships.indexOf(a.target);
+
+      pirate={
+
+        ship:index,
+
+        target:selected>=0?
+          selected:null,
+
+        look:avCopy(a.look),
+
+        side:a.side,
+
+        wait:clamp(a.wait,0,60),
+        lost:clamp(a.lost,0,1000000),
+
+        evade:clamp(a.evade||0,0,30),
+
+        evadeYaw:nvClampAngle(
+          a.evadeYaw||0
+        )
+      };
+    }
+
+    return {
+
+      version:1,
+
+      rng:this.rng,
+
+      roll:clamp(
+        this.roll,0,
+        NAV_CFG.PIRATE_ROLL_INTERVAL
+      ),
+
+      cooldown:clamp(
+        this.cooldown,0,
+        NAV_CFG.PIRATE_COOLDOWN
+      ),
+
+      avoid:[...this.avoid],
+
+      towers,pirate
+    };
+  }
+
+  protectOldWorld(saved){
+
+    // Capture this once during migration. Later player edits cannot
+    // unpredictably relocate a previously generated tower.
+
+    for(const k of this.w.edits.keys()){
+      this.avoid.add(k);
+    }
+
+    for(const k of this.w.wetEdits.keys()){
+      this.avoid.add(k);
+    }
+
+    const reserve=(x,z,r=2)=>{
+
+      for(let cz=Math.floor((z-r)/SUB);
+          cz<=Math.floor((z+r)/SUB);cz++){
+
+        for(let cx=Math.floor((x-r)/SUB);
+            cx<=Math.floor((x+r)/SUB);cx++){
+
+          this.avoid.add(
+            key2(cx,cz)
+          );
+        }
+      }
+    };
+
+    reserve(
+      this.s.p.x,
+      this.s.p.z,4
+    );
+
+    for(const v of this.s.fleet.ships){
+      reserve(v.x,v.z,v.radius+2);
+    }
+
+    for(const e of this.s.wild.entities.values()){
+
+      if(!e.placed)continue;
+
+      const p=wcWorldPoint(e);
+
+      reserve(p[0],p[2],2);
+    }
+
+    for(const row of saved.mp?.guests||[]){
+
+      const p=row.player?.p;
+
+      if(p){
+        reserve(p.x,p.z,3);
+      }
+    }
+  }
+
+  restore(saved){
+
+    this.plans.clear();
+    this.rows.clear();
+    this.changes.clear();
+
+    this.lastRegion=null;
+
+    const data=saved.naval;
+
+    if(!data){
+
+      this.protectOldWorld(saved);
+
+      return;
+    }
+
+    this.rng=data.rng;
+    this.roll=data.roll;
+    this.cooldown=data.cooldown;
+
+    this.avoid=new Set(data.avoid);
+
+    for(const row of data.towers){
+      this.acceptRow(row);
+    }
+
+    if(data.pirate){
+
+      const q=data.pirate;
+      const ships=this.s.fleet.ships;
+
+      const v=ships[q.ship];
+
+      v.nvPirate={
+
+        look:avCopy(q.look),
+
+        target:q.target===null?
+          null:ships[q.target],
+
+        side:q.side,
+        wait:q.wait,
+        lost:q.lost,
+
+        evade:q.evade,
+        evadeYaw:q.evadeYaw
+      };
+
+      v.nvReady=false;
+      v.nvThrottle=0;
+      v.nvSteer=0;
+
+      this.encounter=v;
+    }
+  }
+
+  // --------------------------------------------------------------------
+  // Tower destruction
+  // --------------------------------------------------------------------
+
+  impacts(hits){
+
+    const updates=new Map();
+
+    for(const h of hits){
+
+      if(h.nvSource!==NV_PLAYER_SHOT)
+        continue;
+
+      const radius=GUN_SPECS[
+        h.id??GUN
+      ].blast;
+
+      const site=this.gunsAt(
+        h.p[0],h.p[2],radius
+      );
+
+      if(!site)continue;
+
+      let mask=updates.get(site)??
+        site.state.mask;
+
+      for(const g of site.guns){
+
+        const bit=1<<g.nvIndex;
+
+        if(mask&bit)continue;
+
+        const p=g.local(...h.p);
+
+        // Exact distance to the rotated 2x2x4 voxel fixture.
+        const dx=Math.max(
+          -p[0],0,p[0]-2*EDGE
+        );
+
+        const dy=Math.max(
+          -p[1],0,p[1]-2*EDGE
+        );
+
+        const dz=Math.max(
+          -p[2],0,p[2]-4*EDGE
+        );
+
+        if(dx*dx+dy*dy+dz*dz<=
+           radius*radius+1e-8){
+
+          mask|=bit;
+        }
+      }
+
+      if(mask!==site.state.mask){
+        updates.set(site,mask);
+      }
+    }
+
+    // All terrain damage has already been processed against the
+    // previous protection state. The final impact cannot also
+    // destroy newly unlocked masonry in the same tick.
+    for(const [site,mask] of updates){
+
+      site.state.mask=mask;
+
+      this.remember(site);
+
+      const n=nvTowerCount(site);
+
+      this.tell(
+        site.wx,site.wz,
+
+        n?
+          `Cannon Tower damaged · ${n} cannon${n===1?"":"s"} remaining`:
+          "Cannon Tower disabled · Structure unlocked",
+
+        145
+      );
+    }
+  }
+
+  // --------------------------------------------------------------------
+  // Tower AI
+  // --------------------------------------------------------------------
+
+  towerTarget(t,boats,actors){
+
+    let best=null;
+    let rank=Infinity;
+
+    for(const v of boats){
+
+      if(v.wreck||v.nvPirate||!v.cells.size)
+        continue;
+
+      const d=Math.hypot(
+        v.x-t.wx,v.z-t.wz
+      );
+
+      if(d>GUN_MAX_RANGE+v.radius+7)
+        continue;
+
+      const occupied=actors.some(a=>
+        a.p.driver===v||a.p.rider===v
+      );
+
+      if(!occupied&&!actors.some(a=>
+        Math.hypot(
+          a.p.x-v.x,a.p.z-v.z
+        )<135+v.radius
+      ))continue;
+
+      const score=d-(occupied?160:0);
+
+      if(score<rank){
+
+        rank=score;
+        best=v;
+      }
+    }
+
+    return best;
+  }
+
+  towerStep(site,dt,boats,actors){
+
+    const state=site.state;
+
+    if(state.mask===7)return;
+
+    const target=this.towerTarget(
+      site,boats,actors
+    );
+
+    if(!target)return;
+
+    const now=this.w.clock;
+
+    if(now-site.lastTarget>4){
+
+      state.ready=Math.max(
+        state.ready,
+        now+NAV_CFG.TOWER_FIRST_SHOT
+      );
+
+      if(now-site.lastNotice>18){
+
+        this.tell(
+          site.wx,site.wz,
+          "Cannon Tower sighted · Destroy its three cannons",
+          115
+        );
+
+        site.lastNotice=now;
+      }
+    }
+
+    site.lastTarget=now;
+
+    let changed=false;
+
+    for(const g of site.guns){
+
+      if(!nvAliveGun(g))continue;
+
+      const distance=Math.hypot(
+        target.x-g.x,target.z-g.z
+      );
+
+      const age=clamp(distance/30,0,3.8);
+
+      const dx=target.x+target.vx*age-g.x;
+      const dz=target.z+target.vz*age-g.z;
+
+      const desired=Math.atan2(dx,-dz);
+
+      const old=g.yaw;
+
+      const next=nvTurnTowards(
+        old,desired,
+        dt*NAV_CFG.TOWER_TURN_RATE
+      );
+
+      if(Math.abs(nvClampAngle(next-old))<.0001)
+        continue;
+
+      g.setYaw(next);
+
+      // Do not rotate an occupied fixture into a player.
+      let blocked=false;
+
+      for(const a of actors){
+
+        const p=a.p;
+
+        if(g.overlap(
+          p.x,p.y,p.z,
+          RADIUS,BODY,
+          p.driver?.c??1,
+          p.driver?.s??0
+        )){
+
+          blocked=true;
+          break;
+        }
+      }
+
+      if(blocked){
+
+        g.setYaw(old);
+
+      }else{
+
+        state.angles[g.nvIndex]=g.yaw;
+
+        changed=true;
+      }
+    }
+
+    if(changed)this.remember(site);
+
+    if(state.ready>now)return;
+
+    const selected=state.cursor;
+
+    state.cursor=(selected+1)%3;
+
+    const gun=site.guns[selected];
+
+    if(!nvAliveGun(gun)){
+
+      state.ready=now+NAV_CFG.TOWER_INTERVAL;
+
+      this.remember(site);
+
+      return;
+    }
+
+    const fixture=gun.batteries[5][0];
+
+    if(!fixture)return;
+
+    const shot=nvGameShot(
+      this.s,gun,fixture,target,
+      NV_TOWER_SHOT
+    );
+
+    const fired=shot&&nvDischarge(
+      this.s,[shot]
+    );
+
+    state.ready=now+(
+      fired?
+        NAV_CFG.TOWER_INTERVAL:
+        NAV_CFG.TOWER_RETRY
+    );
+
+    this.remember(site);
+  }
+
+  towers(dt){
+
+    const actors=this.actors();
+
+    const boats=this.s.fleet.ships.filter(
+      v=>!v.wreck&&!v.nvPirate
+    );
+
+    if(!boats.length)return;
+
+    const visited=new Set();
+
+    for(const v of boats){
+
+      if(!actors.some(a=>
+        Math.hypot(
+          a.p.x-v.x,a.p.z-v.z
+        )<145+v.radius||
+        a.p.driver===v||
+        a.p.rider===v
+      ))continue;
+
+      this.near(
+        v.x,v.z,
+        GUN_MAX_RANGE+v.radius+8,
+
+        site=>{
+
+          if(visited.has(site.key))return;
+
+          visited.add(site.key);
+
+          this.towerStep(
+            site,dt,boats,actors
+          );
+        }
+      );
+    }
+  }
+
+  // --------------------------------------------------------------------
+  // Pirate encounter selection and vessel initialization
+  // --------------------------------------------------------------------
+
+  eligibleVessels(){
+
+    const eligible=new Set();
+
+    for(const a of this.actors()){
+
+      const p=a.p;
+
+      if(this.distance(p.x,p.z)<=
+         NAV_CFG.PIRATE_EXCLUSION)
+        continue;
+
+      const v=p.driver||p.rider;
+
+      if(!v||v.wreck||v.nvPirate||
+         !this.s.fleet.ships.includes(v))
+        continue;
+
+      const terrain=this.w.gen.profile(
+        v.x,v.z
+      );
+
+      if(terrain.b!==OCEAN||!terrain.w)
+        continue;
+
+      eligible.add(v);
+    }
+
+    return [...eligible];
+  }
+
+  captainLook(){
+
+    return {
+
+      sex:this.random()<.5?
+        "male":"female",
+
+      hair:Math.floor(
+        this.random()*AV_HAIR.length
+      ),
+
+      skin:Math.floor(
+        this.random()*AV_SKIN.length
+      ),
+
+      outfit:Math.floor(
+        this.random()*AV_OUTFIT.length
+      )
+    };
+  }
+
+  shipColumns(v,load=false){
+
+    const r=v.radius+1.25;
+
+    let ready=true;
+
+    for(let z=Math.floor((v.z-r)/SUB);
+        z<=Math.floor((v.z+r)/SUB);z++)
+    for(let x=Math.floor((v.x-r)/SUB);
+        x<=Math.floor((v.x+r)/SUB);x++){
+
+      const key=key2(x,z);
+
+      if(!this.w.cols.has(key)){
+
+        if(load){
+
+          this.w.load(x,z);
+
+        }else{
+
+          ready=false;
+        }
+      }
+
+      if(load){
+        this.w.mpPinned?.add(key);
+      }
+    }
+
+    return ready;
+  }
+
+  openSea(x,z,r){
+
+    for(const [dx,dz] of [
+      [0,0],
+      [1,0],[-1,0],
+      [0,1],[0,-1],
+      [.72,.72],[-.72,.72],
+      [.72,-.72],[-.72,-.72]
+    ]){
+
+      const p=this.w.gen.profile(
+        x+dx*r,z+dz*r
+      );
+
+      if(p.b!==OCEAN||
+         !p.w||
+         (p.w/8-p.g)*EDGE<3)
+        return false;
+    }
+
+    return true;
+  }
+
+  validSpawn(v){
+
+    const r=v.radius+1.5;
+
+    for(const a of this.actors()){
+
+      if(Math.hypot(
+        a.p.x-v.x,a.p.z-v.z
+      )<35+r)
+        return false;
+    }
+
+    for(const other of this.s.fleet.ships){
+
+      if(Math.hypot(
+        other.x-v.x,other.z-v.z
+      )<other.radius+r+8)
+        return false;
+    }
+
+    if(!this.openSea(v.x,v.z,r))
+      return false;
+
+    this.shipColumns(v,true);
+
+    // Verify the materialized world, including player edits.
+    if(this.w.square(
+      v.x,SEA-2.25,v.z,
+      r,12
+    ))return false;
+
+    if(this.s.fleet.overlap(
+      v.x,SEA-2.25,v.z,
+      r,12
+    ))return false;
+
+    for(const [dx,dz] of [
+      [0,0],
+      [1,0],[-1,0],
+      [0,1],[0,-1]
+    ]){
+
+      const x=v.x+dx*(r-1);
+      const z=v.z+dz*(r-1);
+
+      const water=this.w.surface(
+        x,SEA+.06,z,4
+      );
+
+      if(!water||
+         Math.abs(water.y-SEA)>.35)
+        return false;
+
+      if(!this.w.wet(
+        voxel(x),voxel(SEA-1.75),voxel(z)
+      ))return false;
+    }
+
+    return true;
+  }
+
+  spawnPirate(target){
+
+    const fleet=this.s.fleet;
+
+    if(fleet.ships.length>=MAX_SHIPS)
+      return false;
+
+    if(fleet.ships.some(v=>
+      v.nvPirate&&!v.wreck
+    ))return false;
+
+    for(let i=0;
+        i<NAV_CFG.PIRATE_SPAWN_ATTEMPTS;
+        i++){
+
+      const a=this.random()*TAU;
+
+      const d=this.between(
+        NAV_CFG.PIRATE_SPAWN_MIN,
+        NAV_CFG.PIRATE_SPAWN_MAX
+      );
+
+      const x=target.x+Math.cos(a)*d;
+      const z=target.z+Math.sin(a)*d;
+
+      if(Math.abs(x)>SAVE_COORD-50||
+         Math.abs(z)>SAVE_COORD-50)
+        continue;
+
+      if(this.distance(x,z)<
+         NAV_CFG.PIRATE_EXCLUSION-15)
+        continue;
+
+      if(!this.openSea(x,z,8.5))
+        continue;
+
+      const yaw=Math.atan2(
+        target.x-x,
+        -(target.z-z)
+      );
+
+      const v=nvSloop(x,z,yaw);
+
+      if(!this.validSpawn(v))continue;
+
+      v.nvPirate={
+
+        look:this.captainLook(),
+
+        target,
+
+        side:this.random()<.5?0:1,
+
+        wait:NAV_CFG.PIRATE_FIRST_SHOT,
+
+        lost:0,
+        evade:0,
+        evadeYaw:0
+      };
+
+      v.nvReady=true;
+      v.nvThrottle=0;
+      v.nvSteer=0;
+
+      fleet.ships.push(v);
+
+      captureLaunchWater(this.w,v);
+
+      this.encounter=v;
+
+      this.tell(
+        target.x,target.z,
+        "Pirate vessel sighted!",
+        150
+      );
+
+      return true;
+    }
+
+    return false;
+  }
+
+  endEncounter(v,defeated=false){
+
+    if(!v.nvPirate)return;
+
+    v.nvPirate=null;
+
+    v.nvReady=false;
+    v.nvThrottle=0;
+    v.nvSteer=0;
+
+    if(this.encounter===v)
+      this.encounter=null;
+
+    this.cooldown=NAV_CFG.PIRATE_COOLDOWN;
+
+    this.roll=NAV_CFG.PIRATE_ROLL_INTERVAL;
+
+    if(defeated){
+
+      this.tell(
+        v.x,v.z,
+        "Pirate helm destroyed · Enemy vessel sinking",
+        150
+      );
+    }
+  }
+
+  // --------------------------------------------------------------------
+  // Ordinary fleet steering input for enemy ships
+  // --------------------------------------------------------------------
+
+  safeHeading(v,yaw){
+
+    const fx=Math.sin(yaw);
+    const fz=-Math.cos(yaw);
+
+    for(const ahead of [
+      v.radius+2,
+      v.radius+7,
+      v.radius+12
+    ]){
+
+      for(const side of [-2.9,0,2.9]){
+
+        const x=v.x+fx*ahead-fz*side;
+        const z=v.z+fz*ahead+fx*side;
+
+        const p=this.w.gen.profile(x,z);
+
+        if(p.b!==OCEAN||
+           !p.w||
+           (p.w/8-p.g)*EDGE<1.8)
+          return false;
+
+        const ix=voxel(x);
+        const iz=voxel(z);
+
+        if(this.w.col(ix,iz)){
+
+          for(let y=voxel(SEA-1.4);
+              y<=voxel(SEA+1);y++){
+
+            if(cubeBody(
+              this.w.id(ix,y,iz)
+            ))return false;
+          }
+        }
+      }
+    }
+
+    for(const u of this.s.fleet.ships){
+
+      if(u===v)continue;
+
+      const dx=u.x-v.x;
+      const dz=u.z-v.z;
+
+      const ahead=dx*fx+dz*fz;
+
+      if(ahead<0||ahead>v.radius+14)
+        continue;
+
+      const side=Math.abs(
+        -dx*fz+dz*fx
+      );
+
+      if(side<u.radius+3.5)
+        return false;
+    }
+
+    return true;
+  }
+
+  chooseEscape(v,preferred){
+
+    const options=[
+      .72,-.72,
+      1.23,-1.23,
+      1.95,-1.95,
+      Math.PI
+    ];
+
+    for(const a of options){
+
+      const heading=nvClampAngle(
+        preferred+a
+      );
+
+      if(this.safeHeading(v,heading))
+        return heading;
+    }
+
+    return nvClampAngle(
+      v.yaw+Math.PI
+    );
+  }
+
+  steer(v,yaw,throttle){
+
+    const error=nvClampAngle(
+      yaw-v.yaw
+    );
+
+    v.nvSteer=clamp(
+      error*2.35-v.turn*.87,
+      -1,1
+    );
+
+    const factor=Math.abs(error)>1.15?
+      .32:
+      Math.abs(error)>.60?.65:1;
+
+    v.nvThrottle=clamp(
+      throttle*factor,
+      -.65,1
+    );
+  }
+
+  pirateBattery(v,target,side){
+
+    const guns=v.batteries[side];
+
+    if(!guns?.length)return false;
+
+    if(v.reloadUntil[side]>
+       this.w.clock+EPS)
+      return false;
+
+    const shots=[];
+
+    for(const gun of guns){
+
+      if(gun.id!==GUN)continue;
+
+      const shot=nvGameShot(
+        this.s,v,gun,target,
+        NV_PIRATE_SHOT
+      );
+
+      if(shot)shots.push(shot);
+    }
+
+    if(!nvDischarge(this.s,shots))
+      return false;
+
+    v.reloadUntil[side]=
+      this.w.clock+GUN_RELOAD;
+
+    return true;
+  }
+
+  pirateStep(v,dt){
+
+    const ai=v.nvPirate;
+
+    if(!ai)return;
+
+    if(v.wreck||!v.primaryHelm||
+       !this.s.fleet.ships.includes(v)){
+
+      this.endEncounter(v,true);
+      return;
+    }
+
+    v.nvReady=this.shipColumns(v,false);
+
+    if(!v.nvReady){
+
+      v.nvThrottle=0;
+      v.nvSteer=0;
+
+      return;
+    }
+
+    ai.wait=Math.max(0,ai.wait-dt);
+    ai.evade=Math.max(0,(ai.evade||0)-dt);
+
+    let target=ai.target;
+
+    const actors=this.actors();
+
+    const nearest=actors.reduce((best,a)=>
+      Math.min(
+        best,
+        Math.hypot(
+          a.p.x-v.x,a.p.z-v.z
+        )
+      ),
+      Infinity
+    );
+
+    const viable=q=>
+      q&&q!==v&&!q.wreck&&!q.nvPirate&&
+      this.s.fleet.ships.includes(q)&&
+      Math.hypot(
+        q.x-v.x,q.z-v.z
+      )<=NAV_CFG.PIRATE_DISENGAGE&&
+      this.distance(q.x,q.z)>
+        NAV_CFG.PIRATE_EXCLUSION-35;
+
+    if(!viable(target)){
+
+      target=this.eligibleVessels()
+        .filter(viable)
+        .sort((a,b)=>
+          Math.hypot(a.x-v.x,a.z-v.z)-
+          Math.hypot(b.x-v.x,b.z-v.z)
+        )[0]||null;
+
+      ai.target=target;
+    }
+
+    const armed=v.batteries[0].length+
+      v.batteries[1].length>0;
+
+    if(!target||!armed){
+
+      ai.lost+=dt;
+
+      if(ai.lost>NAV_CFG.PIRATE_REMOVE_DELAY&&
+         nearest>NAV_CFG.PIRATE_REMOVE_DISTANCE){
+
+        this.endEncounter(v,false);
+
+        this.s.fleet.drop(v);
+
+        return;
+      }
+
+      let away=v.yaw;
+
+      let closest=Infinity;
+
+      for(const a of actors){
+
+        const dx=v.x-a.p.x;
+        const dz=v.z-a.p.z;
+        const d=Math.hypot(dx,dz);
+
+        if(d<closest){
+
+          closest=d;
+          away=Math.atan2(dx,-dz);
+        }
+      }
+
+      if(!this.safeHeading(v,away)){
+        away=this.chooseEscape(v,away);
+      }
+
+      this.steer(v,away,.84);
+
+      return;
+    }
+
+    ai.lost=0;
+
+    const dx=target.x-v.x;
+    const dz=target.z-v.z;
+
+    const distance=Math.hypot(dx,dz);
+
+    const bearing=Math.atan2(dx,-dz);
+
+    if(!v.batteries[ai.side].length){
+      ai.side=ai.side^1;
+    }
+
+    const sign=ai.side===0?1:-1;
+
+    let wanted=bearing;
+    let thrust=1;
+
+    if(distance>62){
+
+      // Approach.
+      wanted=bearing;
+      thrust=1;
+
+    }else if(distance<20){
+
+      // Create maneuvering room.
+      wanted=nvClampAngle(
+        bearing+Math.PI
+      );
+
+      thrust=.84;
+
+    }else{
+
+      // Bring the selected broadside into its gameplay sector.
+      wanted=nvClampAngle(
+        bearing-sign*Math.PI*.5
+      );
+
+      const moving=Math.hypot(
+        target.vx,target.vz
+      );
+
+      thrust=moving>1.5?.46:.20;
+
+      if(distance>52){
+        wanted=nvClampAngle(
+          wanted+sign*.16
+        );
+      }
+    }
+
+    if(ai.evade<=0&&(
+      v.aground||
+      !this.safeHeading(v,v.yaw)
+    )){
+
+      ai.evadeYaw=this.chooseEscape(
+        v,wanted
+      );
+
+      ai.evade=2.8;
+    }
+
+    if(ai.evade>0){
+
+      wanted=ai.evadeYaw;
+
+      thrust=v.aground?-.62:.35;
+    }
+
+    this.steer(v,wanted,thrust);
+
+    // A destroyed pedestal prevents effective operation, even if
+    // the hull has not yet lost the primary helm itself.
+    const helm=v.cells.get(v.primaryHelm);
+
+    if(!helm||
+       !cubeBody(v.id(
+         helm.x,helm.y-1,helm.z
+       )))return;
+
+    if(ai.wait>0||
+       distance>GUN_MAX_RANGE+target.radius)
+      return;
+
+    const broadside=v.yaw+
+      sign*Math.PI*.5;
+
+    const error=Math.abs(
+      nvClampAngle(
+        bearing-broadside
+      )
+    );
+
+    if(error>.31)return;
+
+    if(this.pirateBattery(
+      v,target,ai.side
+    )){
+
+      ai.wait=this.between(
+        NAV_CFG.PIRATE_VOLLEY_MIN,
+        NAV_CFG.PIRATE_VOLLEY_MAX
+      );
+
+    }else{
+
+      ai.wait=.55;
+    }
+  }
+
+  encounters(dt){
+
+    if(this.cooldown>0){
+
+      this.cooldown=Math.max(
+        0,this.cooldown-dt
+      );
+    }
+
+    const fleet=this.s.fleet;
+
+    let active=this.encounter;
+
+    if(!active||!active.nvPirate||
+       !fleet.ships.includes(active)){
+
+      active=fleet.ships.find(
+        v=>v.nvPirate&&!v.wreck
+      )||null;
+
+      this.encounter=active;
+    }
+
+    if(active){
+
+      this.pirateStep(active,dt);
+
+      return;
+    }
+
+    if(this.cooldown>EPS)return;
+
+    if(fleet.ships.length>=MAX_SHIPS)
+      return;
+
+    const eligible=this.eligibleVessels();
+
+    if(!eligible.length)return;
+
+    this.roll-=dt;
+
+    if(this.roll>EPS)return;
+
+    this.roll=NAV_CFG.PIRATE_ROLL_INTERVAL;
+
+    if(this.random()>=
+       NAV_CFG.PIRATE_ROLL_CHANCE)
+      return;
+
+    const target=eligible[
+      Math.floor(
+        this.random()*eligible.length
+      )
+    ];
+
+    this.spawnPirate(target);
+  }
+
+  step(dt){
+
+    if(MP.role==="guest")return;
+
+    this.acc+=dt;
+
+    while(this.acc+EPS>=
+          NAV_CFG.THINK_INTERVAL){
+
+      this.acc-=NAV_CFG.THINK_INTERVAL;
+
+      this.towers(
+        NAV_CFG.THINK_INTERVAL
+      );
+
+      this.encounters(
+        NAV_CFG.THINK_INTERVAL
+      );
+    }
+  }
+}
+
+
+// ======================================================================
+// GENERATOR EXTENSIONS
+// ======================================================================
+
+const nvStructureOriginal=
+  Generator.prototype.structureColumn;
+
+Generator.prototype.structureColumn=function(cx,cz){
+
+  const old=nvStructureOriginal.call(
+    this,cx,cz
+  );
+
+  const naval=this.naval;
+
+  if(!naval)return old;
+
+  const site=naval.at(
+    (cx+.5)*SUB,
+    (cz+.5)*SUB
+  );
+
+  if(!site)return old;
+
+  const tower=site.stamps.get(
+    key2(cx,cz)
+  );
+
+  if(!tower)return old;
+
+  if(!old)return tower;
+
+  // Normally no overlap is possible because of the placement
+  // exclusions. Merge non-overlapping entries in a shared column.
+  const merged=new Map(old);
+
+  for(const [i,id] of tower){
+
+    if(!merged.has(i)){
+      merged.set(i,id);
+    }
+  }
+
+  return merged;
+};
+
+
+const nvPlantOriginal=
+  Generator.prototype.poiKeepsClear;
+
+Generator.prototype.poiKeepsClear=function(x,z){
+
+  if(nvPlantOriginal.call(this,x,z))
+    return true;
+
+  if(!this.naval)return false;
+
+  const t=this.naval.at(
+    (x+.5)*EDGE,
+    (z+.5)*EDGE
+  );
+
+  if(!t)return false;
+
+  const [u,v]=orient(
+    x-t.x,z-t.z,
+    (4-t.r)&3
+  );
+
+  return Math.abs(u)<=16&&
+    Math.abs(v)<=14;
+};
+
+
+// ======================================================================
+// WORLD AND INTERACTION PROTECTION
+// ======================================================================
+
+const nvSquareOriginal=
+  World.prototype.square;
+
+World.prototype.square=function(
+  x,y,z,r,h,c=1,s=0
+){
+
+  if(nvSquareOriginal.call(
+    this,x,y,z,r,h,c,s
+  ))return true;
+
+  return nvTowerSolid(
+    this,x,y,z,r,h,c,s
+  );
+};
+
+
+const nvSetBlockOriginal=
+  World.prototype.setBlock;
+
+World.prototype.setBlock=function(
+  x,y,z,id,...args
+){
+
+  if(nvLockedCell(this,x,y,z))
+    return false;
+
+  return nvSetBlockOriginal.call(
+    this,x,y,z,id,...args
+  );
+};
+
+
+const nvPlaceOriginal=
+  Simulation.prototype.place;
+
+Simulation.prototype.place=function(x,y,z){
+
+  if(nvLockedCell(this.w,x,y,z)){
+    return this.say(NV_LOCK_MESSAGE);
+  }
+
+  return nvPlaceOriginal.call(
+    this,x,y,z
+  );
+};
+
+
+const nvEditOriginal=
+  Simulation.prototype.edit;
+
+Simulation.prototype.edit=function(action){
+
+  if(action==="primary"||
+     action==="collect"||
+     action==="place"||
+     action==="water"){
+
+    const hit=(
+      action==="primary"||
+      action==="collect"
+    )?
+      this.target():
+      this.solidTarget();
+
+    if(hit?.ship?.nvPirate&&
+       !hit.ship.wreck){
+
+      return this.say(
+        NV_PIRATE_MESSAGE
+      );
+    }
+
+    const tower=nvHitTower(this,hit);
+
+    if(tower){
+
+      return this.say(
+        NV_LOCK_MESSAGE
+      );
+    }
+  }
+
+  return nvEditOriginal.call(
+    this,action
+  );
+};
+
+
+const nvBoardOriginal=
+  Simulation.prototype.board;
+
+Simulation.prototype.board=function(hit){
+
+  if(!this.p.driver){
+
+    if(hit?.ship?.nvPirate)
+      return this.say(
+        NV_PIRATE_MESSAGE
+      );
+
+    if(hit?.ship?.nvTower)
+      return this.say(
+        NV_LOCK_MESSAGE
+      );
+  }
+
+  return nvBoardOriginal.call(
+    this,hit
+  );
+};
+
+
+const nvMoorOriginal=
+  Simulation.prototype.launchOrMoor;
+
+Simulation.prototype.launchOrMoor=function(hit){
+
+  const v=this.p.driver||hit?.ship;
+
+  if(v?.nvPirate){
+
+    return this.say(
+      NV_PIRATE_MESSAGE
+    );
+  }
+
+  if(v?.nvTower||
+     (!this.p.driver&&nvHitTower(this,hit))){
+
+    return this.say(
+      NV_LOCK_MESSAGE
+    );
+  }
+
+  return nvMoorOriginal.call(
+    this,hit
+  );
+};
+
+
+const nvEditBoatOriginal=
+  Simulation.prototype.editBoat;
+
+Simulation.prototype.editBoat=function(
+  hit,action
+){
+
+  if(hit?.ship?.nvTower)
+    return this.say(NV_LOCK_MESSAGE);
+
+  if(hit?.ship?.nvPirate)
+    return this.say(NV_PIRATE_MESSAGE);
+
+  return nvEditBoatOriginal.call(
+    this,hit,action
+  );
+};
+
+
+const nvLaunchOriginal=
+  Fleet.prototype.launch;
+
+Fleet.prototype.launch=function(hit){
+
+  if(hit&&nvLockedCell(
+    this.w,hit.x,hit.y,hit.z
+  )){
+    return NV_LOCK_MESSAGE;
+  }
+
+  return nvLaunchOriginal.call(
+    this,hit
+  );
+};
+
+
+// ======================================================================
+// DAMAGE AND WRECK LIFECYCLE
+// ======================================================================
+
+const nvDamageOriginal=
+  CannonSystem.prototype.damage;
+
+CannonSystem.prototype.damage=function(
+  hits,previous,bins
+){
+
+  // The existing damage operation owns impacts, debris, water,
+  // fish, ship fragmentation and sound dispatch.
+  nvDamageOriginal.call(
+    this,hits,previous,bins
+  );
+
+  this.sim.w.naval?.impacts(hits);
+};
+
+
+const nvBreakOriginal=
+  CannonSystem.prototype.breakShip;
+
+CannonSystem.prototype.breakShip=function(
+  v,doomed
+){
+
+  const captain=v.nvPirate;
+  const original=v.primaryHelm;
+
+  const lostHelm=!!(
+    original&&doomed.has(original)
+  );
+
+  nvBreakOriginal.call(
+    this,v,doomed
+  );
+
+  if(!captain)return;
+
+  if(lostHelm||
+     v.wreck||
+     !this.sim.fleet.ships.includes(v)||
+     v.primaryHelm!==original){
+
+    this.sim.w.naval?.endEncounter(
+      v,true
+    );
+  }
+};
+
+
+const nvDropOriginal=
+  Fleet.prototype.drop;
+
+Fleet.prototype.drop=function(v){
+
+  const active=!!v.nvPirate;
+
+  nvDropOriginal.call(this,v);
+
+  if(active){
+
+    this.w.naval?.endEncounter(
+      v,true
+    );
+  }
+};
+
+
+// ======================================================================
+// NPC WORLD FIGURES
+// ======================================================================
+
+const nvFiguresOriginal=avWorldFigures;
+
+avWorldFigures=function(s,localPose){
+
+  const figures=nvFiguresOriginal(
+    s,localPose
+  );
+
+  for(const v of s.fleet.ships){
+
+    if(!v.nvPirate||v.wreck)
+      continue;
+
+    const figure=nvCaptainFigure(v);
+
+    if(figure){
+      figures.push(figure);
+    }
+  }
+
+  return figures;
+};
+
+
+// ======================================================================
+// CONTEXTUAL HUD
+// ======================================================================
+
+const nvHudOriginal=hud;
+
+hud=function(now,hit,pose=null){
+
+  nvHudOriginal(now,hit,pose);
+
+  if(!hit||
+     hit.wild||
+     hit.fish||
+     hit.water)
+    return;
+
+  if(hit.ship?.nvPirate&&
+     !hit.ship.wreck){
+
+    $("target").textContent=
+      hit.id===B.HELM?
+        "Enemy Pirate Helm":
+        "Pirate vessel · "+blocks[hit.id].name;
+
+    return;
+  }
+
+  const tower=nvHitTower(sim,hit);
+
+  if(tower){
+
+    $("target").textContent=
+      nvTowerMessage(tower);
+  }
+};
+
+
+// end tidelands-patch: naval-encounters-and-pet-bobcats-v1
 
 // tidelands-patch: embedded-audio-v1
 // Audio is presentation-only. World sounds originate in successful transactions
