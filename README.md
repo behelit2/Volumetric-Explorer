@@ -19,6 +19,10 @@ Guests open the host’s LAN URL (e.g. http://192.168.1.50:8765/) and select Mul
 
 Keep the helper running and the host tab visible. Allow inbound TCP 8765 if needed. This is intended for primarily for private LAN use. If you understand the risks involved, you can port forward TCP 8765 to the host and share its public address to play over the internet. Default HTTP/WebSocket traffic is unencrypted.
 
+# GAME TIP
+
+The Helm block should be one of the last blocks you place on the boat, and should be placed on a block so it reaches the character's arms. If it is removed after you have used the ship, then the ship will sink. This is intentional, so be careful. I recommend exporting a JSON save after you build elaborate ships, in case they get destroyed by Pirates or Cannon Towers.
+
 
 # Default World Blocks
 
