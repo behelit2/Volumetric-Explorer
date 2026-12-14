@@ -106,6 +106,7 @@ Compass =	Magnetite Ore + Magnetite Ore + Iron Ore + Glass
 
 4 Ladders =	Plank + Plank
 
+Water Pump = Magnetite Ore + Copper Ore + Iron Ore + Red Glass
 
 # Wildlife / Animals
 
