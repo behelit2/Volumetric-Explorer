@@ -2368,7 +2368,7 @@ const WC_ITEMS=new Map([
   [WC_CRAB_ITEM,"Crab"]
 ]);
 
-const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1";
+const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1-mermaid-refuges-v1";
 
 function wcShoulder(inv){
   return WC_BIRD_ITEMS.findIndex(
@@ -8137,6 +8137,25 @@ const WC_MER=0, WC_CAT=1, WC_BIRD=2, WC_CRAB=3, WC_TUNA=4;
 
 const WC_DT=DT*6;
 const WC_RANGE=38;
+// tidelands-patch: mermaid-refuges-v1
+// Refuges use the Mermaid's saved home, not her moving swim position.
+const WC_MER_REFUGE_RADIUS=32;
+// Discover ahead of the view edge to allow for travel between scans and
+// the offset between a Mermaid and her wreck. This is NOT the draw range.
+const WC_MER_DISCOVERY_RADIUS=Math.max(...VIEW_DISTANCES)+60;
+const WC_MER_COLD_BUDGET=12,WC_MER_COLD_PER_SITE=4;
+
+function wcMermaidRefuge(w,v){
+  if(!v||v.wreck||v.nvPirate||!w.wild)return false;
+  const rr=WC_MER_REFUGE_RADIUS**2;
+  for(const e of w.wild.entities.values()){
+    if(e.k!==WC_MER||e.placed)continue;
+    const dx=v.x-e.home[0],dz=v.z-e.home[2];
+    if(dx*dx+dz*dz<=rr)return true;
+  }
+  return false;
+}
+
 const WC_MAX=2048;
 const WC_ACTIVE=128;
 const WC_REGION_MAX=8192;
@@ -8988,8 +9007,20 @@ function wcRender(renderer,s,actors,figures,cam,ox,oz,distance){
 
   const alpha=clamp(wildlife.acc/WC_DT,0,1);
 
+  const drawnMermaids=new Set();
   for(const e of wildlife.active){
     const p=wcDisplay(e,alpha);
+    add(e.k,e.skin,"wild:"+e.id,p,e.mode,e.phase);
+    if(e.k===WC_MER)drawnMermaids.add(e.id);
+  }
+
+  // The active list is for simulation, not Mermaid visibility. Draw
+  // dormant/remote Mermaids through the same avatar fog and depth pass.
+  const distantAlpha=MP.role==="guest"?alpha:1;
+  for(const e of wildlife.entities.values()){
+    if(e.k!==WC_MER||drawnMermaids.has(e.id))continue;
+    if(Math.hypot(e.x-cam.x,e.z-cam.z)>limit)continue;
+    const p=wcDisplay(e,distantAlpha);
     add(e.k,e.skin,"wild:"+e.id,p,e.mode,e.phase);
   }
 
@@ -10566,55 +10597,95 @@ class WCWorld{
     return e;
   }
 
-  spawnMermaid(p){
-    const site=this.w.gen.poiNear(p.x,p.z,WC_RANGE);
+  discoverMermaids(){
+    const w=this.w,gen=w.gen;
+    if(gen.version===LEGACY_GENERATOR||this.entities.size>=WC_MAX-128)return;
 
-    if(site?.kind!==0)return;
-
-    const x=(site.x+.5)*EDGE;
-    const z=(site.z+.5)*EDGE;
-
-    if(Math.hypot(x-p.x,z-p.z)>31)return;
-
-    // Exactly one stable eligibility roll per generated cutter.
-    const roll=rnd(
-      site.x,site.y,site.z,
-      site.salt^0x148b3c29
-    );
-
-    if(roll>=1/3)return;
-
-    const origin=key2(section(site.x),section(site.z));
-
-    if(this.sourceTaken(WC_MER,origin))return;
-
-    const centerY=Math.min(
-      SEA-1.5,(site.y+6.3)*EDGE
-    );
-
-    for(let i=0;i<20;i++){
-      const a=this.random()*TAU;
-      const r=this.between(7.2,11.6);
-
-      const q=[
-        x+Math.cos(a)*r,
-        Math.min(SEA-1.15,centerY+this.between(-.2,2)),
-        z+Math.sin(a)*r
-      ];
-
-      if(!this.s.fish.canSwim(...q,5))continue;
-
-      const e=this.natural(
-        WC_MER,
-        hash(site.x,4,site.z,site.salt)%4,
-        q,origin
-      );
-
-      if(e){
-        e.home=[x,centerY,z];
-        e.timer=.1;
+    // Discover on the authority for every active player, independently
+    // of the host's render settings. poiNear() only checks one square.
+    const players=mpActors(w,this.s).map(a=>a.p).filter(p=>
+      saveNum(p.x,-SAVE_COORD,SAVE_COORD)&&saveNum(p.z,-SAVE_COORD,SAVE_COORD));
+    const r=WC_MER_DISCOVERY_RADIUS,rr=r*r,margin=POI_JITTER+HALF;
+    const squares=new Map();
+    for(const p of players){
+      const x0=Math.ceil((p.x-r-margin)/POI_STEP);
+      const x1=Math.floor((p.x+r+margin)/POI_STEP);
+      const z0=Math.ceil((p.z-r-margin)/POI_STEP);
+      const z1=Math.floor((p.z+r+margin)/POI_STEP);
+      for(let mz=z0;mz<=z1;mz++)for(let mx=x0;mx<=x1;mx++){
+        const dx=Math.max(0,Math.abs(p.x-mx*POI_STEP)-margin);
+        const dz=Math.max(0,Math.abs(p.z-mz*POI_STEP)-margin);
+        if(dx*dx+dz*dz<=rr)squares.set(key2(mx,mz),[mx,mz]);
       }
-      return;
+    }
+
+    const known=new Set();
+    for(const e of this.entities.values())
+      if(e.k===WC_MER&&!e.placed)known.add(e.origin);
+
+    const sites=[];
+    for(const [mx,mz] of squares.values()){
+      const site=gen.planPOI(mx,mz);
+      if(site?.kind!==0)continue;
+      const origin=key2(section(site.x),section(site.z));
+      if(known.has(origin))continue;
+      const x=(site.x+.5)*EDGE,z=(site.z+.5)*EDGE;
+      if(Math.abs(x)>SAVE_COORD||Math.abs(z)>SAVE_COORD)continue;
+      let dd=Infinity;
+      for(const p of players)dd=Math.min(dd,(p.x-x)**2+(p.z-z)**2);
+      if(dd>rr)continue;
+      // Preserve the original one-in-three roll and wreck provenance.
+      if(rnd(site.x,site.y,site.z,site.salt^0x148b3c29)>=1/3)continue;
+      sites.push({site,origin,x,z,dd});
+    }
+    if(!sites.length)return;
+    sites.sort((a,b)=>a.dd-b.dd);
+
+    // Use the existing swim-clearance test against a read-only column
+    // lookup. Cold samples include terrain/water edits without loading
+    // physics columns, waking fluid, or pinning the distant wreck.
+    const cold=new Map(),survey=Object.create(w);
+    let coldLeft=WC_MER_COLD_BUDGET,siteLeft=0;
+    survey.col=(x,z)=>{
+      const cx=section(x),cz=section(z),key=key2(cx,cz);
+      const existing=w.cols.get(key)??cold.get(key);
+      if(existing)return existing;
+      if(coldLeft<=0||siteLeft<=0)return undefined;
+      coldLeft--;siteLeft--;
+      const c=w.materialize(cx,cz);
+      cold.set(key,c);
+      return c;
+    };
+    const probe=Object.create(this.s.fish);
+    probe.w=survey;
+
+    // Rotate the work order so a blocked wreck can't monopolize the
+    // cold-column budget. Retry different points on later scans.
+    const turn=this.mermaidScanTurn??0;
+    this.mermaidScanTurn=(turn+1)>>>0;
+    for(let j=0;j<sites.length&&this.entities.size<WC_MAX-128;j++){
+      const {site,origin,x,z}=sites[(turn+j)%sites.length];
+      if(known.has(origin))continue;
+      siteLeft=WC_MER_COLD_PER_SITE;
+      const centerY=Math.min(SEA-1.5,(site.y+6.3)*EDGE);
+      const salt=hash(site.x,turn,site.z,site.salt^0x3ac9a895);
+      for(let i=0;i<20;i++){
+        const angle=rnd(site.x,3*i,site.z,salt)*TAU;
+        const radius=lerp(7.2,11.6,rnd(site.x,3*i+1,site.z,salt));
+        const q=[
+          x+Math.cos(angle)*radius,
+          Math.min(SEA-1.15,centerY+lerp(-.2,2,rnd(site.x,3*i+2,site.z,salt))),
+          z+Math.sin(angle)*radius
+        ];
+        if(!probe.canSwim(...q,5))continue;
+        const e=this.natural(WC_MER,hash(site.x,4,site.z,site.salt)%4,q,origin);
+        if(e){
+          e.home=[x,centerY,z];
+          e.timer=.1;
+          known.add(origin);
+        }
+        break;
+      }
     }
   }
 
@@ -10691,10 +10762,7 @@ class WCWorld{
     // Reserve capacity for pets and player placement.
     if(this.entities.size>=WC_MAX-128)return;
 
-    if(k===WC_MER){
-      this.spawnMermaid(p);
-      return;
-    }
+    if(k===WC_MER)return; // Discovered once per scan for all players.
 
     if(this.count(k,p.x,p.z,WC_RANGE,false)>=WC_WILD_CAP[k])
       return;
@@ -10912,7 +10980,8 @@ class WCWorld{
           this.timers[k]=WC_SPAWN_MIN[k]+
             this.random()*WC_SPAWN_SPAN[k];
 
-          for(const a of mpActors(this.w,this.s)){
+          if(k===WC_MER)this.discoverMermaids();
+          else for(const a of mpActors(this.w,this.s)){
             this.spawn(k,a.p);
           }
         }
@@ -17864,8 +17933,12 @@ class NVSea{
     if(this.cooldown>EPS){d.gate="cooldown";return;}
     if(fleet.ships.length>=MAX_SHIPS){d.gate="fleet capacity";return;}
 
-    const eligible=this.eligibleVessels();
-    if(!eligible.length){d.gate="no occupied ocean vessel beyond 300 u";return;}
+    const occupied=this.eligibleVessels();
+    if(!occupied.length){d.gate="no occupied ocean vessel beyond 300 u";return;}
+    // Only the new-raid branch uses refuges. pirateStep() still uses the
+    // original eligibility rules for pursuit, retargeting, and fire.
+    const eligible=occupied.filter(v=>!wcMermaidRefuge(this.w,v));
+    if(!eligible.length){d.gate="mermaid refuge · no exposed raid target";return;}
     this.roll=Math.max(0,this.roll-dt);
     if(this.roll>EPS){d.gate="eligible · counting down";return;}
 
