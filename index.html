@@ -1562,7 +1562,7 @@ class World {
   }
   editSnapshot() {
     return {seed:this.seed,generatorVersion:this.gen.version,blockEdge:EDGE,
-      solids:Array.from(this.edits,([k,p])=>[k,[...p]]),
+      ...twPackTerrain(this),
       water:Array.from(this.wetEdits,([k,p])=>[k,[...p]])};
   }
 }
@@ -1780,7 +1780,8 @@ function placementBow(yaw,ship=null) {
 
 // tidelands-patch: large-hulls-3200-128x64x128-v1
 const MAX_HULL = 3_200;
-const MAX_SHIPS = 12;
+const MAX_PLAYER_SHIPS = 12;
+const MAX_SHIPS = MAX_PLAYER_SHIPS + 1;
 
 // Maximum occupied dimensions in cells: X, Y, Z.
 // With EDGE=.5, this is a 64 x 32 x 64 world-unit box.
@@ -1887,10 +1888,15 @@ class Fleet {
   }
   launch(hit) {
     const w=this.w;
-    const movable=(x,y,z)=>isHullPart(w.id(x,y,z))&&w.placed(x,y,z);
+    const movable=(x,y,z)=>isHullPart(w.id(x,y,z))&&w.placed(x,y,z)&&
+      !w.blockEdit(x,y,z)?.twFixed;
     if(!isHullPart(w.id(hit.x,hit.y,hit.z))) return "Aim at a placed hull block or ship fitting.";
     if(!w.placed(hit.x,hit.y,hit.z)) return "Collect this block and place it over water first.";
-    if(this.ships.length>=MAX_SHIPS) return "Fleet limit reached. Dismantle a moored raft first.";
+    if(w.blockEdit(hit.x,hit.y,hit.z)?.twFixed)
+      return "Fixed wreckage. Collect and re-place its blocks to build a ship.";
+    if(this.ships.length>=MAX_SHIPS||
+       this.ships.filter(v=>!v.nvPirate).length>=MAX_PLAYER_SHIPS)
+      return "Fleet limit reached. Dismantle a moored raft first.";
     const todo=[[hit.x,hit.y,hit.z]],seen=new Set([key3(hit.x,hit.y,hit.z)]);
     let x0=hit.x,x1=x0,y0=hit.y,y1=y0,z0=hit.z,z1=z0,nearWater=false;
     for(let i=0;i<todo.length;i++) {
@@ -2102,6 +2108,7 @@ class Simulation {
     this.fish=new FishSystem(this);this.ordnance=new CannonSystem(this);
     this.wild=(world.wild??=new WCWorld(this));
     this.naval=(world.naval??=new NVSea(this));
+    this.debris=(world.debris??=new TWDebris(this));
     avInit(this);
   }
   say(text) {this.notice=text; this.noticeVersion++;}
@@ -2332,6 +2339,7 @@ class Simulation {
       this.naval.step(1/60);
       gunPrevious=this.ordnance.previousFleet();this.fleet.step(this,1/60,keys);}
     this.ordnance.step(dt,gunPrevious);
+    this.debris.step(dt);
     this.fish.step(dt);
     this.wild.step(dt);
     mpBodyStep(this,dt,keys,jump);
@@ -2360,7 +2368,7 @@ const WC_ITEMS=new Map([
   [WC_CRAB_ITEM,"Crab"]
 ]);
 
-const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1";
+const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1";
 
 function wcShoulder(inv){
   return WC_BIRD_ITEMS.findIndex(
@@ -4892,6 +4900,7 @@ class Renderer {
           v.x-ox+rr,q[1]+h.ny*EDGE,v.z-oz+rr,true,false,v.c,v.s,true);
       }
     }
+    twRenderDebris(this,sim,cam,ox,oz,distance,add);
     nvRenderTowers(
       this,sim,cam,ox,oz,distance,add
     );
@@ -5217,7 +5226,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=13;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=14;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -5331,6 +5340,7 @@ function encodeGame(game) {
     wildlife:s.wild.snapshot(link,budget),
     ordnance:{version:3,balls:s.ordnance.balls.map(b=>b.slice())},
     naval:s.naval.snapshot(budget),
+    debris:s.debris.snapshot(budget),
     world:{...w.editSnapshot(),clock:w.clock},
     player:{x:p.x,y:p.y,z:p.z,vy:p.vy,ground:p.ground,swim:p.swim,
       yaw:s.yaw,pitch:s.pitch,rider:link(p.rider),driver:link(p.driver),seat:p.seat,
@@ -5353,7 +5363,7 @@ function encodeGame(game) {
   return {text,blob};
 }
 
-function readSavedShip(v,version,budget) {
+function readSavedShip(v,version,budget,debris=false) {
   const cap=version>=3?SAIL_SPEED:BOAT_SPEED;
   saveOK(saveObject(v)&&Array.isArray(v.cells)&&v.cells.length>=1&&v.cells.length<=MAX_HULL,
     "Invalid ship or hull size.");
@@ -5407,8 +5417,8 @@ function readSavedShip(v,version,budget) {
       if(!seen.has(k)&&cells.has(k)) {seen.add(k);todo.push(cells.get(k));}
     }
   }
-  saveOK(seen.size===cells.size,"A saved hull is disconnected.");
-  saveOK([...cells.values()].some(q=>watertight(q.id)),"A ship needs a watertight hull.");
+  saveOK(debris||seen.size===cells.size,"A saved hull is disconnected.");
+  saveOK(debris||[...cells.values()].some(q=>watertight(q.id)),"A ship needs a watertight hull.");
   const hold=[],wetSeen=new Set();
   if(version>=3){
     saveOK(Array.isArray(v.hold)&&v.hold.length<=HOLD_MAX,"Invalid ship water records.");
@@ -5444,7 +5454,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
@@ -5464,7 +5474,7 @@ function decodeGame(text) {
   }else{
     enhancements.look=avDefault();enhancements.shoulder=false;
   }
-  const solids=readGroups(w.solids,"solid edits",budget,e=>{
+  const readSolid=e=>{
     const max=saveMaterialMax(a.version);
     saveOK(saveObject(e)&&saveInt(e.base,0,max)&&saveInt(e.id,0,max)&&
       saveBool(e.placed)&&(!e.placed||e.id!==B.AIR),"Invalid block edit.");
@@ -5485,8 +5495,20 @@ function decodeGame(text) {
     bedSetSavedPart(edit,e,a.version);
     saveOK(e.base<B.GLASS&&(e.id<B.GLASS||e.placed),"Invalid glass or ladder provenance.");
     readLadderPart(edit,e,a.version);
+    if(e.twFixed!==undefined){
+      saveOK(a.version>=14&&e.twFixed===true&&e.placed&&isHullPart(e.id),
+        "Invalid fixed-wreck block.");
+      edit.twFixed=true;
+      if(e.mpChestRev!==undefined){
+        saveOK(e.id===B.CHEST&&saveInt(e.mpChestRev,0,Number.MAX_SAFE_INTEGER),
+          "Invalid wreck chest revision.");
+        edit.mpChestRev=e.mpChestRev;
+      }
+    }
     return edit;
-  });
+  };
+  const solids=readGroups(w.solids,"solid edits",budget,readSolid);
+  if(a.version>=14)twReadTerrain(w.fixedWrecks,solids,budget,readSolid);
   // Check explicit edits that remove backing. A natural backing block
   // is checked against the streamed terrain before a ladder can be climbed.
   for(const [k,patch] of solids){
@@ -5503,10 +5525,14 @@ function decodeGame(text) {
     return n;
   });
 
-  saveOK(Array.isArray(a.ships)&&a.ships.length<=MAX_SHIPS,"Invalid fleet size.");
+  saveOK(Array.isArray(a.ships)&&a.ships.length<=
+    (a.version<14?MAX_PLAYER_SHIPS:MAX_SHIPS),"Invalid fleet size.");
   const ships=a.ships.map(v=>readSavedShip(v,a.version,budget));
   enhancements.wildlife=wcReadSave(a,budget,ships);
   enhancements.naval=nvReadSave(a,budget,ships);
+  enhancements.debris=twReadSave(a,budget);
+  if(ships.length>MAX_PLAYER_SHIPS)
+    saveOK(!!enhancements.naval?.pirate,"The additional fleet slot is for a pirate encounter.");
   const shipLink=v=>v===null||saveInt(v,0,ships.length-1);
   saveOK([p.x,p.z].every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
     saveNum(p.y,-EDGE,H*EDGE+96)&&saveNum(p.vy,-24,8)&&saveNum(p.yaw,-TAU,TAU)&&
@@ -7980,44 +8006,7 @@ class CannonSystem{
   }
 
   breakShip(v,doomed){
-    const s=this.sim,fleet=s.fleet,p=s.p,original=v.primaryHelm,old=v.hold;
-    if(s.rest?.hit.ship===v)avCancelRest(s,"The ship was damaged. You wake up.");
-    const driving=p.driver===v,riding=p.rider===v;
-    for(const k of doomed)v.cells.delete(k);
-    const parts=gunComponents(v.cells).filter(a=>a.some(q=>watertight(q.id)));
-    const primary=a=>a.some(q=>key3(q.x,q.y,q.z)===original);
-    parts.sort((a,b)=>Number(primary(b))-Number(primary(a))||b.length-a.length);
-    if(!parts.length){
-      fleet.drop(v);
-    }else{
-      v.cells=new Map(parts[0].map(q=>[key3(q.x,q.y,q.z),q]));
-      v.refresh();
-      // Additional viable fragments keep their world pose, storage and motion.
-      // Shift their local origin so subsequent steering uses their own pivot.
-      for(const part of parts.slice(1)){
-        if(fleet.ships.length>=MAX_SHIPS)break;
-        const xs=part.map(q=>q.x),ys=part.map(q=>q.y),zs=part.map(q=>q.z);
-        const x0=Math.min(...xs),y0=Math.min(...ys),z0=Math.min(...zs);
-        const px=(Math.max(...xs)-x0+1)*HALF,pz=(Math.max(...zs)-z0+1)*HALF;
-        const pos=v.world(x0*EDGE+px,y0*EDGE,z0*EDGE+pz),cells=new Map();
-        for(const q of part){
-          const c={...q,x:q.x-x0,y:q.y-y0,z:q.z-z0};
-          cells.set(key3(c.x,c.y,c.z),c);
-        }
-        const prior={...old,x:old.x-x0,y:old.y-y0,z:old.z-z0};
-        const n=new Ship(...pos,cells,px,pz,prior);
-        n.reloadUntil=Float64Array.from(v.reloadUntil);
-        n.setYaw(v.yaw);n.vx=v.vx;n.vy=v.vy;n.vz=v.vz;n.turn=v.turn;
-        n.moored=v.moored;n.aground=v.aground;
-        fleet.ships.push(n);
-      }
-    }
-    if(driving&&(!parts.length||v.primaryHelm!==original||!gunStation(s,v))){
-      gunLeave(s,true);s.say("The steering station was damaged. Helm released.");
-    }else if(riding&&!driving){
-      p.rider=fleet.overlap(p.x,p.y-.023,p.z,RADIUS,BODY)||null;
-      p.ground=!!p.rider;
-    }
+    twBreakShip(this,v,doomed);
   }
 }
 
@@ -11162,6 +11151,7 @@ function pause() {
 }
 
 function disposeSession(g) {
+  g.world.debris.dispose();
   g.stream.clear();
   for(const v of g.fleet.ships){renderer.drop(v.mesh);renderer.drop(v.glassMesh);renderer.drop(v.liquidMesh);}
   g.world.cols.clear();
@@ -11187,7 +11177,7 @@ function buildSession(seed,saved=null) {
     }
   };
   w.onWet=(x,y,z)=>st.dirty(x,y,z,2);
-  w.onBlock=(x,y,z)=>{st.dirty(x,y,z,3);f.wake(x,y,z);};
+  w.onBlock=(x,y,z)=>{st.dirty(x,y,z,3);if(!w.twStamping)f.wake(x,y,z);};
   boats.onDrop=v=>{renderer.drop(v.mesh);renderer.drop(v.glassMesh);renderer.drop(v.liquidMesh);};
   s.onChest=ref=>{if(sim===s)openWork("chest",ref);};
   try {
@@ -11220,7 +11210,10 @@ function buildSession(seed,saved=null) {
       s.say(w.gen.camp.shoreX===null?"Six helms on the cabin bench.":
         "Six helms inside · the path points toward the coast.");
     }
-    if(saved)s.naval.restore(saved);
+    if(saved){
+      s.naval.restore(saved);
+      if(saved.debris)s.debris.restore(saved.debris);
+    }
     st.prime(s.p,!saved);
     if(saved?.player.climb){
       const q=saved.player.climb,v=q.ship===null?null:boats.ships[q.ship];
@@ -12238,13 +12231,15 @@ const MP={
   moveAcc:0,unsent:[],history:[],sendingMoves:false,cut:false,pred:null,correction:null,
   out:mpOutbox(),partSerial:0,round:0,pumpAt:0,pumpBytes:0,pumpCount:0,
   blocks:new Map(),water:new Map(),flows:new Map(),chests:new Map(),
-  knownShips:new Map(),knownHolds:new Map(),knownFish:new Set(),knownWild:new Map(),shotSerial:0,
+  knownShips:new Map(),knownHolds:new Map(),knownFish:new Set(),knownWild:new Map(),
+  knownDebris:new Set(),shotSerial:0,
   fxSerial:0,fxCache:new Map(),sounds:[],sleeping:null,undo:null,selfPose:null,
   renderPeers:null,physicsAt:0,loads:[],physicsWorld:null,bannerAt:0,autoJoin:null,
 
   resetJournal(){
     this.blocks.clear();this.water.clear();this.flows.clear();this.chests.clear();
     this.knownShips.clear();this.knownHolds.clear();this.knownFish.clear();this.knownWild.clear();
+    this.knownDebris.clear();
     this.sounds.length=0;
     this.seq=0;
   },
@@ -12573,7 +12568,8 @@ const MP={
     // Full ship/hold/fish data uses scratch baselines, not the live diff cursors.
     const scratch=Object.assign(Object.create(this),{
       blocks:new Map(),water:new Map(),flows:new Map(),chests:new Map(),
-      knownShips:new Map(),knownHolds:new Map(),knownFish:new Set(),knownWild:new Map()
+      knownShips:new Map(),knownHolds:new Map(),knownFish:new Set(),knownWild:new Map(),
+      knownDebris:new Set()
     });
     const shared=scratch.captureState(true,true);shared.seq=this.seq;
     l.sync=mpRandom();l.deadline=mpNow()+300000;
@@ -12826,6 +12822,7 @@ const MP={
     const result={kind:"state",epoch:this.epoch,seq:++this.seq,
       wildlife:sim.wild.network(this.knownWild,full),
       naval:world.naval.network(full,baseline),
+      debris:world.debris.network(this.knownDebris,full,baseline),
       clock:world.clock,phase:sim.phase,blocks:blockChanges,water:wetChanges,
       flows:[...this.flows.values()],chests:chestChanges,ships,players,
       fish:{changed,removed},balls,fx,sounds:baseline?[]:this.sounds.splice(0)};
@@ -13035,6 +13032,7 @@ const MP={
     sim.wild.applyNetwork(b.wildlife,ids,initial);
 
     world.naval.applyNetwork(b.naval);
+    world.debris.applyNetwork(b.debris);
     this.peers=b.players;this.received=b.seq;this.lastPacketAt=mpNow();
     this.samples.push({
       clock:b.clock,phase:b.phase,players:b.players,balls:b.balls,
@@ -13076,7 +13074,7 @@ const MP={
       previous=sim.ordnance.previousFleet();
       session.fleet.step(sim,1/60,keys);
     }
-    sim.ordnance.step(dt,previous);sim.fish.step(dt);
+    sim.ordnance.step(dt,previous);sim.debris.step(dt);sim.fish.step(dt);
     sim.wild.step(dt);
     for(const a of actors)mpBodyStep(a,dt,mpKeys(a),jumps.get(a));
     for(const [l,tick] of consumed)l.ack=tick;
@@ -13114,6 +13112,7 @@ const MP={
         for(let z=Math.floor((v.z-r)/SUB);z<=Math.floor((v.z+r)/SUB);z++)
           for(let x=Math.floor((v.x-r)/SUB);x<=Math.floor((v.x+r)/SUB);x++)take(x,z);
       }
+      for(const k of w.debris.pins())wanted.add(k);
       w.mpPinned=wanted;
       this.loads=[...wanted].filter(k=>!w.cols.has(k));
       for(const [k,c] of w.cols)if(!wanted.has(k)&&!c.tile){
@@ -13576,11 +13575,7 @@ function mpMakeGuest(hello,id,saved,onChest){
   return a;
 }
 function mpWreck(v,w){
-  v.wreck=true;v.moored=false;v.turn=0;
-  for(const a of mpActors(w)){
-    if(a.rest?.hit.ship===v)avCancelRest(a,"The ship is sinking. You wake up.");
-    if(a.p.driver===v){gunLeave(a,true);a.say("The primary helm was destroyed. The ship is sinking.");}
-  }
+  w.debris.wreck(v);
 }
 
 /* Host-owned saves, with independent guest reservations. */
@@ -13654,6 +13649,9 @@ buildSession=function(seed,saved=null){
   });
   mpMeta(g);g.world.mpActors=[g.sim];g.sim.mpId="host";
   if(g.sim.p.driver?.wreck)gunLeave(g.sim,true);
+  // Migrate only explicitly marked legacy wrecks, after restoring ship links.
+  if(MP.role!=="guest")for(const v of g.fleet.ships.slice())if(v.wreck)
+    g.world.debris.wreck(v,"legacy wreck",false);
   return g;
 };
 
@@ -13781,29 +13779,6 @@ Simulation.prototype.collectBed=function(hit){
   if(mpActors(this.w,this).some(a=>a.rest&&mpBedKey(a,a.rest.hit)===key))
     return this.say("That bed is occupied.");
   return mpCollectBed.call(this,hit);
-};
-const mpBreakShip=CannonSystem.prototype.breakShip;
-CannonSystem.prototype.breakShip=function(v,doomed){
-  const s=this.sim,w=s.w,primary=v.primaryHelm,oldShips=new Set(s.fleet.ships);
-  const sink=!!v.wreck||!!(primary&&doomed.has(primary));
-  const riders=mpActors(w,s).map(a=>[a,a.p.driver===v,a.p.rider===v]);
-  for(const [a] of riders)if(a.rest?.hit.ship===v)
-    avCancelRest(a,"The ship was damaged. You wake up.");
-  if(sink){v.wreck=true;v.moored=false;}
-  mpBreakShip.call(this,v,doomed);
-  if(sink){
-    if(s.fleet.ships.includes(v))mpWreck(v,w);
-    for(const n of s.fleet.ships)if(!oldShips.has(n))mpWreck(n,w);
-  }
-  for(const [a,driving,riding] of riders){
-    if(driving&&a.p.driver===v&&(!s.fleet.ships.includes(v)||
-      v.primaryHelm!==primary||v.wreck||!gunStation(a,v))){
-      gunLeave(a,true);a.say("The steering station was damaged.");
-    }else if(riding&&!a.p.driver){
-      a.p.rider=s.fleet.overlap(a.p.x,a.p.y-.023,a.p.z,RADIUS,BODY)||null;
-      a.p.ground=!!a.p.rider;
-    }
-  }
 };
 const mpDrop=Fleet.prototype.drop;
 Fleet.prototype.drop=function(v){
@@ -14178,7 +14153,7 @@ const NAV_CFG=Object.freeze({
   // Pirate encounters.
   PIRATE_EXCLUSION:300,
   PIRATE_ROLL_INTERVAL:30,
-  PIRATE_ROLL_CHANCE:.15,
+  PIRATE_RETRY:6,
   PIRATE_COOLDOWN:90,
 
   PIRATE_SPAWN_MIN:65,
@@ -16644,6 +16619,7 @@ class NVSea{
     this.lastRegion=null;
 
     this.encounter=null;
+    this.raidDebug={gate:"initial",spawned:0,lastEnd:"none",rejects:Object.create(null)};
   }
 
   random(){
@@ -17414,9 +17390,7 @@ class NVSea{
     };
   }
 
-  shipColumns(v,load=false){
-
-    const r=v.radius+1.25;
+  shipColumns(v,load=false,r=v.radius+1.5){
 
     let ready=true;
 
@@ -17470,150 +17444,75 @@ class NVSea{
     return true;
   }
 
+  rejectRaidSite(reason){
+    const counts=this.raidDebug.rejects;
+    counts[reason]=(counts[reason]||0)+1;
+    return false;
+  }
+
   validSpawn(v){
-
     const r=v.radius+1.5;
+    for(const a of this.actors())
+      if(Math.hypot(a.p.x-v.x,a.p.z-v.z)<35+r)
+        return this.rejectRaidSite("near player");
+    for(const other of this.s.fleet.ships)
+      if(Math.hypot(other.x-v.x,other.z-v.z)<other.radius+r+8)
+        return this.rejectRaidSite("near vessel");
 
-    for(const a of this.actors()){
+    if(!this.openSea(v.x,v.z,r))return this.rejectRaidSite("shallow or land");
 
-      if(Math.hypot(
-        a.p.x-v.x,a.p.z-v.z
-      )<35+r)
-        return false;
+    // Load exactly the footprint World.square is about to query.
+    this.shipColumns(v,true,r);
+    if(this.w.square(v.x,SEA-2.25,v.z,r,12))
+      return this.rejectRaidSite("occupied terrain");
+    if(this.s.fleet.overlap(v.x,SEA-2.25,v.z,r,12))
+      return this.rejectRaidSite("occupied by vessel");
+
+    for(const [dx,dz] of [[0,0],[1,0],[-1,0],[0,1],[0,-1]]){
+      const x=v.x+dx*(r-1),z=v.z+dz*(r-1);
+      const water=this.w.surface(x,SEA+.06,z,4);
+      if(!water||Math.abs(water.y-SEA)>.35||
+         !this.w.wet(voxel(x),voxel(SEA-1.75),voxel(z)))
+        return this.rejectRaidSite("water clearance");
     }
-
-    for(const other of this.s.fleet.ships){
-
-      if(Math.hypot(
-        other.x-v.x,other.z-v.z
-      )<other.radius+r+8)
-        return false;
-    }
-
-    if(!this.openSea(v.x,v.z,r))
-      return false;
-
-    this.shipColumns(v,true);
-
-    // Verify the materialized world, including player edits.
-    if(this.w.square(
-      v.x,SEA-2.25,v.z,
-      r,12
-    ))return false;
-
-    if(this.s.fleet.overlap(
-      v.x,SEA-2.25,v.z,
-      r,12
-    ))return false;
-
-    for(const [dx,dz] of [
-      [0,0],
-      [1,0],[-1,0],
-      [0,1],[0,-1]
-    ]){
-
-      const x=v.x+dx*(r-1);
-      const z=v.z+dz*(r-1);
-
-      const water=this.w.surface(
-        x,SEA+.06,z,4
-      );
-
-      if(!water||
-         Math.abs(water.y-SEA)>.35)
-        return false;
-
-      if(!this.w.wet(
-        voxel(x),voxel(SEA-1.75),voxel(z)
-      ))return false;
-    }
-
     return true;
   }
 
   spawnPirate(target){
-
     const fleet=this.s.fleet;
-
-    if(fleet.ships.length>=MAX_SHIPS)
+    if(fleet.ships.length>=MAX_SHIPS||fleet.ships.some(v=>v.nvPirate&&!v.wreck))
       return false;
 
-    if(fleet.ships.some(v=>
-      v.nvPirate&&!v.wreck
-    ))return false;
-
-    for(let i=0;
-        i<NAV_CFG.PIRATE_SPAWN_ATTEMPTS;
-        i++){
-
+    for(let i=0;i<NAV_CFG.PIRATE_SPAWN_ATTEMPTS;i++){
       const a=this.random()*TAU;
+      const d=this.between(NAV_CFG.PIRATE_SPAWN_MIN,NAV_CFG.PIRATE_SPAWN_MAX);
+      const x=target.x+Math.cos(a)*d,z=target.z+Math.sin(a)*d;
+      if(Math.abs(x)>SAVE_COORD-50||Math.abs(z)>SAVE_COORD-50){
+        this.rejectRaidSite("world edge");continue;
+      }
+      if(this.distance(x,z)<NAV_CFG.PIRATE_EXCLUSION-15){
+        this.rejectRaidSite("home exclusion");continue;
+      }
+      if(!this.openSea(x,z,8.5)){
+        this.rejectRaidSite("shallow or land");continue;
+      }
 
-      const d=this.between(
-        NAV_CFG.PIRATE_SPAWN_MIN,
-        NAV_CFG.PIRATE_SPAWN_MAX
-      );
-
-      const x=target.x+Math.cos(a)*d;
-      const z=target.z+Math.sin(a)*d;
-
-      if(Math.abs(x)>SAVE_COORD-50||
-         Math.abs(z)>SAVE_COORD-50)
-        continue;
-
-      if(this.distance(x,z)<
-         NAV_CFG.PIRATE_EXCLUSION-15)
-        continue;
-
-      if(!this.openSea(x,z,8.5))
-        continue;
-
-      const yaw=Math.atan2(
-        target.x-x,
-        -(target.z-z)
-      );
-
-      const v=nvSloop(x,z,yaw);
-
+      const v=nvSloop(x,z,Math.atan2(target.x-x,-(target.z-z)));
       if(!this.validSpawn(v))continue;
-
-      v.nvPirate={
-
-        look:this.captainLook(),
-
-        target,
-
-        side:this.random()<.5?0:1,
-
-        wait:NAV_CFG.PIRATE_FIRST_SHOT,
-
-        lost:0,
-        evade:0,
-        evadeYaw:0
-      };
-
-      v.nvReady=true;
-      v.nvThrottle=0;
-      v.nvSteer=0;
-
+      v.nvPirate={look:this.captainLook(),target,side:this.random()<.5?0:1,
+        wait:NAV_CFG.PIRATE_FIRST_SHOT,lost:0,evade:0,evadeYaw:0};
+      v.nvReady=true;v.nvThrottle=v.nvSteer=0;
       fleet.ships.push(v);
-
       captureLaunchWater(this.w,v);
-
       this.encounter=v;
-
-      this.tell(
-        target.x,target.z,
-        "Pirate vessel sighted!",
-        150
-      );
-
+      this.raidDebug.spawned++;
+      this.tell(target.x,target.z,"Pirate vessel sighted!",150);
       return true;
     }
-
     return false;
   }
 
-  endEncounter(v,defeated=false){
+  endEncounter(v,defeated=false,reason=defeated?"helm destroyed":"disengaged"){
 
     if(!v.nvPirate)return;
 
@@ -17627,8 +17526,8 @@ class NVSea{
       this.encounter=null;
 
     this.cooldown=NAV_CFG.PIRATE_COOLDOWN;
-
-    this.roll=NAV_CFG.PIRATE_ROLL_INTERVAL;
+    this.roll=this.between(15,NAV_CFG.PIRATE_ROLL_INTERVAL);
+    this.raidDebug.lastEnd=reason;
 
     if(defeated){
 
@@ -17785,110 +17684,62 @@ class NVSea{
   }
 
   pirateStep(v,dt){
-
-    const ai=v.nvPirate;
-
+    const ai=v.nvPirate,fleet=this.s.fleet;
     if(!ai)return;
+    if(!fleet.ships.includes(v)){
+      this.endEncounter(v,false,"missing hostile hull");
+      return;
+    }
+    if(v.wreck||!v.primaryHelm){
+      this.s.debris.wreck(v,"helm destroyed",true);
+      return;
+    }
 
-    if(v.wreck||!v.primaryHelm||
-       !this.s.fleet.ships.includes(v)){
+    const actors=this.actors(),eligible=this.eligibleVessels();
+    const gap=q=>Math.hypot(q.x-v.x,q.z-v.z);
+    let target=ai.target;
+    if(!eligible.includes(target)||gap(target)>NAV_CFG.PIRATE_DISENGAGE){
+      target=eligible.filter(q=>gap(q)<=NAV_CFG.PIRATE_DISENGAGE)
+        .sort((a,b)=>gap(a)-gap(b))[0]??null;
+      ai.target=target;
+    }
 
-      this.endEncounter(v,true);
+    const mount=v.cells.get(v.primaryHelm);
+    const armed=v.batteries[0].length+v.batteries[1].length>0&&
+      !!mount&&cubeBody(v.id(mount.x,mount.y-1,mount.z));
+    const engaged=!!target&&armed;
+    ai.lost=engaged?0:ai.lost+dt;
+
+    // A stuck ship gets a watchdog, not an expiration for a working fight.
+    // A real volley or meaningful movement resets this inactivity clock.
+    ai.progress??=[v.x,v.z];ai.still??=0;
+    if(Math.hypot(v.x-ai.progress[0],v.z-ai.progress[1])>2.5||
+       v.reloadUntil.some(t=>t>this.w.clock-.5)){
+      ai.progress=[v.x,v.z];ai.still=0;
+    }else ai.still+=dt;
+
+    // Check both timers before the streaming-readiness early return.
+    if(ai.lost+EPS>=NAV_CFG.PIRATE_REMOVE_DELAY||ai.still>=75){
+      const reason=!armed?"disabled battery or station":
+        !target?"lost occupied target":"hostile ship stalled";
+      this.s.debris.wreck(v,reason,false);
       return;
     }
 
     v.nvReady=this.shipColumns(v,false);
-
-    if(!v.nvReady){
-
-      v.nvThrottle=0;
-      v.nvSteer=0;
-
-      return;
-    }
-
+    if(!v.nvReady){v.nvThrottle=v.nvSteer=0;return;}
     ai.wait=Math.max(0,ai.wait-dt);
     ai.evade=Math.max(0,(ai.evade||0)-dt);
 
-    let target=ai.target;
-
-    const actors=this.actors();
-
-    const nearest=actors.reduce((best,a)=>
-      Math.min(
-        best,
-        Math.hypot(
-          a.p.x-v.x,a.p.z-v.z
-        )
-      ),
-      Infinity
-    );
-
-    const viable=q=>
-      q&&q!==v&&!q.wreck&&!q.nvPirate&&
-      this.s.fleet.ships.includes(q)&&
-      Math.hypot(
-        q.x-v.x,q.z-v.z
-      )<=NAV_CFG.PIRATE_DISENGAGE&&
-      this.distance(q.x,q.z)>
-        NAV_CFG.PIRATE_EXCLUSION-35;
-
-    if(!viable(target)){
-
-      target=this.eligibleVessels()
-        .filter(viable)
-        .sort((a,b)=>
-          Math.hypot(a.x-v.x,a.z-v.z)-
-          Math.hypot(b.x-v.x,b.z-v.z)
-        )[0]||null;
-
-      ai.target=target;
-    }
-
-    const armed=v.batteries[0].length+
-      v.batteries[1].length>0;
-
-    if(!target||!armed){
-
-      ai.lost+=dt;
-
-      if(ai.lost>NAV_CFG.PIRATE_REMOVE_DELAY&&
-         nearest>NAV_CFG.PIRATE_REMOVE_DISTANCE){
-
-        this.endEncounter(v,false);
-
-        this.s.fleet.drop(v);
-
-        return;
+    if(!engaged){
+      let away=v.yaw,nearest=Infinity;
+      for(const {p} of actors){
+        const dx=v.x-p.x,dz=v.z-p.z,d=Math.hypot(dx,dz);
+        if(d<nearest){nearest=d;away=Math.atan2(dx,-dz);}
       }
-
-      let away=v.yaw;
-
-      let closest=Infinity;
-
-      for(const a of actors){
-
-        const dx=v.x-a.p.x;
-        const dz=v.z-a.p.z;
-        const d=Math.hypot(dx,dz);
-
-        if(d<closest){
-
-          closest=d;
-          away=Math.atan2(dx,-dz);
-        }
-      }
-
-      if(!this.safeHeading(v,away)){
-        away=this.chooseEscape(v,away);
-      }
-
-      this.steer(v,away,.84);
-
+      this.steer(v,this.safeHeading(v,away)?away:this.chooseEscape(v,away),.84);
       return;
     }
-
-    ai.lost=0;
 
     const dx=target.x-v.x;
     const dz=target.z-v.z;
@@ -18002,61 +17853,27 @@ class NVSea{
   }
 
   encounters(dt){
-
-    if(this.cooldown>0){
-
-      this.cooldown=Math.max(
-        0,this.cooldown-dt
-      );
-    }
-
-    const fleet=this.s.fleet;
-
-    let active=this.encounter;
-
-    if(!active||!active.nvPirate||
-       !fleet.ships.includes(active)){
-
-      active=fleet.ships.find(
-        v=>v.nvPirate&&!v.wreck
-      )||null;
-
-      this.encounter=active;
-    }
-
-    if(active){
-
-      this.pirateStep(active,dt);
-
+    const fleet=this.s.fleet,d=this.raidDebug;
+    this.cooldown=Math.max(0,this.cooldown-dt);
+    this.encounter=fleet.ships.find(v=>v.nvPirate)||null;
+    if(this.encounter){
+      d.gate="active";
+      this.pirateStep(this.encounter,dt);
       return;
     }
-
-    if(this.cooldown>EPS)return;
-
-    if(fleet.ships.length>=MAX_SHIPS)
-      return;
+    if(this.cooldown>EPS){d.gate="cooldown";return;}
+    if(fleet.ships.length>=MAX_SHIPS){d.gate="fleet capacity";return;}
 
     const eligible=this.eligibleVessels();
+    if(!eligible.length){d.gate="no occupied ocean vessel beyond 300 u";return;}
+    this.roll=Math.max(0,this.roll-dt);
+    if(this.roll>EPS){d.gate="eligible · counting down";return;}
 
-    if(!eligible.length)return;
-
-    this.roll-=dt;
-
-    if(this.roll>EPS)return;
-
-    this.roll=NAV_CFG.PIRATE_ROLL_INTERVAL;
-
-    if(this.random()>=
-       NAV_CFG.PIRATE_ROLL_CHANCE)
-      return;
-
-    const target=eligible[
-      Math.floor(
-        this.random()*eligible.length
-      )
-    ];
-
-    this.spawnPirate(target);
+    d.rejects=Object.create(null);
+    const target=eligible[Math.floor(this.random()*eligible.length)];
+    const spawned=this.spawnPirate(target);
+    this.roll=spawned?NAV_CFG.PIRATE_ROLL_INTERVAL:NAV_CFG.PIRATE_RETRY;
+    d.gate=spawned?"spawned":"no valid site · retry scheduled";
   }
 
   step(dt){
@@ -18361,38 +18178,6 @@ CannonSystem.prototype.damage=function(
   );
 
   this.sim.w.naval?.impacts(hits);
-};
-
-
-const nvBreakOriginal=
-  CannonSystem.prototype.breakShip;
-
-CannonSystem.prototype.breakShip=function(
-  v,doomed
-){
-
-  const captain=v.nvPirate;
-  const original=v.primaryHelm;
-
-  const lostHelm=!!(
-    original&&doomed.has(original)
-  );
-
-  nvBreakOriginal.call(
-    this,v,doomed
-  );
-
-  if(!captain)return;
-
-  if(lostHelm||
-     v.wreck||
-     !this.sim.fleet.ships.includes(v)||
-     v.primaryHelm!==original){
-
-    this.sim.w.naval?.endEncounter(
-      v,true
-    );
-  }
 };
 
 
@@ -19438,6 +19223,615 @@ function frame(now){
     MP.afterFrame(now);
     requestAnimationFrame(frame);
   }catch(e){fatal(e);}
+}
+
+
+// tidelands-patch: permanent-wreckage-and-repeatable-raids-v1
+//
+// A debris batch has a pose and a mesh, but is not a Fleet vessel. It does
+// not carry people, use a hull-water mask, or block navigation while falling.
+// After landing, only ordinary world cells remain.
+
+const TW_RIGID_TRIES=16, TW_WORK=.10, TW_SINK_SPEED=5;
+const TW_META=["bow","bed","cannon","ladder","storage","mpChestRev"];
+
+function twPackTerrain(w){
+  const solids=[],fixedWrecks=[];
+  for(const [key,patch] of w.edits){
+    const normal=[],meta=[];
+    let bytes="";
+    for(const [i,e] of patch){
+      if(!e.twFixed){normal.push([i,e]);continue;}
+      bytes+=String.fromCharCode(i&255,i>>8,e.base,e.id);
+      const m={};
+      for(const field of TW_META)
+        if(e[field]!==undefined)m[field]=e[field];
+      if(Object.keys(m).length)meta.push([i,m]);
+    }
+    if(normal.length)solids.push([key,normal]);
+    if(bytes.length)fixedWrecks.push([key,btoa(bytes),meta]);
+  }
+  return {solids,fixedWrecks};
+}
+
+function twReadTerrain(rows,solids,budget,readSolid){
+  saveOK(Array.isArray(rows),"Missing fixed-wreck terrain records.");
+  chargeSave(budget,rows.length);
+  const columns=new Set();
+  for(const row of rows){
+    saveOK(Array.isArray(row)&&row.length===3,"Invalid fixed-wreck column.");
+    const [key,data,meta]=row;
+    saveOK(saveColumnKey(key)&&!columns.has(key)&&typeof data==="string"&&
+      data.length>0&&data.length<=4*Math.ceil(4*(SAVE_PACKED+1)/3)&&
+      !/[^A-Za-z0-9+/=]/.test(data)&&Array.isArray(meta),
+      "Invalid packed wreck terrain.");
+    columns.add(key);
+    const bytes=atob(data),count=bytes.length/4;
+    saveOK(saveInt(count,1,SAVE_PACKED+1)&&meta.length<=count,
+      "Invalid packed wreck cell count.");
+    chargeSave(budget,count);
+    const extras=new Map();
+    for(const pair of meta){
+      saveOK(Array.isArray(pair)&&pair.length===2&&
+        saveInt(pair[0],0,SAVE_PACKED)&&!extras.has(pair[0])&&
+        saveObject(pair[1])&&Object.keys(pair[1]).every(k=>TW_META.includes(k)),
+        "Invalid wreck fitting metadata.");
+      extras.set(...pair);
+    }
+    let p=solids.get(key);
+    if(!p)solids.set(key,p=new Map());
+    for(let at=0;at<bytes.length;at+=4){
+      const i=bytes.charCodeAt(at)+256*bytes.charCodeAt(at+1);
+      saveOK(i<=SAVE_PACKED&&!p.has(i),"Duplicate or invalid fixed-wreck cell.");
+      p.set(i,readSolid({...extras.get(i),base:bytes.charCodeAt(at+2),
+        id:bytes.charCodeAt(at+3),placed:true,twFixed:true}));
+      extras.delete(i);
+    }
+    saveOK(!extras.size,"A wreck fitting refers to a missing cell.");
+  }
+}
+
+// Water is already excluded by a fixed solid. Don't store another zero-water
+// edit under each wreck block. If mined before refill, record the dry hole.
+function twJournalDry(w,x,y,z){
+  if(MP.role==="host"&&w===world)MP.water.set(key3(x,y,z),[x,y,z,0]);
+}
+function twForgetCoveredWater(w,x,y,z){
+  const k=key2(section(x),section(z)),i=pack(x,y,z),p=w.wetEdits.get(k);
+  if(p?.get(i)!==0)return;
+  p.delete(i);
+  if(!p.size)w.wetEdits.delete(k);
+  twJournalDry(w,x,y,z);
+}
+const twOriginalSetBlock=World.prototype.setBlock;
+World.prototype.setBlock=function(x,y,z,id,placed,bow,bed,cannon,column,ladder){
+  const old=this.blockEdit(x,y,z);
+  const ok=twOriginalSetBlock.call(
+    this,x,y,z,id,placed,bow,bed,cannon,column,ladder);
+  if(ok&&old?.twFixed&&cubeBody(old.id)&&!cubeBody(id)){
+    const c=this.col(x,z)??column,i=pack(x,y,z),u=i&255;
+    if(c&&!get(c.w,i)&&!c.structure?.get(i)&&
+       y>=c.g[u]&&c.top[u]>8*y){
+      const k=key2(section(x),section(z));
+      let p=this.wetEdits.get(k);
+      if(!p)this.wetEdits.set(k,p=new Map());
+      p.set(i,0);
+      twJournalDry(this,x,y,z);
+    }
+  }
+  return ok;
+};
+
+// No Ship constructor/refresh here: a falling batch has no expensive hold.
+function twBody(id,cells,x,y,z,px,pz,yaw,startY=y,attempt=0){
+  const v=Object.assign(Object.create(Ship.prototype),{
+    twId:id,cells,list:[...cells.values()],x,y,z,px,pz,startY,attempt,
+    plan:null,retryAt:0,min:[Infinity,Infinity,Infinity],
+    max:[-Infinity,-Infinity,-Infinity],radius:0
+  });
+  v.setYaw(yaw);
+  for(const q of v.list){
+    const a=[q.x,q.y,q.z];
+    for(let i=0;i<3;i++){
+      v.min[i]=Math.min(v.min[i],a[i]);v.max[i]=Math.max(v.max[i],a[i]);
+    }
+    v.radius=Math.max(v.radius,
+      Math.hypot((q.x+.5)*EDGE-px,(q.z+.5)*EDGE-pz)+EDGE);
+  }
+  return v;
+}
+const twBodyRow=v=>[
+  v.twId,v.x,v.y,v.z,v.px,v.pz,nvClampAngle(v.yaw),v.startY,v.attempt,v.list
+];
+
+function twReadBody(row,budget){
+  saveOK(Array.isArray(row)&&row.length===10,"Invalid sinking debris record.");
+  const [id,x,y,z,px,pz,yaw,startY,attempt,cells]=row;
+  saveOK(saveInt(id,1,Number.MAX_SAFE_INTEGER-2)&&
+    saveNum(startY,-SAVE_COORD,SAVE_COORD)&&
+    saveInt(attempt,0,Number.MAX_SAFE_INTEGER-2)&&Array.isArray(cells)&&
+    cells.length>=1&&cells.length<=MAX_HULL,"Invalid sinking debris state.");
+  const h=cells.find(q=>q?.id===B.HELM);
+  const parsed=readSavedShip({
+    x,y,z,px,pz,yaw,vx:0,vy:0,vz:0,turn:0,moored:false,aground:false,
+    primaryHelm:h?key3(h.x,h.y,h.z):null,cells,hold:[],reload:Array(6).fill(0)
+  },SAVE_VERSION,budget,true);
+  return twBody(id,parsed.cells,x,y,z,px,pz,yaw,startY,attempt);
+}
+
+function twReadSave(a,budget){
+  if(a.version<14)return null;
+  const r=a.debris;
+  saveOK(saveObject(r)&&r.version===1&&
+    saveInt(r.nextId,1,Number.MAX_SAFE_INTEGER-1)&&Array.isArray(r.bodies),
+    "Invalid debris save section.");
+  chargeSave(budget,r.bodies.length);
+  const bodies=new Map();
+  for(const row of r.bodies){
+    const v=twReadBody(row,budget);
+    saveOK(v.twId<r.nextId&&!bodies.has(v.twId),"Duplicate sinking debris ID.");
+    bodies.set(v.twId,v);
+  }
+  return {nextId:r.nextId,bodies};
+}
+
+function twRotateCell(q,r){
+  const face=d=>{
+    const [x,,z]=ADJ[d], [a,b]=orient(x,z,r);
+    return LADDER_FACES.find(i=>ADJ[i][0]===a&&ADJ[i][2]===b);
+  };
+  const out={...q};
+  if(q.id===B.HELM)out.bow=face(q.bow??DEFAULT_BOW);
+  if(q.cannon)out.cannon=[face(q.cannon[0]),...q.cannon.slice(1)];
+  if(q.bed)out.bed=[(q.bed[0]+r)&3,q.bed[1],q.bed[2]];
+  if(q.id===B.LADDER)out.ladder=face(q.ladder);
+  return out;
+}
+
+// Start at the actual wreck and expand only when a placement is obstructed.
+function twSpiral(n){
+  if(!n)return [0,0];
+  const r=Math.ceil((Math.sqrt(n+1)-1)/2),d=2*r;
+  const i=n-(2*r-1)**2;
+  if(i<d)return [-r+i,-r];
+  if(i<2*d)return [r,-r+i-d];
+  if(i<3*d)return [r-(i-2*d),r];
+  return [-r,r-(i-3*d)];
+}
+
+// Fallback for a wreck that won't fit as a shape. Keep ordinary blocks and
+// original chests; pack intact multiblock fittings as items in a salvage chest.
+function twSpillGoods(v){
+  if(v.spill)return v.spill;
+  const goods=[],items=new Map();
+  const add=id=>items.set(id,(items.get(id)||0)+1);
+  for(const q of v.list){
+    if(isCannon(q.id)){if(gunIsRoot(q))add(q.id);continue;}
+    if(q.id===B.BED){
+      if(!q.bed||(!q.bed[1]&&!q.bed[2]))add(B.BED);
+      continue;
+    }
+    if(q.id===B.LADDER){add(B.LADDER);continue;}
+    goods.push(q);
+  }
+  if(items.size){
+    const storage=emptyChest();
+    let i=0;
+    for(const [id,count] of items)storage[i++]={id,count};
+    goods.push({id:B.CHEST,storage});
+  }
+  return v.spill=goods;
+}
+
+function twSpec(v){
+  const a=v.attempt,r0=(-Math.round(v.yaw/(Math.PI/2)))&3;
+  const cap=clamp(voxel(v.startY+(v.max[1]+1)*EDGE-EPS),0,H-1);
+  const keys=new Set();
+  const take=(x,z)=>keys.add(key2(section(x),section(z)));
+  if(a<TW_RIGID_TRIES){
+    const r=(r0+[0,1,-1,2][a&3])&3;
+    const [px,pz]=orient(HALF-v.px,HALF-v.pz,r);
+    const [dx,dz]=twSpiral(a>>2);
+    const ax=voxel(v.x+px)+dx,az=voxel(v.z+pz)+dz,columns=new Map();
+    for(const q of v.list){
+      const [u,k]=orient(q.x,q.z,r),x=ax+u,z=az+k,id=key2(x,z);
+      let col=columns.get(id);
+      if(!col){
+        columns.set(id,col={x,z,low:q.y,cells:[]});
+        take(x,z);
+      }
+      col.low=Math.min(col.low,q.y);
+      col.cells.push(q);
+    }
+    return {r,cap,keys,columns};
+  }
+
+  const goods=twSpillGoods(v);
+  const size=Math.max(3,Math.ceil(Math.sqrt(goods.length*1.6+4)));
+  const [dx,dz]=twSpiral(a-TW_RIGID_TRIES);
+  const stride=Math.max(3,Math.floor(size/2)),edge=SAVE_COORD/EDGE-size-2;
+  const cx=clamp(voxel(v.x)+dx*stride,-edge,edge);
+  const cz=clamp(voxel(v.z)+dz*stride,-edge,edge);
+  const sites=[],half=Math.floor(size/2);
+  for(let j=0;j<size;j++)for(let i=0;i<size;i++){
+    const x=cx+i-half,z=cz+j-half;
+    sites.push([x,z,(i-half)**2+(j-half)**2]);take(x,z);
+  }
+  sites.sort((a,b)=>a[2]-b[2]);
+  return {r:r0,cap,keys,goods,sites};
+}
+
+class TWDebris{
+  constructor(s){
+    this.s=s;this.w=s.w;this.bodies=new Map();this.nextId=1;
+    this.acc=0;this.job=null;
+  }
+
+  add(v,parts){
+    if(!parts.length)return;
+    // One lightweight batch for the detached cells from this impact.
+    // Disconnected shapes are allowed; no pieces are promoted to vessels.
+    const x0=Math.min(...parts.map(p=>p.x)),y0=Math.min(...parts.map(p=>p.y));
+    const z0=Math.min(...parts.map(p=>p.z));
+    const px=(Math.max(...parts.map(p=>p.x))-x0+1)*HALF;
+    const pz=(Math.max(...parts.map(p=>p.z))-z0+1)*HALF;
+    const [x,y,z]=v.world(x0*EDGE+px,y0*EDGE,z0*EDGE+pz);
+    const cells=new Map();
+    for(const src of parts){
+      const q={...src,x:src.x-x0,y:src.y-y0,z:src.z-z0};
+      if(src.storage)q.storage=copyChest(src.storage);
+      cells.set(key3(q.x,q.y,q.z),q);
+    }
+    const id=this.nextId++;
+    this.bodies.set(id,twBody(id,cells,x,y,z,px,pz,nvClampAngle(v.yaw)));
+  }
+
+  wreck(v,reason="helm destroyed",defeated=true){
+    const s=this.s;
+    if(!s.fleet.ships.includes(v))return;
+
+    const aboard=mpActors(this.w,s).filter(a=>a.p.driver===v||a.p.rider===v);
+    const pirate=!!v.nvPirate;
+    this.add(v,[...v.cells.values()]);
+    if(pirate){
+      // Release the encounter right now, not when a landing finishes.
+      s.naval.endEncounter(v,defeated,reason);
+      if(!defeated)s.naval.tell(v.x,v.z,"Pirate vessel abandoned · Wreck sinking",145);
+    }
+    v.wreck=true;v.moored=false;
+    s.fleet.drop(v);
+    s.wild.repairShips();
+    if(!pirate)for(const a of aboard)
+      a.say("The ship is sinking. Its wreck will settle into the world.");
+  }
+
+  pins(){
+    return this.job?.spec.keys??[];
+  }
+
+  dropMesh(v){
+    renderer?.drop(v.twMesh);
+    renderer?.drop(v.twGlass);
+  }
+
+  dispose(){
+    for(const v of this.bodies.values())this.dropMesh(v);
+    this.bodies.clear();this.job=null;
+  }
+
+  floor(x,z,cap){
+    const c=this.w.col(x,z);
+    for(let y=cap;y>=0;y--)
+      if(cubeBody(get(c.b,pack(x,y,z))))return y;
+    return -1;
+  }
+
+  plan(v,spec){
+    const w=this.w,s=this.s,rows=[];
+    // Also protect placed animals at off-screen sites, not just active pets.
+    const pets=[];
+    for(const e of s.wild.entities.values())if(e.placed&&e.k!==WC_MER){
+      const p=wcWorldPoint(e);
+      pets.push([p,WC_RADIUS[e.k],WC_HEIGHT[e.k]]);
+    }
+    const room=(x,y,z)=>{
+      if(y<0||y>=H||Math.abs((x+.5)*EDGE)>SAVE_COORD||
+         Math.abs((z+.5)*EDGE)>SAVE_COORD||w.id(x,y,z)||
+         nvLockedCell(w,x,y,z))return false;
+      const wx=(x+.5)*EDGE,wy=y*EDGE,wz=(z+.5)*EDGE;
+      if(s.playerOverlaps(wx,wy,wz)||
+         s.fleet.overlap(wx,wy,wz,HALF,EDGE)||
+         nvTowerSolid(w,wx,wy,wz,HALF,EDGE,1,0))return false;
+      return !pets.some(([[a,b,c],r,h])=>
+        wy+EDGE>b+EPS&&wy<b+h-EPS&&
+        Math.abs(wx-a)<HALF+r&&Math.abs(wz-c)<HALF+r);
+    };
+
+    if(spec.columns){
+      let base=0;
+      for(const c of spec.columns.values())
+        base=Math.max(base,this.floor(c.x,c.z,spec.cap)+1-c.low);
+      if(base+v.max[1]>=H||base*EDGE>v.startY+.75)return null;
+      for(const c of spec.columns.values())for(const q of c.cells){
+        const y=base+q.y;
+        if(!room(c.x,y,c.z))return null;
+        rows.push([c.x,y,c.z,twRotateCell(q,spec.r)]);
+      }
+      return {y:base*EDGE,rows};
+    }
+
+    let low=Infinity;
+    for(const [x,z] of spec.sites){
+      const y=this.floor(x,z,spec.cap)+1;
+      if(!room(x,y,z))continue;
+      const q=spec.goods[rows.length];
+      if(!q)break;
+      low=Math.min(low,y);
+      rows.push([x,y,z,twRotateCell(q,spec.r)]);
+      if(rows.length===spec.goods.length)return {y:low*EDGE,rows};
+    }
+    return null;
+  }
+
+  commit(v,rows){
+    const w=this.w;
+    // The plan was validated against live columns in this same tick.
+    // Adding solids only closes fluid paths; don't queue every empty neighbor
+    // of an off-screen wreck. Mining later wakes the ordinary solver.
+    w.twStamping=true;
+    try{
+      for(const [x,y,z,q] of rows){
+        saveOK(w.setBlock(x,y,z,q.id,true,q.bow??null,q.bed??null,
+          q.cannon??null,null,q.ladder??null),"A validated wreck landing changed.");
+        const e=w.blockEdit(x,y,z);
+        e.twFixed=true;
+        if(q.id===B.CHEST)e.storage=copyChest(q.storage);
+        if(cubeBody(q.id))twForgetCoveredWater(w,x,y,z);
+        this.s.ordnance.cold.delete(key2(section(x),section(z)));
+      }
+    }finally{
+      w.twStamping=false;
+    }
+    this.bodies.delete(v.twId);
+    this.dropMesh(v);
+  }
+
+  step(dt){
+    if(MP.role==="guest"||!this.bodies.size)return;
+    for(const v of this.bodies.values())if(v.plan&&v.y>v.plan.y)
+      v.y=Math.max(v.plan.y,v.y-TW_SINK_SPEED*dt);
+
+    this.acc+=dt;
+    if(this.acc+EPS<TW_WORK)return;
+    this.acc=Math.max(0,this.acc-TW_WORK);
+
+    if(!this.job){
+      const v=[...this.bodies.values()].find(b=>
+        this.w.clock>=b.retryAt&&(!b.plan||b.y<=b.plan.y+EPS));
+      if(!v)return;
+      this.job={v,spec:twSpec(v)};
+    }
+    const {v,spec}=this.job;
+    for(const k of spec.keys)if(!this.w.cols.has(k))return;
+    this.job=null;
+    const plan=this.plan(v,spec);
+    if(!plan){
+      v.plan=null;v.attempt++;v.retryAt=this.w.clock+.20;
+      // Let other waiting wrecks go first if this site has an obstruction.
+      this.bodies.delete(v.twId);this.bodies.set(v.twId,v);
+      return;
+    }
+    v.plan={y:plan.y};
+    if(v.y<=plan.y+EPS)this.commit(v,plan.rows);
+  }
+
+  snapshot(budget){
+    chargeSave(budget,this.bodies.size);
+    for(const v of this.bodies.values()){
+      chargeSave(budget,v.cells.size);
+      for(const q of v.list)if(q.storage)chargeSave(budget,CHEST_SLOTS);
+    }
+    return {version:1,nextId:this.nextId,bodies:[...this.bodies.values()].map(twBodyRow)};
+  }
+
+  restore(data){
+    this.nextId=data.nextId;this.bodies=data.bodies;this.job=null;
+  }
+
+  network(known,full,baseline){
+    const rows=[];
+    for(const [id,v] of this.bodies)
+      rows.push([id,v.y,!baseline&&(full||!known.has(id))?twBodyRow(v):null]);
+    known.clear();
+    for(const id of this.bodies.keys())known.add(id);
+    return rows;
+  }
+
+  applyNetwork(rows){
+    saveOK(Array.isArray(rows)&&rows.length<=SAVE_ENTRIES,"Invalid debris update.");
+    const old=this.bodies,next=new Map(),budget={left:SAVE_ENTRIES};
+    chargeSave(budget,rows.length);
+    for(const row of rows){
+      saveOK(Array.isArray(row)&&row.length===3&&
+        saveInt(row[0],1,Number.MAX_SAFE_INTEGER-2)&&!next.has(row[0])&&
+        saveNum(row[1],-SAVE_COORD,SAVE_COORD),"Invalid debris pose.");
+      const [id,y,record]=row;
+      let v=old.get(id);
+      if(record!==null){
+        if(v)this.dropMesh(v);
+        v=twReadBody(record,budget);
+      }
+      saveOK(v&&v.twId===id,"Missing debris geometry.");
+      v.y=y;next.set(id,v);old.delete(id);
+    }
+    for(const v of old.values())this.dropMesh(v);
+    this.bodies=next;this.job=null;
+  }
+}
+
+function twBreakShip(ordnance,v,doomed){
+  const s=ordnance.sim,w=s.w,fleet=s.fleet,helm=v.primaryHelm;
+  const actors=mpActors(w,s);
+  for(const a of actors)if(a.rest?.hit.ship===v)
+    avCancelRest(a,"The ship was damaged. You wake up.");
+
+  for(const k of doomed)v.cells.delete(k);
+
+  const parts=gunComponents(v.cells);
+  const viable=a=>a.some(q=>q.id!==B.HELM&&watertight(q.id));
+  const hasHelm=a=>a.some(q=>key3(q.x,q.y,q.z)===helm);
+  const keep=v.wreck?null:helm
+    ? parts.find(a=>viable(a)&&hasHelm(a))
+    : parts.filter(viable).sort((a,b)=>b.length-a.length)[0];
+
+  if(!keep){
+    const destroyed=!!helm&&!v.cells.has(helm);
+    s.debris.wreck(v,destroyed?"helm destroyed":"hull disabled",destroyed);
+    return;
+  }
+
+  s.debris.add(v,parts.filter(a=>a!==keep).flat());
+  v.cells=new Map(keep.map(q=>[key3(q.x,q.y,q.z),q]));
+  v.refresh();
+
+  for(const a of actors){
+    const p=a.p;
+    if(p.driver===v&&!gunStation(a,v)){
+      gunLeave(a,true);a.say("The steering station was damaged.");
+    }
+    if(a.climb?.ship===v){
+      const q=a.climb;
+      if(!ladderHere(v,q.x,q.y,q.z,q.face))dropGrip(a);
+    }
+    if(p.rider===v&&!p.driver&&!a.climb){
+      p.rider=fleet.overlap(p.x,p.y-.023,p.z,RADIUS,BODY)||null;
+      p.ground=!!p.rider;
+    }
+  }
+  for(const e of s.wild.entities.values())if(e.ship===v&&
+      !cubeBody(v.id(voxel(e.x),voxel(e.y-.026),voxel(e.z)))){
+    const p=wcWorldPoint(e);
+    e.yaw=e.dir=wcAngle(e.yaw+v.yaw);
+    e.ship=null;[e.x,e.y,e.z]=p;e.home=p.slice();
+    e.bed=null;e.arc=null;e.vy=0;e.timer=0;e.mode="fall";
+    s.wild.clearRoute(e);wcSnap(e);
+  }
+}
+
+function twRenderDebris(r,s,cam,ox,oz,distance,add){
+  for(const v of s.debris.bodies.values()){
+    const radius=v.radius;
+    if(Math.hypot(v.x-cam.x,v.z-cam.z)>distance+radius)continue;
+    if(!v.twMesh){
+      v.twMesh=[];v.twGlass=[];
+      const solid=(data,n)=>{if(n)v.twMesh.push(r.upload(null,data,n,false));};
+      const glass=(data,n)=>{if(n)v.twGlass.push(r.upload(null,data,n,false,true));};
+      const d=r.mesher.ship(v,solid,glass);
+      solid(d.s,d.si);glass(d.g,d.gi);
+    }
+    const p=v.world(...v.min.map(a=>a*EDGE));
+    const addMesh=(m,pane)=>add(m,p[0]-ox,p[1],p[2]-oz,
+      v.x-ox-radius,p[1],v.z-oz-radius,
+      v.x-ox+radius,v.y+(v.max[1]+1)*EDGE,v.z-oz+radius,
+      false,!pane,v.c,v.s,false,!pane,pane);
+    for(const m of v.twMesh)addMesh(m,false);
+    for(const m of v.twGlass)addMesh(m,true);
+  }
+}
+
+if(new URLSearchParams(location.search).get("pirateDebug")==="1"){
+  const panel=document.createElement("pre");
+  panel.className="chip";
+  panel.style.cssText="position:absolute;top:72px;left:12px;white-space:pre-wrap";
+  $("hud").append(panel);
+  const prev=hud;
+  let next=0;
+  hud=function(now,hit,pose){
+    prev(now,hit,pose);
+    if(now<next||!sim)return;
+    next=now+250;
+    if(MP.role==="guest"){panel.textContent="Pirate diagnostics run on the host.";return;}
+    const n=sim.naval,d=n.raidDebug,v=n.encounter,p=sim.p;
+    const vID=v?(v.mpId||"live"):"none";
+    panel.textContent=[
+      `Raid: ${d.gate} · active ${vID} · spawned this session ${d.spawned}`,
+      `Last end: ${d.lastEnd} · cooldown ${n.cooldown.toFixed(1)} · attempt in ${n.roll.toFixed(1)}`,
+      `Home distance ${n.distance(p.x,p.z).toFixed(0)} · fleet ${sim.fleet.ships.length}/${MAX_SHIPS}`,
+      `Sinking batches ${sim.debris.bodies.size} · last site rejections: `+
+        (Object.entries(d.rejects).map(([k,v])=>`${k}=${v}`).join(", ")||"none")
+    ].join("\n");
+  };
+}
+
+// Flat-ocean regression: real spawn validation, helm removal through the
+// damage handler, the debris planner, terrain commit, and save codec.
+// The artificial clock skips waits; this does not alter a playable session.
+async function twStress(rounds){
+  const w=new World("wreckage-regression"),f=new Fluid(w),fleet=new Fleet(w);
+  const rock=new Array(LEVELS),water=new Array(LEVELS),g=40;
+  for(let y=0;y<voxel(SEA);y++){
+    const dest=y<g?rock:water,k=y>>4,i=(y&15)*256;
+    (dest[k]??=new Uint8Array(4096)).fill(y<g?B.STONE:8,i,i+256);
+  }
+  w.gen.profile=()=>({b:OCEAN,w:SEA8,g});
+  w.gen.column=(cx,cz)=>({cx,cz,b:rock.map(a=>a.slice()),w:water.map(a=>a.slice()),
+    g:new Uint16Array(256).fill(g),top:new Uint16Array(256).fill(SEA8),
+    res:new Uint8Array(256).fill(1),fx:new Int8Array(256),fz:new Int8Array(256),
+    ripples:new Map()});
+  const s=new Simulation(w,f,fleet),n=s.naval;
+  w.mpActors=[s];n.at=()=>null;
+  const raft=new Ship(1000,SEA,0,new Map([["0,0,0",{x:0,y:0,z:0,id:B.PLANK}]]),HALF,HALF);
+  fleet.ships.push(raft);
+  const game={world:w,fluid:f,fleet,sim:s,settings:{viewDistance:64},resumeCurrents:new Map()};
+  for(let i=0;i<rounds;i++){
+    raft.x=s.p.x=1000+i*240;
+    Object.assign(s.p,{y:SEA+.5,z:0,rider:raft,driver:null,seat:null});
+    w.clock+=130;n.encounters(130);
+    const enemy=n.encounter;
+    saveOK(enemy&&enemy.nvPirate&&enemy.primaryHelm,`No pirate on cycle ${i+1}.`);
+    if(i===0){
+      const storage=emptyChest();
+      storage[0]={id:B.IRON,count:17};
+      enemy.cells.set("5,3,16",{x:5,y:3,z:16,id:B.CHEST,storage});
+    }
+    s.ordnance.breakShip(enemy,new Set([enemy.primaryHelm]));
+    saveOK(!n.encounter&&fleet.ships.length===1&&s.debris.bodies.size===1,
+      `Defeat did not hand off wreckage on cycle ${i+1}.`);
+    if(i===0){
+      const saved=decodeGame(encodeGame(game).text);
+      saveOK(saved.debris.bodies.size===1,"Mid-sink save lost the wreck.");
+      s.debris.restore(saved.debris);
+    }
+    for(let tick=0;tick<220&&s.debris.bodies.size;tick++){
+      for(const k of s.debris.pins())w.load(...k.split(",").map(Number));
+      w.clock+=.1;s.debris.step(.1);
+    }
+    saveOK(!s.debris.bodies.size,`Wreck did not land on cycle ${i+1}.`);
+    w.cols.clear();
+    if(i%8===0){
+      status(`Wreck regression: ${i+1}/${rounds} raids settled…`);
+      await new Promise(resolve=>setTimeout(resolve,0));
+    }
+  }
+  const packed=encodeGame(game),saved=decodeGame(packed.text);
+  let cells=0,cargo=false;
+  for(const p of saved.solids.values())for(const e of p.values())if(e.twFixed){
+    cells++;
+    cargo||=!!e.storage?.some(q=>q?.id===B.IRON&&q.count===17);
+  }
+  saveOK(cells>=rounds*700&&cargo&&saved.ships.length===1&&
+    !saved.naval.pirate&&!saved.debris.bodies.size,
+    "Final save lost wreck material, cargo, or fleet cleanup.");
+  status(`PASS: ${rounds} helm defeats, ${cells} fixed wreck cells, `+
+    `${(packed.blob.size/1048576).toFixed(2)} MiB round-trip save.`);
+}
+
+const twTestArg=new URLSearchParams(location.search).get("wreckTest");
+if(twTestArg!==null){
+  const count=clamp(Math.trunc(Number(twTestArg))||10,1,1000);
+  status(`Starting ${count}-raid wreck regression…`);
+  void twStress(count).catch(e=>{console.error(e);status("FAIL: "+e.message);});
+  return;
 }
 
 try {
