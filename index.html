@@ -250,6 +250,7 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
       Ladder: mount on a side face; walk into it to climb. <kbd>C</kbd> descends.<br>
       Torch: select to hold. The flame goes out under water and relights when dry.<br>
       Compass: select it and look down to read the dial and chart coordinates.<br>
+      Water Pump: select it and hold left click on water to collect it. Shift-click still collects once.<br>
       Copper Lanterns travel with boats. Moor before placing or collecting fittings.<br>
       Wheel or <kbd>Q</kbd>/<kbd>R</kbd> select &nbsp; <kbd>E</kbd> craft (live) &nbsp; <kbd>F</kbd> use helm/chest/bed<br>
       <kbd>V</kbd> switch view &nbsp; <kbd>T</kbd> advance time &nbsp; <kbd>Esc</kbd> menu<br>
@@ -376,6 +377,7 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
 const $ = id => document.getElementById(id);
 const canvas = $("scene");
 const DEFAULT_SEED = "Timeline", GENERATOR_VERSION = 4, LEGACY_GENERATOR = 3;
+// tidelands-patch: grounded-pets-water-pump-v1 sha256=58001d440b89c7028d24b2e33df9d145a5c8640990bee80f18b2a78c9d648454
 // tidelands-patch: four-sided-fire-beds-landmarks-stacks-v1 a081a98b5719cf84e8b1708ef70e85051402c45be266885bcef4c4dd52d1a651
 // tidelands-patch: distant-vegetation-and-directed-helm-v2
 // tidelands-patch: cabin-lod-and-saves-v1
@@ -2313,12 +2315,13 @@ class Simulation {
       if(action==="spaceUp"){this.ordnance.release();continue;}
       if(action==="jump") jump=true;
       else if(action==="time") this.phase=(this.phase+2/24)%1;
-      else if(action==="next") this.inv.next(1);
-      else if(action==="prev") this.inv.next(-1);
+      else if(action==="next"){wpResetActor(this);this.inv.next(1);}
+      else if(action==="prev"){wpResetActor(this);this.inv.next(-1);}
       else this.edit(action);
     }
     this.actions.length=0;
     this.runUi();
+    wpStep(this,keys);
     this.fluid.focus(p);
     this.fluidTime+=dt; this.boatTime+=dt;
     if(this.fluidTime+EPS>=1/12) {
@@ -2338,6 +2341,7 @@ class Simulation {
 
 // Inventory-only IDs deliberately live outside the Uint8 solid palette.
 const WATER_ITEM=256, FISH_ITEM=257, TORCH_ITEM=260, COMPASS_ITEM=261;
+const WATER_PUMP_ITEM=270, WP_HELD="WaterPumpHeld", WP_TAP="waterPumpTap";
 const FISH_NAMES=["Coral Banded Fish","Turquoise Reef Fish","Blue-and-Gold Fish","Yellowfin Tuna","Bluefin Tuna"];
 
 // Wildlife inventory IDs are not voxel material IDs.
@@ -2356,7 +2360,7 @@ const WC_ITEMS=new Map([
   [WC_CRAB_ITEM,"Crab"]
 ]);
 
-const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1";
+const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1";
 
 function wcShoulder(inv){
   return WC_BIRD_ITEMS.findIndex(
@@ -2365,7 +2369,7 @@ function wcShoulder(inv){
 }
 
 const FISH_COLORS=[[255,112,31],[26,210,183],[42,102,244]];
-const ITEM_TYPE_COUNT=blocks.length-1+3+FISH_NAMES.length+WC_ITEMS.size;
+const ITEM_TYPE_COUNT=blocks.length-1+4+FISH_NAMES.length+WC_ITEMS.size;
 const VIEW_DISTANCES=Object.freeze([48,64,96,160]);
 const VIEW_PREF="pirate-tidelands-view-distance-v1";
 
@@ -2380,11 +2384,12 @@ function isFishItem(id) {
 function isItem(id) {
   return Number.isSafeInteger(id)&&
     ((id>0&&id<blocks.length)||id===WATER_ITEM||id===TORCH_ITEM||
-      id===COMPASS_ITEM||isFishItem(id)||WC_ITEMS.has(id));
+      id===COMPASS_ITEM||id===WATER_PUMP_ITEM||isFishItem(id)||WC_ITEMS.has(id));
 }
 function itemName(id) {
   if(WC_ITEMS.has(id))return WC_ITEMS.get(id);
   if(id===COMPASS_ITEM)return "Compass";
+  if(id===WATER_PUMP_ITEM)return "Water Pump";
   return id===TORCH_ITEM?"Torch":id===WATER_ITEM?"Water":isFishItem(id)?FISH_NAMES[WC_FIDS.indexOf(id)]:
     blocks[id]?.name||"Unknown item";
 }
@@ -2403,7 +2408,8 @@ function itemPixels(id) {
     out=new Uint8ClampedArray(TILE*TILE*4);
     for(let y=0;y<TILE;y++) for(let x=0;x<TILE;x++) {
       let rgb=null;
-      if(id>=262){
+      if(id===WATER_PUMP_ITEM)rgb=wpPixel(x,y);
+      else if(id>=262){
         rgb=wcPixel(id,x,y);
       }else if(id===COMPASS_ITEM) {
         const r=Math.hypot(x-3.5,y-3.5);
@@ -4808,6 +4814,10 @@ class Renderer {
       return a;
     });
     wcRender(this,sim,actors,figures,cam,ox,oz,distance);
+    for(let i=0;i<figures.length;i++){
+      const prop=wpPacket(this,actors[i],figures[i],ox,oz,sim.w.clock);
+      if(prop)actors.push(prop);
+    }
     const water=sim.fleet.playSurface(cam.x,cam.y,cam.z);
     const under=water&&water.y>cam.y+.013?1:0;
     this.clouds.prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under);
@@ -5207,7 +5217,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=12;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=13;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -5230,6 +5240,7 @@ function saveMaterialMax(version){
 }
 function saveItemOK(id,version){
   if(!isItem(id))return false;
+  if(id===WATER_PUMP_ITEM)return version>=13;
   if(id>=262)return version>=11;
   if(id===COMPASS_ITEM)return version>=10;
   if(id===TORCH_ITEM)return version>=9;
@@ -5433,7 +5444,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,6,7,8,9,10,11,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
@@ -5909,6 +5920,7 @@ const RECIPES=[
   [B.GLASS,1,[B.SAND,B.SAND,0,0]],
   [B.RED_GLASS,1,[B.RED_SAND,B.RED_SAND,0,0]],
   [COMPASS_ITEM,1,[B.MAGNETITE,B.MAGNETITE,B.IRON,B.GLASS]],
+  [WATER_PUMP_ITEM,1,[B.MAGNETITE,B.COPPER,B.IRON,B.RED_GLASS]],
   [B.LADDER,4,["plank",0,"plank",0]]
 ];
 function matchCraft(ids){
@@ -6389,6 +6401,7 @@ class FireLights {
 // Playable pirates. Coordinates below are WORLD units, not half-unit voxels.
 // In bind pose: +Y is up, -Z is the face, and the soles are at Y=0.
 const AV_CENTER=.87, AV_BONES=6, AV_COLORS=13;
+const PC_BONES=15;
 const AV_PREF="pirate-tidelands-character-v1";
 const AV_HAIR=[
   ["Soft black","#292421"],["Dark brown","#493124"],["Chestnut","#714b32"],
@@ -6511,6 +6524,15 @@ function avMesh(sex){
       for(let j=0;j<12;j+=3)p.push([x+(a[j]-.5)*w,y+(a[j+1]-.5)*h,z+(a[j+2]-.5)*l]);
       flat(b,k,...p,ADJ[f]);
     }
+  }
+
+  if(sex===PC_OPEN||sex===PC_CLOSED){
+    wcGeometry(WC_CAT,loft,oval,box,true,sex===PC_CLOSED);
+    return new Float32Array(out);
+  }
+  if(sex==="water-pump"){
+    wpMesh(loft,box);
+    return new Float32Array(out);
   }
 
   // Rigid joints: 0 trunk, 1 head, 2/3 arms, 4/5 legs.
@@ -6655,6 +6677,8 @@ function avArm(f,side){
   const pitch=lerp(-w*.64+f.helm*.88+f.swim*(.72+side*f.stroke*.57),
     1.64+side*(f.climbGait||0)*.59,climb);
   const roll=lerp(side*(.032+f.swim*.20),side*.12,climb);
+  if(side===1&&f.waterPump)
+    return [lerp(1.49+f.head*1.85,.97,climb),lerp(.095,.40,climb)];
   if(side===1&&f.compass){
     const down=clamp(-f.head/.23,0,1);
     return [lerp(1.32-.16*down,.85,climb),lerp(.26,.44,climb)];
@@ -6689,6 +6713,7 @@ function avFigure(s){
   const f=avBaseFigure(s),q=s.climb,a=s.av;
   f.climb=0;f.climbGait=0;f.torch=0;
   f.parrot=wcShoulder(s.inv);
+  f.waterPump=wpEquipped(s)?(s.wpActiveUntil>s.w.clock?2:1):0;
   f.compass=!s.rest&&s.inv?.selected===COMPASS_ITEM&&s.inv.counts.get(COMPASS_ITEM)>0;
   if(q&&!s.rest&&!s.p.driver){
     const [nx,nz]=ladderNormal(q),p=s.p;
@@ -6708,7 +6733,7 @@ const AV_VS=`#version 300 es
 layout(location=0) in vec3 aP;
 layout(location=1) in vec3 aN;
 layout(location=2) in vec2 aTag;
-uniform mat4 uVP,uBones[6];
+uniform mat4 uVP,uBones[${PC_BONES}];
 uniform vec3 uPaint[13];
 out vec3 vP,vN,vC;
 void main(){
@@ -6828,8 +6853,8 @@ function avWorldFigures(s,localPose){
 
 // Metadata computed ONCE per mesh upload. First-person ranges use the same
 // VBO; no second headless mesh and no global visibility changes.
-function avDescribeMesh(data){
-  const boxes=Array.from({length:AV_BONES},
+function avDescribeMesh(data,boneCount=AV_BONES){
+  const boxes=Array.from({length:boneCount},
     ()=>[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity]);
   const bodyRanges=[],armRanges=[];
   const n=data.length/8;
@@ -6939,14 +6964,15 @@ class AvatarDraw{
   }
   mesh(sex){
     if(this.meshes.has(sex))return this.meshes.get(sex);
-    const g=this.g,data=avMesh(sex),vao=g.createVertexArray(),buf=g.createBuffer();
+    const pet=pcAsset(sex);
+    const g=this.g,data=pet?.data??avMesh(sex),vao=g.createVertexArray(),buf=g.createBuffer();
     g.bindVertexArray(vao);g.bindBuffer(g.ARRAY_BUFFER,buf);
     g.bufferData(g.ARRAY_BUFFER,data,g.STATIC_DRAW);
     for(const [i,n,offset] of [[0,3,0],[1,3,12],[2,2,24]]){
       g.enableVertexAttribArray(i);g.vertexAttribPointer(i,n,g.FLOAT,false,32,offset);
     }
     g.bindVertexArray(null);
-    const m={vao,buf,n:data.length/8,...avDescribeMesh(data)};
+    const m={vao,buf,n:data.length/8,...(pet?.meta??avDescribeMesh(data))};
     this.meshes.set(sex,m);return m;
   }
   packet(look,f,ox,oz){
@@ -8201,6 +8227,7 @@ function wcCell(x,z){
 
 function wcSnap(e){
   if(e.k===WC_CAT&&e.placed){
+    pcSnap(e);
     e.nvPrevStep=e.nvStep??0;
   }
 
@@ -8222,6 +8249,10 @@ function wcDisplay(e,alpha){
   return {
     x:p[0],y:p[1],z:p[2],
 
+    pc:e.k===WC_CAT&&e.placed?[
+      lerp(e.pcPrevSit,e.pcSit,alpha),lerp(e.pcPrevSleep,e.pcSleep,alpha)
+    ]:null,
+
     nvStride:e.k===WC_CAT&&e.placed?
       wcDeltaAngle(
         e.nvPrevStep??e.nvStep??0,
@@ -8230,7 +8261,7 @@ function wcDisplay(e,alpha){
       ):undefined,
 
     nvPace:e.k===WC_CAT&&e.placed?
-      clamp((e.nvSpeed||0)/.68,0,1.05):
+      clamp(lerp(e.pcPrevSpeed??0,e.nvSpeed??0,alpha)/.68,0,1.05):
       undefined,
 
     yaw:wcDeltaAngle(e.pyaw,e.yaw,alpha)+(e.ship?.yaw||0),
@@ -8419,7 +8450,7 @@ function wcPixel(id,x,y){
 // Bind direction is -Z.
 // ========================================================================
 
-function wcGeometry(kind,loft,oval,box){
+function wcGeometry(kind,loft,oval,box,pet=false,eyesClosed=false){
   if(kind===WC_MER){
     // Tail replaces the entire female lower body.
     loft(0,5,[
@@ -8484,14 +8515,14 @@ function wcGeometry(kind,loft,oval,box){
   if(kind===WC_CAT){
     // Body, chest, rump and belly.
     oval(0,0,0,.354,.006,.149,.156,.322,8,14);
-    oval(0,6,0,.362,.187,.152,.155,.161,7,12);
+    oval(pet?2:0,6,0,.362,.187,.152,.155,.161,7,12);
     oval(0,1,0,.309,-.175,.126,.139,.144,7,12);
     oval(0,1,0,.256,-.012,.112,.072,.229,6,12);
     oval(0,0,0,.425,-.203,.134,.137,.139,7,12);
 
     // Short bobbed tail.
-    oval(0,0,0,.407,.331,.050,.058,.083,6,9);
-    oval(0,3,0,.431,.395,.046,.048,.047,5,9);
+    oval(pet?2:0,0,0,.407,.331,.050,.058,.083,6,9);
+    oval(pet?2:0,3,0,.431,.395,.046,.048,.047,5,9);
 
     // Head and cheeks.
     oval(1,0,0,.485,-.311,.153,.138,.137,9,15);
@@ -8520,12 +8551,14 @@ function wcGeometry(kind,loft,oval,box){
         .021,.030,.009,5,7);
 
       // Eyes.
-      oval(1,4,side*.065,.509,-.425,
-        .030,.023,.013,5,9);
-      oval(1,3,side*.065,.508,-.438,
-        .009,.019,.005,5,8);
-      oval(1,7,side*.068,.516,-.443,
-        .004,.005,.003,4,6);
+      if(eyesClosed){
+        oval(1,3,side*.065,.503,-.432,.027,.005,.008,5,10);
+        oval(1,2,side*.081,.506,-.430,.012,.005,.006,4,8);
+      }else{
+        oval(1,4,side*.065,.509,-.425,.030,.023,.013,5,9);
+        oval(1,3,side*.065,.508,-.438,.009,.019,.005,5,8);
+        oval(1,7,side*.068,.516,-.443,.004,.005,.003,4,6);
+      }
 
       // Dark facial lines.
       oval(1,2,side*.105,.533,-.401,
@@ -8538,16 +8571,17 @@ function wcGeometry(kind,loft,oval,box){
         const z=-.184+j*.061;
         const y=.385+.038*Math.sin(j*2.1);
         const width=.141-.025*Math.abs(z);
-        oval(0,2,side*width,y,z,
+        const part=pet&&z>.14?2:0;
+        oval(part,2,side*width,y,z,
           .013,.019,.024,4,7);
 
         if(j%2===0){
-          oval(0,2,side*.136,y-.078,z+.021,
+          oval(part,2,side*.136,y-.078,z+.021,
             .012,.013,.016,4,7);
         }
       }
 
-      for(let j=0;j<2;j++){
+      if(!pet)for(let j=0;j<2;j++){
         const bone=(side<0?2:3)+j*2;
         const x=side*.097;
         const z=j?.190:-.181;
@@ -8568,6 +8602,7 @@ function wcGeometry(kind,loft,oval,box){
           .045,.010,.050,4,8);
       }
     }
+    if(pet)pcLegMesh(loft,oval);
     return;
   }
 
@@ -8742,6 +8777,7 @@ function wcGeometry(kind,loft,oval,box){
 
 function wcPacket(renderer,kind,skin,id,p,mode,time,phase,ox,oz,
                   mount=null,scale=1){
+  if(kind===WC_CAT&&p?.pc)return pcPacket(renderer,skin,id,p,mode,time,phase,ox,oz);
   const t=time+phase;
   const bones=new Float32Array(16*AV_BONES);
 
@@ -9086,7 +9122,7 @@ function wcTarget(s,cam,limit){
       dims=[.31,.20,.39,-.012];
     }
 
-    const h=wcTestBox(cam,p,...dims,limit);
+    const h=p.pc?pcPick(cam,p,e.mode,s.w.clock,e.phase,limit):wcTestBox(cam,p,...dims,limit);
 
     if(h){
       best={
@@ -9150,6 +9186,7 @@ function wcPack(e,shipID,full){
       e.nvStep??0,
       e.nvSpeed??0
     );
+    if(!full)row.push(e.pcSit??+(e.mode==="sit"),e.pcSleep??+(e.mode==="sleep"));
   }
 
   return row;
@@ -9159,7 +9196,7 @@ function wcReadRow(row,resolve,full){
   saveOK(
     Array.isArray(row)&&(
       row.length===(full?21:12)||
-      row.length===(full?23:14)
+      row.length===(full?23:14)||(!full&&row.length===16)
     ),
     "Invalid wildlife record."
   );
@@ -9239,7 +9276,7 @@ function wcReadRow(row,resolve,full){
 
   const ordinary=full?21:12;
 
-  if(row.length===ordinary+2){
+  if(row.length===ordinary+2||(!full&&row.length===16)){
 
     saveOK(
       k===WC_CAT&&placed&&
@@ -9257,6 +9294,12 @@ function wcReadRow(row,resolve,full){
     e.nvSpeed=0;
   }
 
+  if(!full&&row.length===16){
+    saveOK(k===WC_CAT&&placed&&saveNum(row[14],0,1)&&
+      saveNum(row[15],0,1)&&row[14]+row[15]<=1+EPS,
+      "Invalid pet bobcat pose.");
+    e.pcSit=row[14];e.pcSleep=row[15];
+  }
   return wcSnap(e);
 }
 
@@ -9415,6 +9458,7 @@ class WCWorld{
 
   clearRoute(e){
     e.route=[];
+    if(e.k===WC_CAT&&e.placed)e.pcLay=null;
     e.task="";
     e.goal=null;
   }
@@ -9767,7 +9811,7 @@ class WCWorld{
     for(const q of this.active){
       if(q===e||q.k!==WC_CAT||q.ship!==e.ship||
          !q.bed||
-         (q.mode!=="sleep"&&q.task!=="nap"))continue;
+         (q.mode!=="sleep"&&q.task!=="nap"&&!q.pcLay?.bed))continue;
 
       if(q.bed[0]===x&&q.bed[1]===y&&q.bed[2]===z)
         return true;
@@ -10132,7 +10176,9 @@ class WCWorld{
 
   groundBrain(e){
     if(e.k===WC_CAT&&e.placed){
-      return nvPetBrain(this,e);
+      nvPetBrain(this,e);
+      pcAdvance(e);
+      return;
     }
 
     const cat=e.k===WC_CAT;
@@ -10846,6 +10892,7 @@ class WCWorld{
 
     if(e.arc){
       this.advanceArc(e);
+      if(e.k===WC_CAT&&e.placed)pcReset(e);
       return;
     }
 
@@ -11023,6 +11070,9 @@ class WCWorld{
 
         if(e.k===WC_CAT&&e.placed){
           e.nvPrevStep=previous.nvStep??0;
+          e.pcPrevSit=previous.pcSit??e.pcSit;
+          e.pcPrevSleep=previous.pcSleep??e.pcSleep;
+          e.pcPrevSpeed=previous.nvSpeed??0;
         }
       }
 
@@ -11095,6 +11145,7 @@ function controls() {
 function setMode(next) {
   if(chatOpen)closeChat(false,false);
   const old=mode;mode=next;keys.clear();drag=null;wheelAt=0;
+  wpCancelPlay();
   if(old==="menu"||mode==="menu")acc=0;
   if(mode==="menu"){hideWork();$("recapture").hidden=true;tdAudio.cutWorld();}
   if(sim){sim.actions.length=0;sim.ordnance.cancel();}
@@ -11389,6 +11440,7 @@ $("seedForm").onsubmit=e=>{
 };
 document.addEventListener("pointerlockchange",()=>{
   if(!running)return;
+  if(document.pointerLockElement!==canvas)wpCancelPlay();
   if(document.pointerLockElement===canvas){
     playLockPending=false;
     if(busy||work||chatOpen||$("avDialog").open||$("mpDialog")?.open){expectedUnlock=true;document.exitPointerLock();}
@@ -11408,6 +11460,7 @@ let work=null,expectedUnlock=false;
 const workEl=$("workshop"),workGrid=$("workGrid"),workItems=$("workItems");
 function stopPlayInput(){
   keys.clear();
+  wpCancelPlay();
   tdAudio.stopFuse("local");
   if(drag&&canvas.hasPointerCapture?.(drag.id))canvas.releasePointerCapture(drag.id);
   drag=null;wheelAt=0;
@@ -11760,7 +11813,10 @@ window.addEventListener("keydown",e=>{
   e.preventDefault();
   if(e.repeat&&!keys.has(e.code))return;
   keys.add(e.code);
-  if(!e.repeat&&shortcuts[e.code])sim.queue(shortcuts[e.code]);
+  if(!e.repeat&&shortcuts[e.code]){
+    if(e.code==="KeyQ"||e.code==="KeyR")wpCancelPlay();
+    sim.queue(shortcuts[e.code]);
+  }
 });
 window.addEventListener("keyup",e=>{
   const held=keys.delete(e.code);
@@ -11777,13 +11833,16 @@ document.addEventListener("mousemove",e=>{if(mode==="lock"&&!work&&!chatOpen&&do
   sim.turn(e.movementX*.0024,-e.movementY*.0024);});
 document.addEventListener("mousedown",e=>{
   if(work||chatOpen||mode!=="lock"||document.pointerLockElement!==canvas||(e.button!==0&&e.button!==2))return;
-  e.preventDefault();sim.queue(e.button===0?(e.shiftKey?"collect":"primary"):e.shiftKey?"water":"place");
+  e.preventDefault();
+  if(e.button===0&&!e.shiftKey&&wpPress())return;
+  sim.queue(e.button===0?(e.shiftKey?"collect":"primary"):e.shiftKey?"water":"place");
 });
 canvas.addEventListener("pointerdown",e=>{
   if(chatOpen){e.preventDefault();return;}
   if(work||mode!=="drag")return;
   if(e.button===0) {
-    e.preventDefault();drag={id:e.pointerId,x:e.clientX,y:e.clientY,d:0};
+    e.preventDefault();drag={id:e.pointerId,x:e.clientX,y:e.clientY,d:0,
+      pump:!e.shiftKey&&wpPress()};
     canvas.setPointerCapture(e.pointerId);
   } else if(e.button===2){e.preventDefault();sim.queue(e.shiftKey?"water":"place");}
 });
@@ -11793,18 +11852,28 @@ canvas.addEventListener("pointermove",e=>{
   drag.x=e.clientX;drag.y=e.clientY;drag.d+=Math.abs(dx)+Math.abs(dy);
   if(drag.d>3)sim.turn(dx*.0041,-dy*.0041);
 });
+window.addEventListener("mouseup",e=>{if(e.button===0)wpRelease();},true);
 canvas.addEventListener("pointerup",e=>{
   if(!drag||e.pointerId!==drag.id)return;
-  if(!work&&!chatOpen&&mode==="drag"&&drag.d<=3&&e.button===0)sim.queue(e.shiftKey?"collect":"primary");
+  if(drag.pump)wpRelease();
+  else if(!work&&!chatOpen&&mode==="drag"&&drag.d<=3&&e.button===0)
+    sim.queue(e.shiftKey?"collect":"primary");
   drag=null;
 });
-canvas.addEventListener("pointercancel",()=>{drag=null;});
-canvas.addEventListener("lostpointercapture",()=>{drag=null;});
+function wpCancelDrag(e){
+  if(!drag||e.pointerId!==drag.id)return;
+  if(drag.pump)wpCancelPlay();
+  drag=null;
+}
+canvas.addEventListener("pointercancel",wpCancelDrag);
+canvas.addEventListener("lostpointercapture",wpCancelDrag);
 window.addEventListener("contextmenu",e=>{if(mode!=="menu"&&!work&&(!chatOpen||!chatEl.contains(e.target)))e.preventDefault();});
 window.addEventListener("wheel",e=>{
   if(mode==="menu"||work||chatOpen)return;
   e.preventDefault();const now=performance.now();
-  if(e.deltaY&&now>=wheelAt){wheelAt=now+68;sim.queue(e.deltaY>0?"next":"prev");}
+  if(e.deltaY&&now>=wheelAt){
+    wpCancelPlay();wheelAt=now+68;sim.queue(e.deltaY>0?"next":"prev");
+  }
 },{passive:false});
 
 function hotbar(){
@@ -11819,6 +11888,7 @@ function hotbar(){
     inv.selected===WC_CAT_ITEM?" · Right click on dry ground":
     inv.selected===WC_CRAB_ITEM?" · Right click on sand":
     WC_BIRD_ITEMS.includes(inv.selected)?" · Right click to perch":
+    inv.selected===WATER_PUMP_ITEM?" · Hold left click to pump":
     isHullPart(inv.selected)?" · Hull part":""}`;
   const start=stock.length>9?clamp(sel-4,0,stock.length-9):0;
   for(const [id,n] of stock.slice(start,start+9)){
@@ -11847,7 +11917,7 @@ function hud(now,hit,pose=null) {
       " · Left click to collect":" · Left click to catch"):
     hit.fish?
     itemName(hit.id)+" · Left click to collect":hit.water?
-    `Water · ${itemCount(WATER_ITEM,hit.water)} block · Left click to collect`:
+    `Water · ${itemCount(WATER_ITEM,hit.water)} block · ${wpAiming(sim)?"Hold left click to pump":"Left click to collect"}`:
     blocks[hit.id].name+(hit.id===B.CHEST?(hit.ship&&!hit.ship.moored?" · L to moor":" · F to open"):
     hit.id===B.BED?" · click / F to rest · Shift-click to collect":
     hit.id===B.LADDER?" · Walk into it to climb · C down":hit.ship?hit.id===B.HELM?
@@ -11949,9 +12019,9 @@ function avPreviewFrame(){
 // tidelands-patch: compass-and-chat-v1 sha256=31c4b93eaca56538e5428260caec9d8a0d3802144e756322362c9907040bdcc1
 const MP_BUILD="tidelands-four-player-compass-chat-audio-v1",MP_PROTOCOL=3,MP_EMPTY=new Set();
 const MP_TEXT_MAX=72*1024*1024,MP_PART=16000;
-const MP_KEYS=new Set(["KeyW","KeyA","KeyS","KeyD","KeyC","Space","ShiftLeft","ShiftRight"]);
+const MP_KEYS=new Set(["KeyW","KeyA","KeyS","KeyD","KeyC","Space","ShiftLeft","ShiftRight",WP_HELD]);
 const MP_ACTIONS=new Set(["primary","collect","place","water","helm","launch",
-  "next","prev","spaceDown","spaceUp","jump"]);
+  "next","prev","spaceDown","spaceUp","jump",WP_TAP]);
 const mpClone=x=>JSON.parse(JSON.stringify(x));
 const mpWrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
 const mpAngle=(a,b,t)=>a+mpWrap(b-a)*t;
@@ -12118,6 +12188,7 @@ function mpValidateFigure(q,ids){
     ["yaw","lean","gait","head","stroke","swim","helm"].every(k=>Number.isFinite(p[k]))&&
     saveNum(p.climb,0,1)&&saveNum(p.climbGait,-1,1)&&saveInt(p.torch,0,2)&&
     saveBool(p.compass)&&!(p.compass&&p.torch)&&
+    saveInt(p.waterPump,0,2)&&!(p.waterPump&&(p.torch||p.compass))&&
     saveInt(p.parrot,0,4)&&
     (p.parent===undefined||(ids.has(p.parent)&&vec(p.local)&&Number.isFinite(p.relativeYaw))),
     "Invalid player pose.");
@@ -12188,6 +12259,7 @@ const MP={
     this.pred=null;this.correction=null;
   },
   cutMovement(){
+    wpCancelPlay();
     this.unsent=[];this.history=[];this.moveAcc=0;
     this.pred=null;this.correction=null;this.cut=true;
   },
@@ -12446,6 +12518,7 @@ const MP={
     l.moves=[];l.started=false;
     const a=l.actor;
     if(a){
+      wpResetActor(a);
       a.mpKeys=MP_EMPTY;a.actions.length=0;a.ordnance.cancel();
     }
   },
@@ -12915,6 +12988,7 @@ const MP={
     sim.mpViewSerial=mine.viewSerial||0;
     sim.look=avCopy(this.localLook||mine.look);
     if(sim.mpInventoryRevision!==mine.inventory.rev||initial){
+      if(keys.has(WP_HELD)&&mine.inventory.selected!==WATER_PUMP_ITEM)wpCancelPlay();
       sim.inv.counts=new Map(mine.inventory.counts);sim.inv.selected=mine.inventory.selected;
       sim.inv.rev++;sim.mpInventoryRevision=mine.inventory.rev;
     }
@@ -12926,7 +13000,7 @@ const MP={
     sim.stepLagVelocity=mine.stepLagVelocity;
     const hadRest=!!sim.rest;
     sim.rest=mpUnpackRest(mine.rest,ids);
-    if(hadRest!==!!sim.rest)sim.av.boom=null;
+    if(hadRest!==!!sim.rest){sim.av.boom=null;if(sim.rest)wpCancelPlay();}
     const charge=mine.charge;
     sim.ordnance.charge=charge&&ids.has(charge.ship)?
       {v:ids.get(charge.ship),helm:charge.helm,t:charge.t}:null;
@@ -13134,6 +13208,7 @@ const MP={
         p[k]=lerp(xp[k],yp[k],f);
       p.torch=f<1?xp.torch:yp.torch;
       p.compass=f<1?xp.compass:yp.compass;
+      p.waterPump=f<1?xp.waterPump:yp.waterPump;
       p.parrot=yp.parrot;
       p.yaw=mpAngle(xp.yaw,yp.yaw,f);
       p.p=xp.p.map((n,i)=>lerp(n,yp.p[i],f));
@@ -13180,6 +13255,7 @@ const MP={
         this.selfPose=mpFigure(pred);
         this.selfPose.torch=own.pose.torch;
         this.selfPose.compass=own.pose.compass;
+        this.selfPose.waterPump=own.pose.waterPump;
         this.selfPose.parrot=wcShoulder(sim.inv);
         this.selfPose.p[0]+=dx;this.selfPose.p[2]+=dz;
       }
@@ -13311,8 +13387,8 @@ function mpInputStep(s,dt,control){
       if(s.p.driver&&!s.p.driver.wreck)s.ordnance.begin();else jump=true;
     }else if(action==="spaceUp")s.ordnance.release();
     else if(action==="jump")jump=true;
-    else if(action==="next")s.inv.next(1);
-    else if(action==="prev")s.inv.next(-1);
+    else if(action==="next"){wpResetActor(s);s.inv.next(1);}
+    else if(action==="prev"){wpResetActor(s);s.inv.next(-1);}
     else s.edit(action);
     if(oldDriver!==s.p.driver||oldRest!==s.rest)s.mpViewSerial=(s.mpViewSerial||0)+1;
   }
@@ -13320,6 +13396,7 @@ function mpInputStep(s,dt,control){
     mpApplyAim(s,s.mpAim);mpRemoteUI(s);
   }
   s.runUi();
+  wpStep(s,control);
   return jump;
 }
 
@@ -13861,7 +13938,7 @@ fatal=function(e){
 const mpHud=hud;
 hud=function(now,hit,pose=null){
   mpHud(now,hit,pose);
-  if(hit?.ship?.wreck)
+  if(hit?.ship?.wreck&&!(hit.water&&wpAiming(sim)))
     $("target").textContent=hit.ship.aground?"Settled wreck · collect to salvage":"Sinking wreck";
 };
 
@@ -14209,6 +14286,11 @@ function nvPetStop(W,e,mode,time){
 }
 
 function nvPetSit(W,e){
+  if(!pcRestOK(W,e,"sit")){
+    nvPetStop(W,e,"idle",W.between(.8,2.2));
+    return;
+  }
+  e.pcCheckAt=W.w.clock+.55;
   nvPetStop(
     W,e,"sit",
     W.between(
@@ -14219,25 +14301,19 @@ function nvPetSit(W,e){
 }
 
 function nvPetNap(W,e,bed=null){
-  nvPetStop(
-    W,e,"sleep",
-    W.between(
-      NAV_CFG.PET_SLEEP_MIN,
-      NAV_CFG.PET_SLEEP_MAX
-    )
-  );
-
-  e.wait=.5;
-
+  let headings=[e.yaw];
   if(bed){
-    e.dir=Math.atan2(
-      bed.local.hz,
-      bed.local.hx
-    );
-  }else{
-    e.dir=e.yaw;
+    const a=Math.atan2(bed.local.hz,bed.local.hx);
+    headings=[a,wcAngle(a+Math.PI)].sort((x,y)=>
+      Math.abs(wcAngle(x-e.yaw))-Math.abs(wcAngle(y-e.yaw)));
   }
+  const yaw=headings.find(a=>pcRestOK(W,e,"sleep",a));
+  if(yaw===undefined){pcPostponeNap(W,e);return;}
+  nvPetStop(W,e,"idle",0);
+  e.pcLay={yaw,bed:!!bed};
+  e.wait=0;
 }
+
 
 function nvPetStride(e,travel){
   if(!Number.isFinite(e.nvStep))e.nvStep=0;
@@ -14862,26 +14938,21 @@ function nvPetBrain(W,e){
   const busy=!!e.bed&&W.bedBusy(e);
   const onBed=W.support(e)===B.BED;
 
+  if(e.pcLay){pcAlignNap(W,e,day,busy,onBed);return;}
+
   if(e.mode==="sleep"){
 
     let valid=day&&!busy&&e.timer>0;
 
     if(e.bed&&!onBed)valid=false;
 
-    if(valid&&e.bed&&e.wait<=0){
+    if(valid&&e.wait<=0){
       e.wait=.55;
-
-      if(!W.bedInfo(e))valid=false;
+      if((e.bed&&!W.bedInfo(e))||!pcRestOK(W,e,"sleep"))valid=false;
     }
 
     if(valid){
-
-      e.yaw=nvTurnTowards(
-        e.yaw,e.dir,.55*WC_DT
-      );
-
       e.nvSpeed=0;
-
       return;
     }
 
@@ -14893,6 +14964,21 @@ function nvPetBrain(W,e){
       NAV_CFG.PET_NAP_DELAY_MIN,
       NAV_CFG.PET_NAP_DELAY_MAX
     );
+  }
+
+  if(e.mode==="sit"){
+    const check=W.w.clock>=(e.pcCheckAt??0);
+    if(check)e.pcCheckAt=W.w.clock+.55;
+    if(e.timer<=0||(busy&&onBed)||(check&&!pcRestOK(W,e,"sit")))
+      nvPetStop(W,e,"idle",0);
+  }
+
+  // A planned route can wait a few ticks. Do not drag a seated or
+  // curled cat along it. Falling bypasses this guard above.
+  if(e.mode!=="sit"&&pcWeight(e)>EPS){
+    e.mode="idle";
+    e.nvSpeed=0;
+    return;
   }
 
   if(e.task==="nap"&&(!day||busy)){
@@ -18126,6 +18212,12 @@ const nvEditOriginal=
   Simulation.prototype.edit;
 
 Simulation.prototype.edit=function(action){
+  if(action===WP_TAP){if(wpEquipped(this))this.wpTap=true;return;}
+  if(wpEquipped(this)){
+    if(action==="primary")return; // Never fall through to mining.
+    if(action==="place"||action==="water")
+      return this.say("The Water Pump is held. Hold left click to pump.");
+  }
 
   if(action==="primary"||
      action==="collect"||
@@ -18388,6 +18480,471 @@ hud=function(now,hit,pose=null){
 
 
 // end tidelands-patch: naval-encounters-and-pet-bobcats-v1
+
+// Grounded pet bobcat + handheld Water Pump. No new external assets.
+
+const PC_OPEN="pet-bobcat", PC_CLOSED="pet-bobcat-closed";
+const PC_C=[0,.380,-.180],PC_H=[0,.362,.187],PC_N=[0,.422,-.217];
+const PC_RUMP=[.152,.155,.161];
+const PC_TORSO=[
+  [[0,.354,.006],[.149,.156,.322]],
+  [[0,.309,-.175],[.126,.139,.144]],
+  [[0,.256,-.012],[.112,.072,.229]],
+  [[0,.425,-.203],[.134,.137,.139]]
+];
+const PC_FRONT=[.149,.141],PC_REAR=[.152,.138];
+const pcMeshes=new Map();
+const pcSub=(a,b)=>a.map((x,i)=>x-b[i]);
+
+function pcAsset(key){
+  if(key!==PC_OPEN&&key!==PC_CLOSED)return null;
+  let asset=pcMeshes.get(key);
+  if(!asset){
+    const data=avMesh(key);
+    asset={data,meta:avDescribeMesh(data,PC_BONES)};
+    pcMeshes.set(key,asset);
+  }
+  return asset;
+}
+
+function pcLegMesh(loft,oval){
+  // Each limb gets an upper segment, a lower segment and a separate paw.
+  // Link vertices are authored along +Y; the solver aims that axis at
+  // the next joint. Paws are authored with the sole at local Y=0.
+  for(let i=0;i<4;i++){
+    const j=3+i*3,front=i<2,[up,low]=front?PC_FRONT:PC_REAR;
+    const r=front?.052:.063;
+    oval(j,front?0:6,0,.054,0,r,.073,r*.97,7,11);
+    loft(j,0,[
+      [.048,r*.90,r*.92],[up-.025,.040,.042],[up+.011,.032,.034]
+    ],10);
+    loft(j+1,0,[
+      [-.014,.036,.038],[.035,.033,.037],
+      [low-.019,.025,.028],[low+.008,.030,.033]
+    ],10);
+    oval(j+1,2,0,low*.66,-.026,.024,.010,.008,4,8);
+    oval(j+2,1,0,.033,-.018,.046,.033,.064,6,12);
+    for(const toe of [-1,1])
+      oval(j+2,7,toe*.019,.026,-.057,.016,.015,.022,4,8);
+  }
+}
+
+function pcSnap(e){
+  e.pcSit??=+(e.mode==="sit");
+  e.pcSleep??=+(e.mode==="sleep");
+  e.pcPrevSit=e.pcSit;
+  e.pcPrevSleep=e.pcSleep;
+  e.pcPrevSpeed=e.nvSpeed??0;
+}
+
+function pcReset(e){
+  e.pcSit=e.pcSleep=e.pcPrevSit=e.pcPrevSleep=0;
+}
+
+function pcWeight(e){return (e.pcSit??0)+(e.pcSleep??0);}
+
+function pcAdvance(e){
+  if(e.mode==="fall"||e.mode==="jump"){pcReset(e);return;}
+  const sit=+(e.mode==="sit"),sleep=+(e.mode==="sleep");
+  const span=Math.max(Math.abs(sit-e.pcSit),Math.abs(sleep-e.pcSleep));
+  if(span<=EPS){e.pcSit=sit;e.pcSleep=sleep;return;}
+  const seconds=sleep?.64:sit?.45:.40;
+  const t=Math.min(1,WC_DT/(seconds*span));
+  e.pcSit=lerp(e.pcSit,sit,t);
+  e.pcSleep=lerp(e.pcSleep,sleep,t);
+}
+
+function pcAt(bind,p,yaw,pitch,roll){
+  return avPivot(avMatrix(...p,yaw,pitch,roll),...bind);
+}
+
+function pcBottom(m,center,r){
+  // Lowest point of the transformed ellipsoid, not of its rotated AABB.
+  const y=[m[1],m[5],m[9]],extent=Math.hypot(...r.map((n,i)=>n*y[i]));
+  return avMountPoint(m,...center.map((n,i)=>n-y[i]*r[i]*r[i]/extent));
+}
+
+function pcKnee(a,b,lengths,pole,minY){
+  const d=pcSub(b,a),dist=Math.max(EPS,Math.hypot(...d));
+  const axis=Math.hypot(...d)>EPS?d.map(n=>n/dist):[0,-1,0];
+  const stretch=Math.max(1,dist/(lengths[0]+lengths[1]-.005));
+  const u=lengths[0]*stretch,l=lengths[1]*stretch;
+  const along=clamp((u*u+dist*dist-l*l)/(2*dist),-u,u);
+  let across=pole.map((n,i)=>n-axis[i]*dot(pole,axis));
+  if(Math.hypot(...across)<EPS)
+    across=cross(axis,Math.abs(axis[0])<.9?[1,0,0]:[0,0,1]);
+  const bend=unit(across),height=Math.sqrt(Math.max(0,u*u-along*along));
+  const k=a.map((n,i)=>n+axis[i]*along+bend[i]*height);
+  k[1]=Math.max(minY,k[1]);
+  return k;
+}
+
+function pcLink(a,b,nominal){
+  const d=pcSub(b,a),len=Math.hypot(...d);
+  const y=len>EPS?d.map(n=>n/len):[0,1,0];
+  const z=unit(cross(Math.abs(y[0])<.90?[1,0,0]:[0,0,1],y));
+  const x=cross(y,z),q=Math.max(.02,len/nominal);
+  return new Float32Array([...x,0,...y.map(n=>n*q),0,...z,0,...a,1]);
+}
+
+function pcPose(p,mode,time,phase){
+  const raw=p.pc||[0,0],sit=ease(clamp(raw[0],0,1));
+  const sleep=ease(clamp(raw[1],0,1)),t=time+phase;
+  const mix=(a,b,c)=>a+(b-a)*sit+(c-a)*sleep;
+  const curl=phase<Math.PI?-1:1;
+  const stride=p.nvStride??t*7;
+  const air=mode==="jump"||mode==="fall";
+  const pace=air?0:clamp(p.nvPace??0,0,1.05);
+  const bob=.008*pace*Math.abs(Math.sin(stride));
+  const pitch=air?(p.pitch||0):0;
+  const breath=Math.sin(t*2.6);
+
+  const torso=pcAt(PC_C,[
+    mix(0,0,-.023*curl),mix(PC_C[1]+bob,.345,.187),mix(PC_C[2],-.165,-.155)
+  ],mix(0,0,.15*curl),mix(pitch,.46,.035),mix(0,0,curl*(.96+.014*breath)));
+  let belly=PC_TORSO.map(([c,r])=>pcBottom(torso,c,r)).sort((a,b)=>a[1]-b[1])[0];
+  const settle=Math.max(.003-belly[1],sleep*(.004-belly[1]));
+  torso[13]+=settle;
+  belly[1]+=settle;
+
+  const hip=pcAt(PC_H,[
+    mix(0,0,.046*curl),mix(PC_H[1]+bob,.157,.158),mix(PC_H[2],.225,.192)
+  ],mix(0,0,-.19*curl),mix(pitch,.18,-.065),mix(0,0,.98*curl));
+  const haunch=pcBottom(hip,PC_H,PC_RUMP);
+  const settleHip=mix(.207+bob,.003,.003)-haunch[1];
+  hip[13]+=settleHip;
+  haunch[1]+=settleHip;
+
+  const neck=avMountPoint(torso,...PC_N);
+  const head=pcAt(PC_N,neck.map((n,i)=>lerp(n,[-.029*curl,.181,-.217][i],sleep)),
+    mix(.20*Math.sin(t*.91),.22*Math.sin(t*.93),-.21*curl),
+    mix(pitch+.045*Math.sin(t*2.1),.07+.030*Math.sin(t*2.3),-.21),
+    mix(0,0,.67*curl));
+
+  const bones=new Float32Array(PC_BONES*16),paws=[];
+  bones.set(torso,0);bones.set(head,16);bones.set(hip,32);
+  for(let i=0;i<4;i++){
+    const front=i<2,side=i&1?1:-1,under=side===-curl;
+    const lengths=front?PC_FRONT:PC_REAR,leg=3+i*3;
+    const beat=stride+(i===1||i===2?Math.PI:0);
+    const z=front?-.217:.202;
+    const paw=[
+      mix(side*.102,side*(front?.102:.151),curl*(front?
+        (under?-.123:.119):(under?-.107:.170))),
+      mix(.002+Math.max(0,-Math.cos(beat))*.043*pace+
+        (air?(front?.088:.064):0),.002,.002),
+      mix(z+.104*Math.sin(beat)*pace+(air?(front?.048:-.050):0),
+        front?z:.243,front?(under?-.370:-.288):(under?.262:.125))
+    ];
+    const sole=avMatrix(...paw,mix(0,side*.10,side*.22));
+    const a=avMountPoint(front?torso:hip,side*.097,.321,front?-.181:.190);
+    const b=avMountPoint(sole,0,.057,.007);
+    const knee=pcKnee(a,b,lengths,[
+      side*mix(.10,.35,.56),mix(.05,.32,.86),
+      front?mix(.95,.92,.56):mix(-1,-1,-.73)
+    ],mix(.055,.063,.081));
+    bones.set(pcLink(a,knee,lengths[0]),16*leg);
+    bones.set(pcLink(knee,b,lengths[1]),16*(leg+1));
+    bones.set(sole,16*(leg+2));
+    paws.push(avMountPoint(sole,0,0,-.020));
+  }
+  return {bones,paws,haunch,belly,key:sleep>.68?PC_CLOSED:PC_OPEN};
+}
+
+function pcPacket(renderer,skin,id,p,mode,time,phase,ox,oz){
+  const q=pcPose(p,mode,time,phase);
+  const root=avMatrix(p.x-ox,p.y,p.z-oz,p.yaw+Math.PI*.5);
+  const bones=new Float32Array(q.bones.length);
+  for(let i=0;i<bones.length;i+=16)
+    mul(bones.subarray(i,i+16),root,q.bones.subarray(i,i+16));
+  const a={id,bones,mesh:renderer.avatarDraw.mesh(q.key),
+    colors:wcColors(WC_CAT,skin),torch:null,compass:null};
+  a.bounds=avWorldBounds(a);
+  return a;
+}
+
+function pcPick(cam,p,mode,time,phase,limit){
+  if(Math.hypot(cam.x-p.x,cam.z-p.z)>limit+1.05)return null;
+  const q=pcPose(p,mode,time,phase);
+  const b=avWorldBounds({mesh:pcAsset(q.key).meta,bones:q.bones});
+  const lo=b.slice(0,3),hi=b.slice(3);
+  lo[1]=Math.max(-.009,lo[1]);
+  const yaw=p.yaw+Math.PI*.5,c=Math.cos(yaw),s=Math.sin(yaw);
+  const dx=cam.x-p.x,dz=cam.z-p.z;
+  const origin=[c*dx+s*dz,cam.y-p.y,-s*dx+c*dz];
+  const dir=[c*cam.f[0]+s*cam.f[2],cam.f[1],-s*cam.f[0]+c*cam.f[2]];
+  const hit=boxRay(origin,dir,lo,hi);
+  if(!hit)return null;
+  const t=hit.near>=.02?hit.near:hit.far;
+  if(t<.02||t>=limit-.001)return null;
+  return {t,box:{
+    p:[p.x+c*lo[0]-s*lo[2],p.y+lo[1],p.z+s*lo[0]+c*lo[2]],
+    c,s,size:hi.map((n,i)=>n-lo[i])
+  }};
+}
+
+function pcRestOK(W,e,mode,heading=e.yaw){
+  if(!nvPetCanRest(W,e,wcPos(e)))return false;
+  const yaw=heading+Math.PI*.5,c=Math.cos(yaw),s=Math.sin(yaw);
+  const local=(x,y,z)=>[e.x+c*x-s*z,e.y+y,e.z+s*x+c*z];
+  const v=e.ship,angle=yaw+(v?.yaw??0),co=Math.cos(angle),si=Math.sin(angle);
+  const n=mode==="sit"?[1,0]:[0,1];
+  const pose=pcPose({pc:n},mode,0,e.phase);
+  const contacts=[...pose.paws,pose.haunch];
+  if(mode==="sleep")contacts.push(pose.belly);
+  for(const [x,,z] of contacts){
+    const id=W.support(e,...local(x,0,z));
+    if(!cubeBody(id)||id===B.CAMPFIRE||id===B.HELM||isCannon(id))return false;
+  }
+  // Check the endpoint and a midway silhouette. These are per-bone,
+  // conservative clearance checks, not a change to walking collision.
+  const mid=pcPose({pc:n.map(k=>k*.5)},mode,0,e.phase);
+  for(const q of [mid,pose]){
+    const boxes=pcAsset(q.key).meta.boneBoxes,m=q.bones;
+    for(let i=0;i<boxes.length;i++){
+      const b=boxes[i];
+      if(!b)continue;
+      const j=16*i,k=m.subarray(j,j+16);
+      const center=avMountPoint(k,b[0],b[1],b[2]);
+      const span=[0,1,2].map(a=>
+        Math.abs(k[a])*b[3]+Math.abs(k[a+4])*b[4]+Math.abs(k[a+8])*b[5]);
+      const bottom=Math.max(.004,center[1]-span[1]);
+      const height=Math.max(.012,center[1]+span[1]-bottom);
+      const radius=Math.max(span[0],span[2])+.003;
+      const p=local(center[0],bottom,center[2]);
+      const [x,y,z]=v?v.world(...p):p;
+      if(W.w.square(x,y,z,radius,height,co,si)||
+         W.s.fleet.overlap(x,y,z,radius,height,co,si,v||null)||
+         pointWet(W.w,x,y+.012,z))return false;
+    }
+  }
+  return true;
+}
+
+function pcPostponeNap(W,e){
+  nvPetStop(W,e,"idle",.7);
+  e.nap=W.between(5,12);
+  e.wait=.55;
+}
+
+function pcAlignNap(W,e,day,busy,onBed){
+  const q=e.pcLay;
+  if(!day||busy||(q.bed&&(!e.bed||!onBed))){
+    pcPostponeNap(W,e);return;
+  }
+  if(pcWeight(e)>EPS)return; // Get off the haunches before turning.
+  e.yaw=nvTurnTowards(e.yaw,q.yaw,2.15*WC_DT);
+  if(Math.abs(wcAngle(q.yaw-e.yaw))>EPS)return;
+  if((q.bed&&!W.bedInfo(e))||!pcRestOK(W,e,"sleep")){
+    pcPostponeNap(W,e);return;
+  }
+  nvPetStop(W,e,"sleep",W.between(NAV_CFG.PET_SLEEP_MIN,NAV_CFG.PET_SLEEP_MAX));
+  e.dir=e.yaw;
+  e.wait=.55;
+}
+
+
+// Water Pump. This input is sampled with movement, not with mouse events
+// or a browser timer. Only the single-player simulation or host mutates water.
+const WP_PERIOD=8*DT,WP_NEAR=.021,WP_TINY=1e-7;
+const WP_ICON=[
+  "....11..","...001..","..1121..","..12321.",
+  "..123211",".1110110",".4004...",".4..4..."
+];
+const WP_PIXEL_COLORS=[
+  [59,69,76],[177,110,62],[228,162,95],[194,51,49],[40,44,47]
+];
+
+function wpPixel(x,y){
+  const code=WP_ICON[y][x];
+  return code==="."?null:WP_PIXEL_COLORS[+code];
+}
+
+function wpEquipped(s){
+  return !!s&&!s.rest&&s.inv?.selected===WATER_PUMP_ITEM&&
+    (s.inv.counts.get(WATER_PUMP_ITEM)||0)>0;
+}
+
+function wpAiming(s){
+  return wpEquipped(s)&&(keys.has(WP_HELD)||
+    !(keys.has("ShiftLeft")||keys.has("ShiftRight")));
+}
+
+function wpResetActor(s){
+  s.wpTap=false;s.wpArmed=false;s.wpActiveUntil=-Infinity;
+}
+
+function wpCancelPlay(){
+  keys.delete(WP_HELD);
+  if(!sim)return;
+  wpResetActor(sim);
+  for(let i=sim.actions.length-1;i>=0;i--)
+    if(sim.actions[i]===WP_TAP)sim.actions.splice(i,1);
+}
+
+function wpPress(){
+  if(!wpEquipped(sim))return false;
+  if(busy||document.hidden||(MP.role==="guest"&&!MP.canMove()))return true;
+  if(!keys.has(WP_HELD)){
+    keys.add(WP_HELD);
+    sim.queue(WP_TAP);
+  }
+  return true;
+}
+
+function wpRelease(){
+  if(keys.delete(WP_HELD)&&MP.role==="guest")MP.lastInputSent=-Infinity;
+}
+
+function wpClearSpan(a,b,masks){
+  if(b-a<=WP_TINY)return null;
+  for(const [lo,hi] of masks){
+    if(hi<=a)continue;
+    if(lo>a+WP_TINY)return a;
+    a=Math.max(a,hi);
+    if(b-a<=WP_TINY)return null;
+  }
+  return a;
+}
+
+function wpWetAt(o,d,x,y,z,n,t,end,mask){
+  const top=(y+n/8)*EDGE;
+  if(Math.abs(d[1])<1e-10&&o[1]>=top)return null;
+  const a=boxRay(o,d,[x*EDGE,y*EDGE,z*EDGE],[(x+1)*EDGE,top,(z+1)*EDGE]);
+  return a?wpClearSpan(Math.max(WP_NEAR,t,a.near),Math.min(end,a.far),mask):null;
+}
+
+function wpTarget(s,cam=s.camera()){
+  const w=s.w,o=[cam.x,cam.y,cam.z],d=cam.f;
+  const solid=s.solidTarget(cam);
+  let limit=solid?Math.min(REACH,solid.t-EPS):REACH;
+  if(limit<=WP_NEAR)return null;
+  // Never project a pickup through an unstreamed piece of the world.
+  const missing=ray(o,d,limit,(x,y,z,t)=>!w.col(x,z)||y<0?{t}:null);
+  if(missing)limit=Math.min(limit,missing.t-EPS);
+  if(limit<=WP_NEAR)return null;
+
+  const hit=(x,y,z,t,n,ship=null)=>({kind:"water",id:WATER_ITEM,x,y,z,t,water:n,ship});
+  const masks=[];
+  let best=null;
+  for(const v of s.fleet.ships){
+    if(Math.hypot(v.x-cam.x,v.z-cam.z)>v.radius+limit+EDGE*2)continue;
+    const g=v.hold,local=v.local(...o),ld=[v.c*d[0]+v.s*d[2],d[1],-v.s*d[0]+v.c*d[2]];
+    const own=[];
+    ray(local,ld,limit,(x,y,z,t,end)=>{
+      const i=holdIndex(g,x,y,z);
+      if(i<0||!g.mask[i]||end-t<=WP_TINY)return null;
+      own.push([t,end]); // Dry, boat-owned air masks the sea too.
+      const n=g.mask[i]===1?g.fill[i]:0;
+      if(n){
+        const at=wpWetAt(local,ld,x,y,z,n,t,end,masks);
+        if(at!==null&&(!best||at<best.t))best=hit(x,y,z,at,n,v);
+      }
+      return null;
+    });
+    // Match waterCell's fleet ordering where masks meet or overlap.
+    if(own.length){
+      for(const span of own)masks.push(span);
+      masks.sort((a,b)=>a[0]-b[0]);
+    }
+  }
+  const land=ray(o,d,best?.t??limit,(x,y,z,t,end)=>{
+    const n=w.wet(x,y,z);
+    if(!n||cubeBody(w.id(x,y,z)))return null;
+    const at=wpWetAt(o,d,x,y,z,n,t,end,masks);
+    return at===null?null:hit(x,y,z,at,n);
+  });
+  return land||best;
+}
+
+function wpNotice(s,text){
+  if(s.w.clock<(s.wpNoticeAt??0))return;
+  s.wpNoticeAt=s.w.clock+1.6;
+  s.say(text);
+}
+
+function wpStep(s,control){
+  const tap=!!s.wpTap;s.wpTap=false;
+  if(!wpEquipped(s)){wpResetActor(s);return;}
+  // The host uses MP_EMPTY for a gap in remote movement, not for a
+  // received zero mask. Do no work in that gap. clearMoves disarms it.
+  if(s.mpRemote&&control===MP_EMPTY)return;
+  const held=control.has(WP_HELD);
+  if(!held)s.wpArmed=false;
+  else if(tap)s.wpArmed=true;
+  if(!tap&&!(held&&s.wpArmed))return;
+
+  const now=s.w.clock;
+  if(now+EPS<(s.wpNext??0))return;
+  s.wpNext=now+WP_PERIOD; // No saved-up pulses, even while aiming dry.
+  const h=wpTarget(s);
+  if(!h)return;
+  if(h.ship?.nvPirate&&!h.ship.wreck){wpNotice(s,NV_PIRATE_MESSAGE);return;}
+
+  let n;
+  if(h.ship){
+    const g=h.ship.hold,i=holdIndex(g,h.x,h.y,h.z);
+    n=i>=0&&g.mask[i]===1?g.fill[i]:0;
+  }else n=s.w.wet(h.x,h.y,h.z);
+  if(!n)return;
+  if(!s.inv.canAdd(WATER_ITEM,n)){
+    wpNotice(s,"The Water stack is full.");
+    return;
+  }
+
+  if(h.ship){
+    n=s.fleet.takeAboardWater(h);
+  }else{
+    if(!s.w.setWet(h.x,h.y,h.z,0))return;
+    s.fluid.wake(h.x,h.y,h.z);
+  }
+  if(n&&s.inv.add(WATER_ITEM,n))s.wpActiveUntil=now+.12;
+}
+
+const WP_COLORS=new Float32Array(AV_COLORS*3);
+["#454f56","#b97446","#bd3d36","#292e30","#dda573"].forEach((x,i)=>
+  WP_COLORS.set(avRGB(x),i*3));
+
+function wpMesh(loft,box){
+  // Iron cylinder, copper bands/intake, red inspection glass, T plunger.
+  loft(0,0,[[.068,.060,.071,0,-.104],[.098,.072,.082,0,-.104],
+    [.232,.072,.082,0,-.104],[.260,.054,.063,0,-.104]],12);
+  for(const y of [.094,.221])
+    loft(0,1,[[y,.075,.086,0,-.104],[y+.022,.075,.086,0,-.104]],12);
+  box(0,3,0,.013,.014,.052,.104,.054);
+  box(0,1,0,.065,-.044,.066,.053,.155);
+  for(const side of [-1,1]){
+    box(0,1,side*.067,.163,-.110,.022,.088,.065);
+    box(0,2,side*.080,.164,-.111,.008,.062,.044);
+    box(0,4,side*.085,.181,-.119,.003,.022,.008);
+  }
+  box(0,1,0,.116,-.226,.076,.068,.109);
+  box(0,3,0,.116,-.282,.051,.043,.008);
+  for(const side of [-1,1]){
+    box(0,1,side*.029,.116,-.304,.013,.065,.054);
+    box(0,1,0,.116+side*.027,-.304,.071,.012,.054);
+  }
+  loft(1,4,[[.226,.017,.017,0,-.104],[.338,.017,.017,0,-.104]],10);
+  box(1,3,0,.350,-.104,.142,.039,.042);
+  box(1,1,0,.350,-.104,.076,.042,.046);
+}
+
+function wpPacket(renderer,actor,figure,ox,oz,clock){
+  const f=figure.pose;
+  if(!f.waterPump)return null;
+  const hand=avRightHand(f,ox,oz,actor.bones.subarray(48,64));
+  const yaw=f.yaw-.075,pitch=.055+clamp(f.head,-.23,.23)*2.1;
+  const body=avMatrix(...hand,yaw,pitch,-.05);
+  const stroke=f.waterPump===2?.057*(.5+.5*Math.sin(TAU*clock/(2*WP_PERIOD))):0;
+  const lever=avMatrix(...avMountPoint(body,0,-stroke,0),yaw,pitch,-.05);
+  const bones=new Float32Array(AV_BONES*16);
+  bones.set(body,0);bones.set(lever,16);
+  const a={id:"water-pump:"+String(figure.id),mesh:renderer.avatarDraw.mesh("water-pump"),
+    bones,colors:WP_COLORS,torch:null,compass:null};
+  a.bounds=avWorldBounds(a);
+  return a;
+}
+
 
 // tidelands-patch: embedded-audio-v1
 // Audio is presentation-only. World sounds originate in successful transactions
@@ -18868,7 +19425,8 @@ function frame(now){
     try{
       tdAudio.frame(now);
       const aim=sim.camera();
-      const hit=mode!=="menu"&&!work&&!chatOpen&&!sim.rest?sim.target(aim):null;
+      const hit=mode!=="menu"&&!work&&!chatOpen&&!sim.rest?
+        (wpAiming(sim)?wpTarget(sim,aim):sim.target(aim)):null;
       const localPose=avFigure(sim),figures=avWorldFigures(sim,localPose);
       const cam=avDisplayCamera(sim,aim,dt,localPose);
       avPreviewFrame();
