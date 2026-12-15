@@ -85,7 +85,7 @@ Mounting the helm - Build a one-block pedestal on the walking deck, then place t
 
 Propulsion and turning - A piloted ship moves without a sail. W applies forward thrust, S applies reverse at 65% of base forward thrust, and A/D steer. The nominal per-axis speed limit is 5.6 u/s without sails and 8.4 u/s with the full sail bonus. 
 
-Making a working sail - Build vertical canvas panels across the ship, perpendicular to the primary helm’s bow direction. A canvas cell must belong to a complete 2 × 2 patch and must not have blocks immediately both ahead of and behind it. Overlapping projected positions count once, even if you build multiple sail planes. Each counted cell adds 3.125 percentage points to forward drive and the nominal speed limit: a working 2 × 2 gives +12.5%; 16 counted cells, such as a working 4 × 4, reach the +50% cap. 
+Making a working sail - Build vertical canvas panels across the ship, perpendicular to the primary helm’s bow direction. A canvas cell must belong to a complete 2 × 2 patch and must not have blocks immediately both ahead of and behind it. Overlapping projected positions count once, even if you build multiple sail planes. 50 Sail Blocks are required to get the full +50% speed boost, so each Sail Block adds 1% to your speed until capped.
 
 Cannon batteries - Both sizes need a clear, dry footprint and a solid block under the breech. Look toward the intended muzzle direction when placing one. At the helm, looking toward the bow, stern, port, or starboard selects that group; hold Space for up to 1.2 s, then release to fire every gun in the group. Each group reloads independently in 1 s, and no inventory ammunition is consumed. Both sizes use the same charge-dependent 17–40 u/s horizontal projectile speed and 100 u maximum distance from the muzzle. The game arc returns to muzzle height after 10–100 u, depending on charge, if nothing is hit first. The larger gun buys a wider impact, not more range.
 
@@ -202,7 +202,11 @@ Bluefin Tuna (Can be captured and released)
 
 While you cannot die in this game and nothing attacks your player directly, your constructed boats become targets for two types of enemies a short voyage from the initial spawn area. They will attempt to attack and sink your boats. If they manage to sink your boat, it will sink to the bottom, but all the undamaged blocks can then be recollected.
 
-Pirate Ships - Pirate ships will randomly spawn nearby in open seas. They can approach you quite quickly and know how to use their ship well, so early response is key to victory. 
+Pirate Ships - Pirate ships will randomly spawn nearby in open seas. They can approach you quickly and know how to use their ship well, so early response is key to victory. They come in 3 varieties:
+
+6-gun sloop	(most common, you start seeing them 300 meters from spawn)
+12-gun brig	(spawn at 1/2 the rate of sloops, and start	600 meters from spawn)
+24-gun frigate ((spawn at 1/4 the rate of sloops, and start	900 meters from spawn)
 
 Cannon Towers - On almost every island and landmass is a defensive cannon tower with 3 cannons. It cannot be edited until all 3 cannons are destroyed. It is very destructive compared to the Pirate ship and should be approached with caution.
 
