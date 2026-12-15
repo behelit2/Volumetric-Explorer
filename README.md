@@ -178,23 +178,23 @@ Water Pump = Magnetite Ore + Copper Ore + Iron Ore + Red Glass
 
 # Wildlife / Animals
 
-Bobcat
+Bobcat (Can be captured as a pet)
 
-Parrot
+Parrot (Can be captured as a pet)
 
-Crab
+Crab (Can be captured and released)
 
 Mermaid (Parking a ship over a Mermaid keeps you safe from pirates)
 
-Coral Banded Fish
+Coral Banded Fish (Can be captured and released)
 
-Turquoise Reef Fish
+Turquoise Reef Fish (Can be captured and released)
 
-Blue-and-Gold Fish
+Blue-and-Gold Fish (Can be captured and released)
 
-Yellowfin Tuna
+Yellowfin Tuna (Can be captured and released)
 
-Bluefin Tuna
+Bluefin Tuna (Can be captured and released)
 
 
 # Enemies
