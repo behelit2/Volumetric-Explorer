@@ -148,31 +148,46 @@ Reading the tables: One voxel is a cube 0.5 world units (u) on a side. Mass is i
 
 All eight occupy one voxel per item. They can seal a floor or wall, including below the waterline.
 
-`
+```
 Part	       Mass	Float What it does
+
 Oak Log	     0.63	+0.37	Raw timber for sides, posts, or a mast. The heaviest of the five wood options.
+
 Pine Log	   0.49	+0.51	A lighter raw timber. Floats better than oak logs and can be milled into Pine Planks.
+
 Oak Planks	 0.51	+0.49	General-purpose hull and deck blocks. A new inventory starts with 48.
+
 Pine Planks	 0.42	+0.58	The lightest watertight block and the best choice when you want the most flotation per hull cell.
+
 Hewn Timber	 0.59	+0.41	A squared beam for keels, frames, masts, and posts.
+
 Ship’s Helm	 0.72	+0.28	The primary helm sets which way the ship considers forward and lets a pilot apply thrust, reverse, and turn.
+
 Clear Glass	 1.06	−0.06	A see-through, solid, watertight window. It keeps water out but is slightly heavier than the lift it can supply.
+
 Red Glass	   1.06	−0.06	A more strongly tinted window or decorative panel. Same collision, weight, and sealing behavior as Clear Glass.
-`
+```
 
 2. Non-watertight fittings
 These count toward the ship’s size and mass, but none can replace a watertight hull block. Footprints are length × width × height, in voxels.
 
-`
+```
 Part	         Footprint	Mass	Float What it does
+
 Sail Block	   1 × 1 × 1	0.14	+0.86	Canvas that boosts forward drive when arranged into a working sail.
+
 Storage Chest	 1 × 1 × 1	0.61	+0.39	Stores 9 stacks, one item type per slot. Stored cargo does not change its mass.
+
 Bed	           4 × 2 × 1 	3.60 	+4.40	A place to rest aboard, even underway. Bobcats placed near a bed will consider that "home".
+
 Copper Lantern 1 × 1 × 1	0.72	+0.28	A fixed waterproof light with a 6.5 u radius.
+
 Ladder	       1 cell   	0.10	−0.10	A thin, climbable fitting. Each section needs a vertical backing face.
+
 Small Cannon	 4 × 1 × 1 	4.32 	−0.32	A compact deck gun. Projectile collision radius 0.085 u; impact radius 0.5 u.
+
 Large Cannon	 4 × 2 × 2 	17.28 −1.28	A larger deck gun. Projectile collision radius 0.17 u; impact radius 1.0 u.
-`
+```
 
 3. Helm, sails, and deck systems
 
