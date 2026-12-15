@@ -138,6 +138,56 @@ Pirate Ships - Pirate ships will randomly spawn nearby in open seas. They can ap
 Cannon Towers - On almost every island and landmass is a defensive cannon tower with 3 cannons. It cannot be edited until all 3 cannons are destroyed. It is very destructive compared to the Pirate ship and should be approached with caution.
 
 
+# Shipbuilder’s Engineering Reference
+
+Volumetric Explorer has 15 parts that can travel with a ship: 8 watertight parts and 7 non-watertight fittings.
+
+Reading the tables: One voxel is a cube 0.5 world units (u) on a side. Mass is in game units, not kilograms. A fully submerged solid voxel can supply 1 unit of lift; a partly submerged voxel supplies a fraction of that. Float reserve is maximum lift minus installed mass. It is not the lift a part supplies on deck: a fitting above water adds its full mass and supplies no lift. The game does not add weight for passengers, chest contents, or water in the hold, and trapped air does not provide extra lift.
+
+1. Watertight parts
+
+All eight occupy one voxel per item. They can seal a floor or wall, including below the waterline.
+
+`
+Part	       Mass	Float What it does
+Oak Log	     0.63	+0.37	Raw timber for sides, posts, or a mast. The heaviest of the five wood options.
+Pine Log	   0.49	+0.51	A lighter raw timber. Floats better than oak logs and can be milled into Pine Planks.
+Oak Planks	 0.51	+0.49	General-purpose hull and deck blocks. A new inventory starts with 48.
+Pine Planks	 0.42	+0.58	The lightest watertight block and the best choice when you want the most flotation per hull cell.
+Hewn Timber	 0.59	+0.41	A squared beam for keels, frames, masts, and posts.
+Ship’s Helm	 0.72	+0.28	The primary helm sets which way the ship considers forward and lets a pilot apply thrust, reverse, and turn.
+Clear Glass	 1.06	−0.06	A see-through, solid, watertight window. It keeps water out but is slightly heavier than the lift it can supply.
+Red Glass	   1.06	−0.06	A more strongly tinted window or decorative panel. Same collision, weight, and sealing behavior as Clear Glass.
+`
+
+2. Non-watertight fittings
+These count toward the ship’s size and mass, but none can replace a watertight hull block. Footprints are length × width × height, in voxels.
+
+`
+Part	         Footprint	Mass	Float What it does
+Sail Block	   1 × 1 × 1	0.14	+0.86	Canvas that boosts forward drive when arranged into a working sail.
+Storage Chest	 1 × 1 × 1	0.61	+0.39	Stores 9 stacks, one item type per slot. Stored cargo does not change its mass.
+Bed	           4 × 2 × 1 	3.60 	+4.40	A place to rest aboard, even underway. Bobcats placed near a bed will consider that "home".
+Copper Lantern 1 × 1 × 1	0.72	+0.28	A fixed waterproof light with a 6.5 u radius.
+Ladder	       1 cell   	0.10	−0.10	A thin, climbable fitting. Each section needs a vertical backing face.
+Small Cannon	 4 × 1 × 1 	4.32 	−0.32	A compact deck gun. Projectile collision radius 0.085 u; impact radius 0.5 u.
+Large Cannon	 4 × 2 × 2 	17.28 −1.28	A larger deck gun. Projectile collision radius 0.17 u; impact radius 1.0 u.
+`
+
+3. Helm, sails, and deck systems
+
+Mounting the helm. Build a one-block pedestal on the walking deck, then place the helm on top while looking toward the intended bow. The pilot stands on the lower deck 0.55 u directly aft of the helm’s center. Leave room for a 0.58 u-wide, 1.78 u-tall player. To take the helm with F, the aimed helm must be within 3.65 u, the standing spot within 3.9 u horizontally and 2.6 u vertically, and the ship moving no faster than 2.5 u/s. Only the primary helm steers. Spare helms do not take over if the primary is lost; losing it turns the remaining ship into wreckage.
+Propulsion and turning. A piloted ship moves without a sail. W applies forward thrust, S applies reverse at 65% of base forward thrust, and A/D steer. The nominal per-axis speed limit is 5.6 u/s without sails and 8.4 u/s with the full sail bonus. Those are code limits, not cruising speeds: in still water, at full forward input with the game’s wetness factor at 1, the calculated steady speeds are about 4.53 and 6.79 u/s, respectively. Wider or longer builds generally turn more slowly: the steering ceiling is the smaller of 1.34 rad/s and 3.1 ÷ (ship radius + 0.5), before the wetness adjustment.
+
+What makes a working sail. Build vertical canvas panels across the ship, perpendicular to the primary helm’s bow direction. A canvas cell must belong to a complete 2 × 2 patch and must not have blocks immediately both ahead of and behind it. Overlapping projected positions count once, even if you build multiple sail planes. Each counted cell adds 3.125 percentage points to forward drive and the nominal speed limit: a working 2 × 2 gives +12.5%; 16 counted cells, such as a working 4 × 4, reach the +50% cap. Sails do not boost reverse or grounded movement, and the weather’s wind direction does not affect this bonus.
+
+In-game cannon batteries. Both sizes need a clear, dry footprint and a solid block under the breech. Look toward the intended muzzle direction when placing one. At the helm, looking toward the bow, stern, port, or starboard selects that group; hold Space for up to 1.2 s, then release to fire every gun in the group. Each group reloads independently in 1 s, and no inventory ammunition is consumed. Both sizes use the same charge-dependent 17–40 u/s horizontal projectile speed and 100 u maximum distance from the muzzle. The game arc returns to muzzle height after 10–100 u, depending on charge, if nothing is hit first. The larger gun buys a wider impact, not more range.
+
+4. Useful aboard, but not ship parts
+
+The Water Pump is handheld; hold left-click to collect one reachable water cell per pulse, up to 15 cells per simulation second within 6 u. It works on hold water without mooring, but an open leak can refill the hold. The Compass is handheld and shows north and whole-unit chart coordinates when you look down. 
+
+
 # Features:
 
 Fully procedural island world generation with seed-based worlds
