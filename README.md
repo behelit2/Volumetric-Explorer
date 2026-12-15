@@ -206,9 +206,9 @@ Pirate Ships - Pirate ships will randomly spawn nearby in open seas. They can ap
 
 6-gun sloop	(most common, you start seeing them 300 meters from spawn)
 
-12-gun brig	(spawn at 1/2 the rate of sloops, and start	600 meters from spawn)
+12-gun brig	(appear at 1/2 the rate of sloops, and start	600 meters from spawn)
 
-24-gun frigate (spawn at 1/4 the rate of sloops, and start	900 meters from spawn)
+24-gun frigate (appear at 1/4 the rate of sloops, and start	900 meters from spawn)
 
 Cannon Towers - On almost every island and landmass is a defensive cannon tower with 3 cannons. It cannot be edited until all 3 cannons are destroyed. It is very destructive compared to the Pirate ship and should be approached with caution.
 
