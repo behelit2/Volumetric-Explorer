@@ -1,5 +1,6 @@
 # Volumetric Explorer - The Pirate Tidelands
 <img width="2560" height="1243" alt="image" src="https://github.com/user-attachments/assets/e951fa1b-f9a0-4c2b-94da-41259c623100" />
+<img width="1601" height="1129" alt="image" src="https://github.com/user-attachments/assets/512487d1-494a-4744-ad0e-4d28309771b9" />
 
 A creative volumetric voxel sandbox where you can build and control pirate ships with up to 4 players. 
 
