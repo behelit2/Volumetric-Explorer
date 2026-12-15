@@ -116,7 +116,7 @@ Parrot
 
 Crab
 
-Mermaid
+Mermaid (Parking a ship over a Mermaid keeps you safe from pirates)
 
 Coral Banded Fish
 
@@ -127,15 +127,6 @@ Blue-and-Gold Fish
 Yellowfin Tuna
 
 Bluefin Tuna
-
-
-# Enemies
-
-While you cannot die in this game and nothing attacks your player directly, your constructed boats become targets for two types of enemies a short voyage from the initial spawn area. They will attempt to attack and sink your boats. If they manage to sink your boat, it will sink to the bottom, but all the undamaged blocks can then be recollected.
-
-Pirate Ships - Pirate ships will randomly spawn nearby in open seas. They can approach you quite quickly and know how to use their ship well, so early response is key to victory. 
-
-Cannon Towers - On almost every island and landmass is a defensive cannon tower with 3 cannons. It cannot be edited until all 3 cannons are destroyed. It is very destructive compared to the Pirate ship and should be approached with caution.
 
 
 # Shipbuilder’s Engineering Reference
@@ -202,6 +193,15 @@ Cannon batteries - Both sizes need a clear, dry footprint and a solid block unde
 4. Useful aboard, but not ship parts
 
 The Water Pump is handheld; hold left-click to collect one reachable water cell per pulse, up to 15 cells per simulation second within 6 u. It works on hold water without mooring, but an open leak can refill the hold. The Compass is handheld and shows north and whole-unit chart coordinates when you look down. 
+
+
+# Enemies
+
+While you cannot die in this game and nothing attacks your player directly, your constructed boats become targets for two types of enemies a short voyage from the initial spawn area. They will attempt to attack and sink your boats. If they manage to sink your boat, it will sink to the bottom, but all the undamaged blocks can then be recollected.
+
+Pirate Ships - Pirate ships will randomly spawn nearby in open seas. They can approach you quite quickly and know how to use their ship well, so early response is key to victory. 
+
+Cannon Towers - On almost every island and landmass is a defensive cannon tower with 3 cannons. It cannot be edited until all 3 cannons are destroyed. It is very destructive compared to the Pirate ship and should be approached with caution.
 
 
 # Features:
