@@ -155,7 +155,7 @@ Oak Log      0.63  +0.37  Raw timber for sides, posts, or a mast. The heaviest o
 
 Pine Log     0.49  +0.51  A lighter raw timber. Floats better than oak logs and can be milled into Pine Planks.
 
-Oak Planks	 0.51  +0.49  General-purpose hull and deck blocks. A new inventory starts with 48.
+Oak Planks   0.51  +0.49  General-purpose hull and deck blocks. A new inventory starts with 48.
 
 Pine Planks  0.42  +0.58  The lightest watertight block and the best choice when you want the most flotation per hull cell.
 
