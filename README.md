@@ -149,11 +149,11 @@ Reading the tables: One voxel is a cube 0.5 world units (u) on a side. Mass is i
 All eight occupy one voxel per item. They can seal a floor or wall, including below the waterline.
 
 ```
-Part	       Mass	Float What it does
+Part         Mass Float What it does
 
-Oak Log	     0.63	+0.37	Raw timber for sides, posts, or a mast. The heaviest of the five wood options.
+Oak Log      0.63 +0.37 Raw timber for sides, posts, or a mast. The heaviest of the five wood options.
 
-Pine Log	   0.49	+0.51	A lighter raw timber. Floats better than oak logs and can be milled into Pine Planks.
+Pine Log     0.49 +0.51 A lighter raw timber. Floats better than oak logs and can be milled into Pine Planks.
 
 Oak Planks	 0.51	+0.49	General-purpose hull and deck blocks. A new inventory starts with 48.
 
