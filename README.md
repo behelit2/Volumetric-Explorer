@@ -57,6 +57,7 @@ Red Glass    1.06  −0.06  A more strongly tinted window or decorative panel. S
 ```
 
 2. Non-watertight fittings
+
 These count toward the ship’s size and mass, but none can replace a watertight hull block. Footprints are length × width × height, in voxels.
 
 ```
