@@ -77,6 +77,8 @@ Ladder         1 cell     0.10  −0.10  A thin, climbable fitting. Each section
 Small Cannon   4 × 1 × 1  4.32  −0.32  A compact deck gun. Projectile collision radius 0.085 u; impact radius 0.5 u.
 
 Large Cannon   4 × 2 × 2  17.28 −1.28  A larger deck gun. Projectile collision radius 0.17 u; impact radius 1.0 u.
+
+Door Block     Arbitrary     -      -  Used for constructing horizontal or vertical doors, minimum 2x2 footprint.
 ```
 
 3. Helm, sails, and deck systems
@@ -177,6 +179,12 @@ Compass =	Magnetite Ore + Magnetite Ore + Iron Ore + Glass
 
 Water Pump = Magnetite Ore + Copper Ore + Iron Ore + Red Glass
 
+Dock Planks =	Hewn Timber + Hewn Timber + Hewn Timber + Hewn Timber
+
+Lighthouse Light = Copper Lantern + Copper Lantern + Copper Lantern + Copper Lantern
+
+Door Block = Magnetite Ore + Plank + Plank + Plank
+
 # Wildlife / Animals
 
 Bobcat (Can be captured as a pet)
@@ -197,12 +205,13 @@ Yellowfin Tuna (Can be captured and released)
 
 Bluefin Tuna (Can be captured and released)
 
+Seagull (Can be captured and released)
 
 # Enemies
 
 While you cannot die in this game and nothing attacks your player directly, your constructed boats become targets for two types of enemies a short voyage from the initial spawn area. They will attempt to attack and sink your boats. If they manage to sink your boat, it will sink to the bottom, but all the undamaged blocks can then be recollected.
 
-Pirate Ships - Pirate ships will randomly spawn nearby in open seas. They can approach you quickly and know how to use their ship well, so early response is key to victory. They come in 3 varieties:
+Pirate Ships - Pirate ships will randomly spawn nearby in open seas. Encounters can be avoided by being near a Mermaid or by being near a dock built with "Dock Planks". They come in 3 varieties:
 
 6-gun sloop	(most common, you start seeing them 300 meters from spawn)
 
