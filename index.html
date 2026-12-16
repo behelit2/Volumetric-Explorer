@@ -80,6 +80,21 @@ body.work-open #crosshair,body.work-open #target{visibility:hidden}
 .menu-section{border-top:1px solid var(--line);padding:.55rem 0 .15rem}
 .menu-section summary{cursor:pointer;color:var(--accent);font-weight:650}
 .menu-section form{margin-top:.65rem}
+#castShadows{accent-color:var(--accent);margin:0;inline-size:1.1rem;block-size:1.1rem;cursor:pointer}
+#castShadows:focus-visible,.td-control-guide summary:focus-visible,
+.menu-section>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#shadowHelp{font-size:12px}
+.td-control-guide h3{font-size:14px;margin:.75rem 0 .4rem}
+.td-control-guide dl{display:grid;grid-template-columns:1fr 1fr;gap:.35rem .8rem;margin:.4rem 0 .75rem}
+.td-control-guide dl>div{display:grid;grid-template-columns:minmax(6rem,auto) 1fr;gap:.45rem;
+  align-items:baseline;border-bottom:1px solid var(--line);padding:.24rem 0;min-width:0}
+.td-control-guide dt{font-size:12px}
+.td-control-guide dd{margin:0;font-size:12px;color:var(--muted)}
+.td-control-guide details{padding:.36rem 0;border-top:1px solid var(--line)}
+.td-control-guide details summary{font-size:13px}
+.td-control-guide ul{margin:.35rem 0 .4rem;padding-inline-start:1.2rem;color:var(--muted);font-size:12px}
+.td-control-guide li+li{margin-top:.35rem}
+@media(max-width:530px){.td-control-guide dl{grid-template-columns:1fr}}
 #generate{flex:none}
 #lookNote:empty{display:none}
 .play-actions #play{margin-right:.4rem}
@@ -218,6 +233,11 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
           <option value="160">Very Far</option>
         </select>
       </div>
+      <div class="row">
+        <label class="label" for="castShadows">Shadows</label>
+        <input id="castShadows" type="checkbox" checked aria-describedby="shadowHelp">
+        <span id="shadowHelp" class="muted">Turn off cast shadows without turning off lights.</span>
+      </div>
       <div class="td-audio-setting">
         <label class="label" for="tdMusicVolume">Music Volume</label>
         <input id="tdMusicVolume" type="range" min="0" max="100" step="1" value="65">
@@ -236,26 +256,77 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
     </details>
     <details class="menu-section">
       <summary>Controls</summary>
-      <p class="help muted">
-      <kbd>WASD</kbd> move &nbsp; <kbd>Space</kbd> jump/swim up &nbsp; <kbd>C</kbd> dive &nbsp; <kbd>Shift</kbd> run<br>
-      Left click collect blocks, water, fish, or animals &middot; Right click place/release<br>
-      Catch a bobcat to tame it. Place it near a bed to establish its home.<br>
-      A pet parrot rides on your left shoulder while in inventory.<br>
-      Place parrots on clear surfaces, crabs on sand, and fish in water.<br>
-      Bed (land or boat): click or <kbd>F</kbd> to lie down/get up; <kbd>Shift</kbd> + left click to collect it<br>
-      Fish need submerged space; water flows normally. <kbd>Shift</kbd> + right click builds hull blocks above water<br>
-      <kbd>L</kbd> launch/moor &nbsp; <kbd>F</kbd> use/leave helm &nbsp; At helm: <kbd>W/S</kbd> thrust/reverse, <kbd>A/D</kbd> steer<br>
-      Look toward the bow when placing a helm. Mount it one block above the deck and leave standing room aft.<br>
-      Small / Large Cannon: place the breech looking toward the muzzle. At the helm, look toward a battery, hold <kbd>Space</kbd> to charge, then release to fire. Each group reloads for 1 second.<br>
-      Ladder: mount on a side face; walk into it to climb. <kbd>C</kbd> descends.<br>
-      Torch: select to hold. The flame goes out under water and relights when dry.<br>
-      Compass: select it and look down to read the dial and chart coordinates.<br>
-      Water Pump: select it and hold left click on water to collect it. Shift-click still collects once.<br>
-      Copper Lanterns travel with boats. Moor before placing or collecting fittings.<br>
-      Wheel or <kbd>Q</kbd>/<kbd>R</kbd> select &nbsp; <kbd>E</kbd> craft (live) &nbsp; <kbd>F</kbd> use helm/chest/bed<br>
-      <kbd>V</kbd> switch view &nbsp; <kbd>T</kbd> advance time &nbsp; <kbd>Esc</kbd> menu<br>
-      <kbd>Enter</kbd> chat in multiplayer &nbsp; <kbd>Esc</kbd> cancel chat
-      </p>
+      <div class="td-control-guide">
+        <h3>Quick start</h3>
+        <dl>
+          <div><dt><kbd>WASD</kbd></dt><dd>Move</dd></div>
+          <div><dt>Mouse or arrow keys</dt><dd>Look around</dd></div>
+          <div><dt><kbd>Space</kbd> / <kbd>Shift</kbd></dt><dd>Jump / run</dd></div>
+          <div><dt>Left click</dt><dd>Collect</dd></div>
+          <div><dt>Right click</dt><dd>Place or release</dd></div>
+          <div><dt>Wheel or <kbd>Q</kbd>/<kbd>R</kbd></dt><dd>Select an item</dd></div>
+          <div><dt><kbd>E</kbd> / <kbd>F</kbd></dt><dd>Craft / use a fixture</dd></div>
+          <div><dt><kbd>V</kbd> / <kbd>Esc</kbd></dt><dd>Switch view / open menu</dd></div>
+        </dl>
+        <details>
+          <summary>Movement &amp; camera</summary>
+          <ul>
+            <li>With Captured mouse, move the mouse to look. With Click and drag,
+              drag to look and use a short click to interact. Arrow keys work in both modes.</li>
+            <li>In water, <kbd>Space</kbd> swims up and <kbd>C</kbd> dives. Walk into a ladder
+              to climb; <kbd>C</kbd> descends. Mount ladders on a vertical face.</li>
+            <li><kbd>V</kbd> switches between first person and over the shoulder.
+              <kbd>T</kbd> advances time in solo play only.</li>
+          </ul>
+        </details>
+        <details>
+          <summary>Building &amp; crafting</summary>
+          <ul>
+            <li>Left click collects blocks, water, fish, or animals. Right click places
+              the selected item or releases it. <kbd>Shift</kbd> + right click builds
+              hull blocks above water.</li>
+            <li><kbd>E</kbd> opens crafting. Use Crafting Help to see recipes.
+              The world keeps running.</li>
+            <li>Aim at a chest and press <kbd>F</kbd> to open it. Click a bed or press
+              <kbd>F</kbd> to lie down or get up. <kbd>Shift</kbd> + left click collects a bed.</li>
+          </ul>
+        </details>
+        <details>
+          <summary>Sailing</summary>
+          <ul>
+            <li><kbd>L</kbd> launches a build, moors a boat, or raises its anchor.
+              Moor before editing the hull or its fittings. Copper Lanterns travel with the boat.</li>
+            <li>Look toward the bow when placing the helm. Mount it one block above
+              the deck and leave standing room behind it. <kbd>F</kbd> takes or leaves the helm.</li>
+            <li>At the helm, <kbd>W</kbd>/<kbd>S</kbd> control thrust and reverse;
+              <kbd>A</kbd>/<kbd>D</kbd> steer.</li>
+            <li>Place the cannon breech while looking in the direction it should face.
+              At the helm, look toward a battery, hold <kbd>Space</kbd> to charge,
+              and release to fire. Each battery reloads in one second.</li>
+          </ul>
+        </details>
+        <details>
+          <summary>Tools &amp; wildlife</summary>
+          <ul>
+            <li><strong>Water Pump:</strong> aim at water and hold left click to pump
+              nearby cells. <kbd>Shift</kbd> + left click still collects once as usual.</li>
+            <li><strong>Compass:</strong> select it and look down to read the dial and
+              coordinates. <strong>Torch:</strong> select it to hold it; it goes out
+              underwater and relights when dry.</li>
+            <li>Catch a bobcat to tame it, then place it near a bed to give it a home.
+              A pet parrot rides on your left shoulder while in inventory.</li>
+            <li>Release parrots onto clear surfaces, crabs onto sand, and fish into
+              water deep enough to cover them.</li>
+          </ul>
+        </details>
+        <details>
+          <summary>Multiplayer chat</summary>
+          <ul>
+            <li><kbd>Enter</kbd> opens chat and sends your message. <kbd>Esc</kbd>
+              cancels chat; outside chat it opens the menu.</li>
+          </ul>
+        </details>
+      </div>
     </details>
   </main>
 </div>
@@ -379,6 +450,7 @@ const canvas = $("scene");
 const DEFAULT_SEED = "Timeline", GENERATOR_VERSION = 4, LEGACY_GENERATOR = 3;
 // tidelands-patch: grounded-pets-water-pump-v1 sha256=58001d440b89c7028d24b2e33df9d145a5c8640990bee80f18b2a78c9d648454
 // tidelands-patch: four-sided-fire-beds-landmarks-stacks-v1 a081a98b5719cf84e8b1708ef70e85051402c45be266885bcef4c4dd52d1a651
+// tidelands-patch: shadows-step-pump-controls-v1 sha256=940c3038fc2adcce62aac836e7d3956484b1ba2413f8c063130a8201d2a304d2
 // tidelands-patch: distant-vegetation-and-directed-helm-v2
 // tidelands-patch: cabin-lod-and-saves-v1
 // tidelands-patch: weather-water-fish-and-settings-v1
@@ -2295,8 +2367,8 @@ class Simulation {
     else {
       this.move("y",-.515);
       const rise=p.y-y;
-      // Cancel the instant rise for the eye only. Collision uses the new
-      // height now; subsequent simulation ticks ease the eye up to it.
+      // Collision uses the new height now. The camera and the drawn pose
+      // share this offset while the presentation catches up.
       if(!p.swim&&rise>EPS) this.stepLag=Math.min(STEP_VIEW_MAX,this.stepLag+rise);
     }
   }
@@ -3695,16 +3767,64 @@ void main(){
   vUV=aUV; vAO=aMat.z/255.; vTile=aMat.x; vNorm=rotated(N[int(aMat.y)%6]);
   gl_Position=uVP*vec4(vPos,1.);
 }`;
+const SUN_SHADOW_RADIUS=42;
+const SUN_SHADOW_UNIFORMS="uShadow uLightVP uShadowPixel uShadowRadius uShadowStrength";
+const SUN_RECEIVE=`
+uniform highp sampler2D uShadow;
+uniform mat4 uLightVP;
+uniform float uShadowPixel,uShadowRadius,uShadowStrength;
+float sunShadowAt(vec3 pos,vec3 n,vec3 eyeDelta,float ndl){
+  if(ndl<=0.||uShadowStrength<.001)return 1.;
+  vec3 p=(uLightVP*vec4(pos+n*.015,1.)).xyz*.5+.5;
+  float edge=min(min(p.x,1.-p.x),min(p.y,1.-p.y));
+  float amount=uShadowStrength*smoothstep(.014,.09,edge)*
+    (1.-smoothstep(uShadowRadius*.6,uShadowRadius*.95,length(eyeDelta.xz)));
+  if(amount<.001||p.z<=0.||p.z>=1.)return 1.;
+  float depth=p.z-.00012-.00024*(1.-ndl),lit=0.;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+    vec2 uv=p.xy+vec2(float(x),float(y))*uShadowPixel;
+    lit+=step(depth,textureLod(uShadow,uv,0.).r);
+  }
+  return mix(1.,lit/9.,amount);
+}`;
 const FIRE_LIGHT_UNIFORMS=
-  "uFireCount uFirePos[0] uFirePower[0] uFireColor[0] uFireMap0 uFireMap1";
+  "uFireCount uFirePos[0] uFirePower[0] uFireColor[0] uFireMap0 uFireMap1 uFireTexel";
 const HULL_WATER_UNIFORMS=
   "uHullCount uHullOrigin[0] uHullTurn[0] uHullSize[0] uHullMask uAboardWater";
 const FIRE_RECEIVE=`
 uniform int uFireCount;
 uniform vec4 uFirePos[${FIXTURE_LIGHT_MAX}];
-uniform vec2 uFirePower[${FIXTURE_LIGHT_MAX}];
+uniform vec3 uFirePower[${FIXTURE_LIGHT_MAX}];
 uniform vec3 uFireColor[${FIXTURE_LIGHT_MAX}];
 uniform highp samplerCube uFireMap0,uFireMap1;
+uniform float uFireTexel;
+float fireDepthCompare(vec3 direction,float depth,float slot){
+  float stored=slot<.5?textureLod(uFireMap0,direction,0.).r:
+    textureLod(uFireMap1,direction,0.).r;
+  return step(depth,stored);
+}
+float fireShadowAt(vec3 delta,vec3 n,float facing,float range,float slot){
+  vec3 ray=delta+n*.014;
+  float len=length(ray);
+  if(len<.06)return 1.;
+  vec3 dir=ray/len;
+  // Roughly the same world-space tap spacing as the directional map.
+  // Use fixed directions, not a rotating pattern or per-face UV offsets.
+  float spread=min(.12,max(uFireTexel*.72,.055/max(.55,len)));
+  float bias=mix(.046,.019,facing);
+  float plane=dot(n,dir);
+  float sum=4.*fireDepthCompare(dir,clamp((len-bias)/range,0.,1.),slot);
+  for(int z=-1;z<=1;z+=2)for(int y=-1;y<=1;y+=2)for(int x=-1;x<=1;x+=2){
+    vec3 tap=normalize(dir+spread*vec3(float(x),float(y),float(z)));
+    float slope=dot(n,tap),distance=len;
+    // A small receiver-plane correction reduces false self-shadowing.
+    // Clamp it at grazing angles and on curved receivers.
+    if(plane<-.18&&slope<-.18)
+      distance=clamp(len*plane/slope,len-.16,len+.16);
+    sum+=fireDepthCompare(tap,clamp((distance-bias)/range,0.,1.),slot);
+  }
+  return sum/12.;
+}
 vec3 fireLight(vec3 p,vec3 n) {
   vec3 light=vec3(0.);
   for(int i=0;i<${FIXTURE_LIGHT_MAX};i++){
@@ -3715,12 +3835,10 @@ vec3 fireLight(vec3 p,vec3 n) {
     if(d2>=lamp.w*lamp.w||d2<.000004)continue;
     float d=sqrt(d2),facing=max(0.,dot(n,-delta/d));
     if(facing<=0.)continue;
-    float lit=1.,slot=uFirePower[i].y;
-    if(slot>=-.5){
-      vec3 ray=delta+n*.018;
-      float stored=slot<.5?texture(uFireMap0,ray).r:texture(uFireMap1,ray).r;
-      lit=step((length(ray)-.021)/lamp.w,stored);
-    }
+    vec3 power=uFirePower[i];
+    float lit=1.;
+    if(power.y>=-.5&&power.z>.001)
+      lit=mix(1.,fireShadowAt(delta,n,facing,lamp.w,power.y),power.z);
     float falloff=(1.-smoothstep(.6,lamp.w,d))/(1.+.34*d2);
     light+=uFireColor[i]*uFirePower[i].x*falloff*facing*lit;
   }
@@ -3759,31 +3877,17 @@ flat in vec3 vNorm;
 flat in float vTile;
 out vec4 color;
 uniform highp sampler2DArray uTiles;
-uniform highp sampler2D uShadow;
-uniform mat4 uLightVP;
 uniform vec3 uEye,uLight,uDirect,uAmbient;
-uniform float uShadowPixel,uShadowRadius,uShadowStrength,uFog;
+uniform float uFog;
 ${ATM}
 ${CLOUD_RECEIVE}
 ${FIRE_RECEIVE}
-float shadow(vec3 d,float ndl){
-  vec4 clip=uLightVP*vec4(vPos+vNorm*.015,1.);
-  vec3 p=clip.xyz*.5+.5;
-  float edge=min(min(p.x,1.-p.x),min(p.y,1.-p.y));
-  float amt=uShadowStrength*smoothstep(.014,.09,edge)*(1.-smoothstep(uShadowRadius*.6,uShadowRadius*.95,length(d.xz)));
-  if(amt<.001||p.z<=0.||p.z>=1.) return 1.;
-  float depth=p.z-.00012-.00024*(1.-ndl);
-  float lit=0.;
-  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)
-    lit+=step(depth,texture(uShadow,p.xy+vec2(float(x),float(y))*uShadowPixel).r);
-  return mix(1.,lit/9.,amt);
-}
+${SUN_RECEIVE}
 void main(){
   vec3 d=vPos-uEye; float dist=length(d.xz);
   if(dist>=uFog) discard;
   float ndl=max(0.,dot(vNorm,uLight));
-  float light=ndl>0.&&uShadowStrength>.001?shadow(d,ndl):1.;
-  light*=cloudShadowAt(vPos);
+  float light=sunShadowAt(vPos,vNorm,d,ndl)*cloudShadowAt(vPos);
   vec4 texel=texture(uTiles,vec3(vUV,vTile));
   if(vTile==${ladderTile.toFixed(1)}&&texel.a<.35)discard;
   bool glazing=vTile==${clearGlassTile.toFixed(1)}||vTile==${redGlassTile.toFixed(1)};
@@ -4039,7 +4143,7 @@ class CloudRenderer {
   discard(t) {
     if(t) {this.g.deleteFramebuffer(t.fbo);this.g.deleteTexture(t.tex);}
   }
-  prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under) {
+  prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under,castShadows) {
     const g=this.g,clock=sim.w.clock,state=sim.weather.sample(clock);
     this.cover=state.cover;
 
@@ -4069,9 +4173,9 @@ class CloudRenderer {
     const projectX=cam.x+light[0]*(CLOUD_BOTTOM-cam.y)/ly;
     const projectZ=cam.z+light[2]*(CLOUD_BOTTOM-cam.y)/ly;
     const center=[Math.round(projectX/texel)*texel,Math.round(projectZ/texel)*texel];
-    const needShadow=seedChanged||clock<this.shadowAt||clock-this.shadowAt>=.12||
+    const needShadow=castShadows&&(seedChanged||clock<this.shadowAt||clock-this.shadowAt>=.12||
       span!==this.span||center[0]!==this.shadowWorld[0]||center[1]!==this.shadowWorld[1]||
-      dot(light,this.shadowLight)<.99998;
+      dot(light,this.shadowLight)<.99998);
     const needEnv=seedChanged||clock<this.envAt||clock-this.envAt>=.30||
       Math.hypot(cam.x-this.envPosition[0],cam.y-this.envPosition[1],
                  cam.z-this.envPosition[2])>6||dot(light,this.envLight)<.99998;
@@ -4112,7 +4216,8 @@ class CloudRenderer {
       this.shadowAt=clock;
     }
     this.shadowCenter=[this.shadowWorld[0]-ox,this.shadowWorld[1]-oz];
-    this.strength=smooth(.035,.14,light[1]);
+    this.strength=castShadows?smooth(.035,.14,light[1]):0;
+    if(!castShadows)this.shadowAt=-Infinity;
 
     if(needEnv) {
       begin(this.environment,this.env,20);
@@ -4189,23 +4294,10 @@ flat in float vPart;
 flat in int vVariant;
 out vec4 color;
 uniform vec3 uEye,uLight,uDirect,uAmbient;
-uniform float uFog,uShadowPixel,uShadowRadius,uShadowStrength;
-uniform mat4 uLightVP;
-uniform highp sampler2D uShadow;
+uniform float uFog;
 ${ATM}
 ${CLOUD_RECEIVE}
-float objectShadow(vec3 n,vec3 d,float ndl) {
-  if(uShadowStrength<.001) return 1.;
-  vec3 p=(uLightVP*vec4(vPos+n*.009,1.)).xyz*.5+.5;
-  float edge=min(min(p.x,1.-p.x),min(p.y,1.-p.y));
-  float amount=uShadowStrength*smoothstep(.014,.09,edge)*
-    (1.-smoothstep(uShadowRadius*.6,uShadowRadius*.95,length(d.xz)));
-  if(amount<.001||p.z<=0.||p.z>=1.) return 1.;
-  float depth=p.z-.00012-.00024*(1.-ndl),lit=0.;
-  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
-    lit+=step(depth,texture(uShadow,p.xy+vec2(float(x),float(y))*uShadowPixel).r);
-  return mix(1.,lit/9.,amount);
-}
+${SUN_RECEIVE}
 void main() {
   vec3 d=vPos-uEye;
   float distance=length(d.xz);
@@ -4228,7 +4320,7 @@ void main() {
   if(vPart>2.5) base=vPart>3.5?vec3(.96,.98,1.):vec3(.012,.018,.025);
   vec3 n=normalize(vNormal);
   float ndl=max(0.,dot(n,uLight));
-  float light=objectShadow(n,d,ndl)*cloudShadowAt(vPos);
+  float light=sunShadowAt(vPos,n,d,ndl)*cloudShadowAt(vPos);
   vec3 col=base*(uAmbient*(.82+.15*n.y)+uDirect*ndl*light);
   col=mix(col,col*vec3(.56,.89,.95),uUnder);
   float fog=max(smoothstep(uFog*.58,uFog,distance),
@@ -4833,12 +4925,13 @@ class Renderer {
     }
     const water=sim.fleet.playSurface(cam.x,cam.y,cam.z);
     const under=water&&water.y>cam.y+.013?1:0;
-    this.clouds.prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under);
+    const castShadows=shadowsOn;
+    this.clouds.prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under,castShadows);
     view(this.v,cam.r,cam.u,cam.f.map(x=>-x),eye);
     perspective(this.p,tan,aspect,.055,Math.hypot(distance+18,H*EDGE)+12);
     mul(this.vp,this.p,this.v);planes(this.fr,this.vp);
 
-    const sr=42,shadow=this.shadowOK&&sun.shadow>.001;
+    const sr=SUN_SHADOW_RADIUS,shadow=castShadows&&this.shadowOK&&sun.shadow>.001;
     if(shadow) {
       const light=sun.light,r=unit(cross([0,1,0],light)),u=cross(light,r);
       const center=[cam.x,cam.y+1,cam.z],texel=2*sr/this.shadowSize;
@@ -4850,14 +4943,16 @@ class Renderer {
     }
 
     const solids=[],liquids=[],panes=[],casts=[],fireCasts=[];
-    const lights=this.fires.choose(sim,cam,ox,oz,sun,distance,actors);
+    const lights=this.fires.choose(sim,cam,ox,oz,sun,distance,actors,
+      castShadows,performance.now()/1000);
+    const shadowedLights=lights.filter(l=>l.shadow>=0);
     const add=(m,x,y,z,x0,y0,z0,x1,y1,z1,wet=false,cast=false,c=1,s=0,aboard=false,fireCast=cast,pane=false)=>{
       if(!m) return;
       const main=visible(this.fr,x0,y0,z0,x1,y1,z1);
       const sh=shadow&&cast&&visible(this.lfr,x0,y0,z0,x1,y1,z1);
       const d={m,x,y,z,c,s,x0,y0,z0,x1,y1,z1,aboard,
         sort:((x0+x1)*.5-eye[0])**2+((z0+z1)*.5-eye[2])**2+((y0+y1)*.5-eye[1])**2};
-      if(fireCast&&lights.some(l=>l.shadow>=0&&touchesFire(d,l)))fireCasts.push(d);
+      if(fireCast&&shadowedLights.some(l=>touchesFire(d,l)))fireCasts.push(d);
       if(sh) casts.push(d);
       if(main) (pane?panes:wet?liquids:solids).push(d);
     };
@@ -6253,9 +6348,10 @@ class FireLights {
     perspective(this.p,1,1,.05,FIRE_RADIUS);
     this.fr=new Float32Array(24);
     this.pos=new Float32Array(FIXTURE_LIGHT_MAX*4);
-    this.power=new Float32Array(FIXTURE_LIGHT_MAX*2);
+    this.power=new Float32Array(FIXTURE_LIGHT_MAX*3);
     this.colors=new Float32Array(FIXTURE_LIGHT_MAX*3);
     this.slots=[];this.lights=[];this.cold=new Map();
+    this.shadowFrame=null;
     this.shipIds=new WeakMap();this.nextShipId=1;this.world=null;
     for(let i=0;i<FIXTURE_SHADOWS;i++){
       const tex=g.createTexture();
@@ -6271,10 +6367,57 @@ class FireLights {
       g.drawBuffers([g.NONE]);g.readBuffer(g.NONE);
       this.slots.push({
         tex,ok:g.checkFramebufferStatus(g.FRAMEBUFFER)===g.FRAMEBUFFER_COMPLETE,
-        key:null,drawn:[],at:-Infinity
+        key:null,owner:null,mix:0,drawn:[],at:-Infinity
       });
     }
     g.bindFramebuffer(g.FRAMEBUFFER,null);
+  }
+  resetShadows(){
+    this.shadowFrame=null;
+    for(const s of this.slots){
+      s.owner=s.key=null;s.mix=0;s.at=-Infinity;
+      s.world=s.source=null;s.drawn=[];s.actorSnap=[];
+    }
+  }
+  assignShadows(lights,enabled,now){
+    if(!enabled){
+      if(this.shadowFrame!==null)this.resetShadows();
+      return;
+    }
+    const dt=this.shadowFrame===null?1/60:clamp(now-this.shadowFrame,0,.05);
+    this.shadowFrame=now;
+    const slots=this.slots.filter(s=>s.ok);
+    const owned=new Set(slots.map(s=>s.owner));
+    const candidates=lights.filter(l=>l.id!==TORCH_ITEM);
+    const rank=l=>(l.d+1)*(owned.has(l.key)?.72:1);
+    candidates.sort((a,b)=>rank(a)-rank(b)||a.key.localeCompare(b.key));
+    const wanted=candidates.slice(0,slots.length);
+    const keep=new Set(wanted.map(l=>l.key));
+    const live=new Map(candidates.map(l=>[l.key,l]));
+
+    for(const slot of slots){
+      if(!live.has(slot.owner)){
+        slot.owner=null;slot.mix=0;
+      }else if(keep.has(slot.owner)){
+        slot.mix=Math.min(1,slot.mix+dt/.16);
+      }else{
+        slot.mix=Math.max(0,slot.mix-dt/.16);
+        if(!slot.mix)slot.owner=null;
+      }
+    }
+    for(const lamp of wanted){
+      if(slots.some(s=>s.owner===lamp.key))continue;
+      const slot=slots.find(s=>s.owner===null);
+      if(!slot)break;
+      // The prior owner has faded out. prepare() checks the cache key
+      // and renders the new source before a receiver samples this slot.
+      slot.owner=lamp.key;slot.mix=Math.min(1,dt/.16);
+    }
+    this.slots.forEach((slot,i)=>{
+      const lamp=live.get(slot.owner);
+      if(!slot.ok||!lamp||!slot.mix)return;
+      lamp.shadow=i;lamp.shadowMix=ease(slot.mix);
+    });
   }
   sourceColumn(w,cx,cz,entry){
     const k=key2(cx,cz),live=w.cols.get(k);
@@ -6287,10 +6430,11 @@ class FireLights {
     if(this.cold.size>96)this.cold.delete(this.cold.keys().next().value);
     return cached.c;
   }
-  choose(sim,cam,ox,oz,sun,distance,actors){
+  choose(sim,cam,ox,oz,sun,distance,actors,enabled,now){
     const w=sim.w;
     if(this.world!==w){
       this.world=w;this.cold.clear();this.lights=[];
+      this.resetShadows();
     }
     const previous=new Set(this.lights.map(l=>l.key));
     const night=1-smooth(-.05,.14,sun.sun[1]),list=[];
@@ -6356,16 +6500,7 @@ class FireLights {
       selected.push(lamp);
       if(selected.length===FIXTURE_LIGHT_MAX)break;
     }
-    const shadowed=selected.filter(l=>l.id!==TORCH_ITEM).slice(0,FIXTURE_SHADOWS),used=new Set();
-    // Keep an existing source in its cubemap slot when rankings swap.
-    for(const lamp of shadowed){
-      const i=this.slots.findIndex((slot,j)=>slot.ok&&!used.has(j)&&slot.key===lamp.key);
-      if(i>=0){lamp.shadow=i;used.add(i);}
-    }
-    for(const lamp of shadowed)if(lamp.shadow<0){
-      const i=this.slots.findIndex((slot,j)=>slot.ok&&!used.has(j));
-      if(i>=0){lamp.shadow=i;used.add(i);}
-    }
+    this.assignShadows(selected,enabled,now);
     return this.lights=selected;
   }
   prepare(world,clock,casters,ox,oz,draw,actors){
@@ -6374,7 +6509,7 @@ class FireLights {
     for(let j=0;j<this.lights.length;j++){
       const lamp=this.lights[j];
       this.pos.set([...lamp.p,lamp.radius],j*4);
-      this.power.set([lamp.glow,lamp.shadow],j*2);
+      this.power.set([lamp.glow,lamp.shadow,lamp.shadowMix??0],j*3);
       this.colors.set(lamp.color,j*3);
       if(lamp.shadow<0)continue;
       const i=lamp.shadow,slot=this.slots[i];
@@ -6390,13 +6525,14 @@ class FireLights {
       const sameActors=near.length===oldActors.length&&near.every((a,k)=>
         a.id===oldActors[k].id&&a.mesh===oldActors[k].mesh);
       if(topology&&sameActors){
-        if(clock-slot.at<.067)continue;
         if(snap.every((q,k)=>q.every((n,h)=>n===slot.drawn[k][h]))&&
            near.every((a,k)=>avSameBones(a.bones,oldActors[k].bones)))continue;
       }
       slot.key=lamp.key;slot.world=world;slot.ox=ox;slot.oz=oz;
       slot.drawn=snap;slot.at=clock;slot.source=lamp.p.slice();
       slot.actorSnap=near.map(a=>({id:a.id,mesh:a.mesh,bones:a.bones.slice()}));
+      g.disable(g.BLEND);g.disable(g.POLYGON_OFFSET_FILL);
+      g.enable(g.DEPTH_TEST);g.enable(g.CULL_FACE);g.depthMask(true);
       g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,null);
       g.bindFramebuffer(g.FRAMEBUFFER,this.fbo);g.viewport(0,0,this.size,this.size);
       g.useProgram(p.p);
@@ -6425,7 +6561,8 @@ class FireLights {
     const g=this.g,u=p.u;
     g.uniform1i(u.uFireCount,this.lights.length);
     g.uniform4fv(u["uFirePos[0]"],this.pos);
-    g.uniform2fv(u["uFirePower[0]"],this.power);
+    g.uniform3fv(u["uFirePower[0]"],this.power);
+    g.uniform1f(u.uFireTexel,2/this.size);
     g.uniform3fv(u["uFireColor[0]"],this.colors);
     for(let i=0;i<FIXTURE_SHADOWS;i++){
       g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,this.slots[i].tex);
@@ -6765,6 +6902,9 @@ function avFigure(s){
     const [x,y,z]=torchMount(f,ox,oz).tip;
     if(!pointWet(s.w,x+ox,y,z+oz))f.torch=2;
   }
+  // Keep the wetness probe above on the original pose. Only the translated
+  // render pose (including its hands and shadow casters) uses the spring.
+  if(!s.rest&&!s.p.driver&&!q)f.p[1]-=s.stepLag;
   return f;
 }
 const AV_VS=`#version 300 es
@@ -6795,21 +6935,16 @@ precision highp float;
 in vec3 vP,vN,vC;
 out vec4 color;
 uniform vec3 uEye,uLight,uDirect,uAmbient;
-uniform float uFog,uAvShade;
-uniform mat4 uLightVP;
-uniform highp sampler2D uShadow;
+uniform float uFog;
 ${ATM}
 ${CLOUD_RECEIVE}
 ${FIRE_RECEIVE}
+${SUN_RECEIVE}
 void main(){
   vec3 d=vP-uEye,n=normalize(vN);
-  float dist=length(d.xz),ndl=max(0.,dot(n,uLight)),shade=1.;
+  float dist=length(d.xz),ndl=max(0.,dot(n,uLight));
   if(dist>=uFog)discard;
-  if(uAvShade>.001&&ndl>0.){
-    vec3 q=(uLightVP*vec4(vP+n*.012,1.)).xyz*.5+.5;
-    if(all(greaterThan(q,vec3(.001)))&&all(lessThan(q,vec3(.999))))
-      shade=mix(1.,step(q.z-.00032,texture(uShadow,q.xy).r),uAvShade);
-  }
+  float shade=sunShadowAt(vP,n,d,ndl);
   vec3 col=vC*(uAmbient*(.88+.11*n.y)+
     uDirect*ndl*shade*cloudShadowAt(vP)+fireLight(vP,n));
   col=mix(col,col*vec3(.57,.89,.94),uUnder);
@@ -6994,7 +7129,7 @@ class AvatarDraw{
     this.r=r;const g=this.g=r.gl;
     const base="uVP uBones[0] uPaint[0]";
     this.main=program(g,AV_VS,AV_FS,base+" "+ATM_UNIFORMS+" "+CLOUD_RECEIVER_UNIFORMS+
-      " "+FIRE_LIGHT_UNIFORMS+" uEye uLight uDirect uAmbient uFog uAvShade uLightVP uShadow");
+      " "+FIRE_LIGHT_UNIFORMS+" uEye uLight uDirect uAmbient uFog "+SUN_SHADOW_UNIFORMS);
     this.preview=program(g,AV_VS,AV_PRE_FS,base);
     this.depth=program(g,AV_VS,DEPTH_FS,"uVP uBones[0]");
     this.fireDepth=program(g,AV_VS,AV_FIRE_CASTER_FS,"uVP uBones[0] uSource uRange");
@@ -7067,7 +7202,10 @@ class AvatarDraw{
     g.useProgram(p.p);r.atmosphere(p,sun,under);r.clouds.bind(p);r.fires.bind(p);
     g.uniform3fv(u.uEye,eye);g.uniform3fv(u.uLight,sun.light);
     g.uniform3fv(u.uDirect,sun.direct);g.uniform3fv(u.uAmbient,sun.ambient);
-    g.uniform1f(u.uFog,distance-1);g.uniform1f(u.uAvShade,shadow?sun.shadow:0);
+    g.uniform1f(u.uFog,distance-1);
+    g.uniform1f(u.uShadowStrength,shadow?sun.shadow:0);
+    g.uniform1f(u.uShadowPixel,1/r.shadowSize);
+    g.uniform1f(u.uShadowRadius,SUN_SHADOW_RADIUS);
     g.uniformMatrix4fv(u.uLightVP,false,r.lvp);
     g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,r.shadowTex);g.uniform1i(u.uShadow,1);
     this.issue(p,a,r.vp,true,bodyOnly);
@@ -11168,6 +11306,18 @@ let invShown=-1,noticeShown=-1,noticeUntil=0;
 const CHECKPOINT_MS=30_000;
 let localDB=null,localReady=false,head=null,savingLocal=false,saveAgain=false;
 
+const SHADOW_PREF="pirate-tidelands-cast-shadows-v1";
+let shadowsOn=true;
+try{shadowsOn=localStorage.getItem(SHADOW_PREF)!=="off";}catch(_){}
+const shadowToggle=$("castShadows");
+shadowToggle.checked=shadowsOn;
+shadowToggle.addEventListener("change",()=>{
+  shadowsOn=shadowToggle.checked;
+  try{localStorage.setItem(SHADOW_PREF,shadowsOn?"on":"off");}catch(_){}
+  renderer?.fires?.resetShadows();
+  if(renderer?.clouds)renderer.clouds.shadowAt=-Infinity;
+});
+
 function distance() {
   return session?.settings.viewDistance??Number($("distance").value);
 }
@@ -11208,6 +11358,7 @@ function enterOnlinePlay(){
 }
 function controls() {
   $("distance").disabled=busy||!running;
+  shadowToggle.disabled=busy||!running;
   for(const k of ["play","mouseLook","generate","exportSave","importSave","resumeSave","avOpen"])
     $(k).disabled=busy||!running;
   playLabel();
@@ -11963,7 +12114,7 @@ function hotbar(){
     inv.selected===WC_CAT_ITEM?" · Right click on dry ground":
     inv.selected===WC_CRAB_ITEM?" · Right click on sand":
     WC_BIRD_ITEMS.includes(inv.selected)?" · Right click to perch":
-    inv.selected===WATER_PUMP_ITEM?" · Hold left click to pump":
+    inv.selected===WATER_PUMP_ITEM?" · Hold left click to pump nearby water":
     isHullPart(inv.selected)?" · Hull part":""}`;
   const start=stock.length>9?clamp(sel-4,0,stock.length-9):0;
   for(const [id,n] of stock.slice(start,start+9)){
@@ -11992,7 +12143,7 @@ function hud(now,hit,pose=null) {
       " · Left click to collect":" · Left click to catch"):
     hit.fish?
     itemName(hit.id)+" · Left click to collect":hit.water?
-    `Water · ${itemCount(WATER_ITEM,hit.water)} block · ${wpAiming(sim)?"Hold left click to pump":"Left click to collect"}`:
+    `Water · ${itemCount(WATER_ITEM,hit.water)} block · ${wpAiming(sim)?"Hold left click to pump nearby water":"Left click to collect"}`:
     blocks[hit.id].name+(hit.id===B.CHEST?(hit.ship&&!hit.ship.moored?" · L to moor":" · F to open"):
     hit.id===B.BED?" · click / F to rest · Shift-click to collect":
     hit.id===B.LADDER?" · Walk into it to climb · C down":hit.ship?hit.id===B.HELM?
@@ -13340,7 +13491,9 @@ const MP={
         this.selfPose.compass=own.pose.compass;
         this.selfPose.waterPump=own.pose.waterPump;
         this.selfPose.parrot=wcShoulder(sim.inv);
-        this.selfPose.p[0]+=dx;this.selfPose.p[2]+=dz;
+        // mpFigure(pred) already includes the step spring. Add only
+        // the reconciliation offset used by the display eye.
+        this.selfPose.p[0]+=dx;this.selfPose.p[1]+=dy;this.selfPose.p[2]+=dz;
       }
       if(!sim.p.driver&&!sim.rest){
         if(!this.selfPose.climb)this.selfPose.yaw=sim.yaw;
@@ -13623,6 +13776,7 @@ function mpSpawn(a){
         const y=Math.round((base[1]+dy)/EDGE)*EDGE+3*EPS;
         if(mpSpawnOccupied(a,x,y,z)||!avStandOK(a,[x,y,z]))continue;
         Object.assign(a.p,{x,y,z,vy:0,ground:true,swim:false,driver:null,rider:null,seat:null});
+        a.stepLag=a.stepLagVelocity=0;a.av.boom=null;
         return;
       }
     }
@@ -18632,7 +18786,7 @@ function pcAlignNap(W,e,day,busy,onBed){
 
 // Water Pump. This input is sampled with movement, not with mouse events
 // or a browser timer. Only the single-player simulation or host mutates water.
-const WP_PERIOD=8*DT,WP_NEAR=.021,WP_TINY=1e-7;
+const WP_PERIOD=7*DT,WP_NEAR=.021,WP_TINY=1e-7;
 const WP_ICON=[
   "....11..","...001..","..1121..","..12321.",
   "..123211",".1110110",".4004...",".4..4..."
@@ -18700,15 +18854,20 @@ function wpWetAt(o,d,x,y,z,n,t,end,mask){
   return a?wpClearSpan(Math.max(WP_NEAR,t,a.near),Math.min(end,a.far),mask):null;
 }
 
-function wpTarget(s,cam=s.camera()){
+function wpBeamLimit(s,cam,cap=REACH){
   const w=s.w,o=[cam.x,cam.y,cam.z],d=cam.f;
   const solid=s.solidTarget(cam);
-  let limit=solid?Math.min(REACH,solid.t-EPS):REACH;
-  if(limit<=WP_NEAR)return null;
+  let limit=Math.min(cap,solid?solid.t-EPS:REACH);
+  if(limit<=WP_NEAR)return limit;
   // Never project a pickup through an unstreamed piece of the world.
   const missing=ray(o,d,limit,(x,y,z,t)=>!w.col(x,z)||y<0?{t}:null);
   if(missing)limit=Math.min(limit,missing.t-EPS);
+  return limit;
+}
+
+function wpTarget(s,cam=s.camera(),limit=wpBeamLimit(s,cam)){
   if(limit<=WP_NEAR)return null;
+  const w=s.w,o=[cam.x,cam.y,cam.z],d=cam.f;
 
   const hit=(x,y,z,t,n,ship=null)=>({kind:"water",id:WATER_ITEM,x,y,z,t,water:n,ship});
   const masks=[];
@@ -18743,6 +18902,116 @@ function wpTarget(s,cam=s.camera()){
   return land||best;
 }
 
+const WP_PULSE_EIGHTHS=8,WP_FAN_WIDTH=EDGE*1.12;
+const WP_FAN=[[1,0],[-1,0],[0,1],[0,-1]];
+const WP_NEIGHBORS=[ADJ[0],ADJ[1],ADJ[4],ADJ[5],ADJ[3],ADJ[2]];
+
+function wpIntake(s,cam=s.camera(),wide=true){
+  const limit=wpBeamLimit(s,cam),center=wpTarget(s,cam,limit);
+  if(center||!wide||limit<=WP_NEAR)return center;
+
+  // Reacquire nearby water when the center runs dry. Each ray starts at
+  // the real aim origin, has its own solid/streaming cutoff, and cannot
+  // extend past the center ray's blocker or the small intake aperture.
+  let best=null;
+  for(const spread of [.085,.145,.25]){
+    const k=Math.hypot(1,spread);
+    for(const [x,y] of WP_FAN){
+      const cap=Math.min(REACH,limit*k,WP_FAN_WIDTH*k/spread,best?.t??REACH);
+      if(cap<=WP_NEAR)continue;
+      const test={...cam,f:cam.f.map((a,i)=>
+        (a+spread*(x*cam.r[i]+y*cam.u[i]))/k)};
+      const h=wpTarget(s,test,wpBeamLimit(s,test,cap));
+      if(h&&(!best||h.t<best.t))best=h;
+    }
+  }
+  return best;
+}
+
+function wpSite(s,v,x,y,z){
+  if(v){
+    const g=v.hold,i=holdIndex(g,x,y,z);
+    if(i<0||g.mask[i]!==1||!g.fill[i])return null;
+    return {x,y,z,i,n:g.fill[i],take:0};
+  }
+  const w=s.w;
+  if(w.solid(x,y,z))return null; // Includes an unloaded column.
+  const n=w.wet(x,y,z);
+  return n?{x,y,z,n,take:0}:null;
+}
+
+function wpOwns(s,v,p){
+  const cell=s.fleet.waterCell(...p);
+  return v?cell?.ship===v&&cell.level>0&&p[1]<cell.top-EPS:!cell;
+}
+
+function wpWetLink(s,v,a,b){
+  const vertical=a.y!==b.y;
+  if(vertical&&(a.y<b.y?a.n:b.n)!==8)return false;
+  const center=[
+    (a.x+b.x+1)*HALF,
+    vertical?Math.max(a.y,b.y)*EDGE:(a.y+Math.min(a.n,b.n)/16)*EDGE,
+    (a.z+b.z+1)*HALF
+  ];
+  // Test both sides of the shared wet face. A rotated hull can mask
+  // terrain water even when both world voxels contain liquid.
+  for(const offset of [-.001,.001]){
+    const q=[center[0]+(b.x-a.x)*offset,center[1]+(b.y-a.y)*offset,
+      center[2]+(b.z-a.z)*offset];
+    if(!wpOwns(s,v,v?v.world(...q):q))return false;
+  }
+  return true;
+}
+
+function wpVisibleSite(s,cam,v,q){
+  for(const height of [.5,.875]){
+    const local=[(q.x+.5)*EDGE,(q.y+q.n*height/8)*EDGE,(q.z+.5)*EDGE];
+    const p=v?v.world(...local):local;
+    if(!wpOwns(s,v,p))continue;
+    const d=[p[0]-cam.x,p[1]-cam.y,p[2]-cam.z],range=Math.hypot(...d);
+    if(range<=WP_NEAR||range>REACH||dot(d,cam.f)<=0)continue;
+    const probe={...cam,f:d.map(n=>n/range)};
+    if(wpBeamLimit(s,probe,range+EPS)>=range)return true;
+  }
+  return false;
+}
+
+function wpArea(s,cam,h,budget){
+  const v=h.ship,seed=wpSite(s,v,h.x,h.y,h.z);
+  if(!seed)return [];
+  // The initial ray already proved access to the seed's actual wet volume.
+  const cells=[seed],seen=new Set([key3(h.x,h.y,h.z)]);
+  for(let at=0;at<cells.length&&cells.length<budget;at++){
+    const a=cells[at];
+    for(const [dx,dy,dz] of WP_NEIGHBORS){
+      const x=a.x+dx,y=a.y+dy,z=a.z+dz;
+      if(Math.abs(x-h.x)>1||Math.abs(y-h.y)>1||Math.abs(z-h.z)>1)continue;
+      const k=key3(x,y,z);
+      if(seen.has(k))continue;
+      const q=wpSite(s,v,x,y,z);
+      if(!q){seen.add(k);continue;}
+      if(!wpWetLink(s,v,a,q))continue; // Another path may still reach it.
+      seen.add(k);
+      if(!wpVisibleSite(s,cam,v,q))continue;
+      cells.push(q);
+      if(cells.length>=budget)break;
+    }
+  }
+
+  // Divide the budget across wet cells, then reuse any unsatisfied share.
+  // A full center cell cannot monopolize a pulse when neighbors are reachable.
+  let left=budget;
+  while(left){
+    const before=left;
+    for(const q of cells)if(q.take<q.n){
+      q.take++;
+      if(!--left)break;
+    }
+    if(left===before)break;
+  }
+  return cells;
+}
+
 function wpNotice(s,text){
   if(s.w.clock<(s.wpNoticeAt??0))return;
   s.wpNoticeAt=s.w.clock+1.6;
@@ -18763,28 +19032,43 @@ function wpStep(s,control){
   const now=s.w.clock;
   if(now+EPS<(s.wpNext??0))return;
   s.wpNext=now+WP_PERIOD; // No saved-up pulses, even while aiming dry.
-  const h=wpTarget(s);
+  const cam=s.camera(),h=wpIntake(s,cam);
   if(!h)return;
   if(h.ship?.nvPirate&&!h.ship.wreck){wpNotice(s,NV_PIRATE_MESSAGE);return;}
 
-  let n;
-  if(h.ship){
-    const g=h.ship.hold,i=holdIndex(g,h.x,h.y,h.z);
-    n=i>=0&&g.mask[i]===1?g.fill[i]:0;
-  }else n=s.w.wet(h.x,h.y,h.z);
-  if(!n)return;
-  if(!s.inv.canAdd(WATER_ITEM,n)){
+  const room=Number.MAX_SAFE_INTEGER-(s.inv.counts.get(WATER_ITEM)||0);
+  if(room<1){wpNotice(s,"The Water stack is full.");return;}
+  const cells=wpArea(s,cam,h,Math.min(room,WP_PULSE_EIGHTHS));
+  const total=cells.reduce((n,q)=>n+q.take,0);
+  if(!total)return;
+  if(!s.inv.canAdd(WATER_ITEM,total)){
     wpNotice(s,"The Water stack is full.");
     return;
   }
 
+  let removed=0;
   if(h.ship){
-    n=s.fleet.takeAboardWater(h);
+    const g=h.ship.hold;
+    for(const q of cells){
+      if(g.mask[q.i]!==1)continue;
+      const take=Math.min(q.take,g.fill[q.i]);
+      g.fill[q.i]-=take;removed+=take;
+    }
+    if(removed){
+      // One revision and one wetness scan, even for a large hold.
+      g.rev++;g.wet=g.owned.some(i=>g.fill[i]>0);
+    }
   }else{
-    if(!s.w.setWet(h.x,h.y,h.z,0))return;
-    s.fluid.wake(h.x,h.y,h.z);
+    for(const {x,y,z,take} of cells){
+      const n=s.w.wet(x,y,z),amount=Math.min(n,take);
+      if(amount&&s.w.setWet(x,y,z,n-amount)){
+        s.fluid.wake(x,y,z);
+        removed+=amount;
+      }
+    }
   }
-  if(n&&s.inv.add(WATER_ITEM,n))s.wpActiveUntil=now+.12;
+  // There is no yield between capacity validation, mutation, and credit.
+  if(removed&&s.inv.add(WATER_ITEM,removed))s.wpActiveUntil=now+.12;
 }
 
 const WP_COLORS=new Float32Array(AV_COLORS*3);
@@ -19312,7 +19596,7 @@ function frame(now){
       tdAudio.frame(now);
       const aim=sim.camera();
       const hit=mode!=="menu"&&!work&&!chatOpen&&!sim.rest?
-        (wpAiming(sim)?wpTarget(sim,aim):sim.target(aim)):null;
+        (wpAiming(sim)?wpIntake(sim,aim,keys.has(WP_HELD)):sim.target(aim)):null;
       const localPose=avFigure(sim),figures=avWorldFigures(sim,localPose);
       const cam=avDisplayCamera(sim,aim,dt,localPose);
       avPreviewFrame();
