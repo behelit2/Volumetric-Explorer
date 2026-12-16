@@ -326,7 +326,7 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
               A pet parrot rides on your left shoulder while in inventory.</li>
             <li>Release parrots onto clear surfaces, crabs and seagulls onto dry sand,
               and fish into water deep enough to cover them. Catch a seagull at
-              close range before it takes off. It does not become a pet.</li>
+              close range on sand or at a reachable perch. It does not become a pet.</li>
           </ul>
         </details>
         <details>
@@ -2473,7 +2473,7 @@ const WC_ITEMS=new Map([
   [WC_GULL_ITEM,"Seagull"]
 ]);
 
-const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1-mermaid-refuges-v1-raids-sails-material-gravity-v1-harbor-v1";
+const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1-mermaid-refuges-v1-raids-sails-material-gravity-v1-harbor-v1-seagulls-flight-perches-v2";
 
 function wcShoulder(inv){
   return WC_BIRD_ITEMS.findIndex(
@@ -6632,14 +6632,16 @@ class FireLights {
       const topology=same&&snap.length===slot.drawn.length&&snap.every((q,k)=>
         q[0]===slot.drawn[k][0]&&q[1]===slot.drawn[k][1]);
       const sameActors=near.length===oldActors.length&&near.every((a,k)=>
-        a.id===oldActors[k].id&&a.mesh===oldActors[k].mesh);
+        a.id===oldActors[k].id&&a.mesh===oldActors[k].mesh&&
+        (a.wcOpacity??1)===oldActors[k].opacity);
       if(topology&&sameActors){
         if(snap.every((q,k)=>q.every((n,h)=>n===slot.drawn[k][h]))&&
            near.every((a,k)=>avSameBones(a.bones,oldActors[k].bones)))continue;
       }
       slot.key=lamp.key;slot.world=world;slot.ox=ox;slot.oz=oz;
       slot.drawn=snap;slot.at=clock;slot.source=lamp.p.slice();
-      slot.actorSnap=near.map(a=>({id:a.id,mesh:a.mesh,bones:a.bones.slice()}));
+      slot.actorSnap=near.map(a=>({id:a.id,mesh:a.mesh,bones:a.bones.slice(),
+        opacity:a.wcOpacity??1}));
       g.disable(g.BLEND);g.disable(g.POLYGON_OFFSET_FILL);
       g.enable(g.DEPTH_TEST);g.enable(g.CULL_FACE);g.depthMask(true);
       g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,null);
@@ -7040,12 +7042,28 @@ void main(){
   float rim=max(0.,dot(n,normalize(vec3(.7,.45,.4))));
   color=vec4(vC*(.73+.29*key+.08*n.y)+vC*rim*.08,1.);
 }`;
+// Ordered coverage would also work here. This fixed screen-space threshold
+// fades coverage without changing the opaque avatar pass or its depth order.
+const AV_WC_MASK=`
+uniform float uWcOpacity;
+void wcMask(){
+  if(uWcOpacity>=1.)return;
+  float cut=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),
+    vec2(.06711056,.00583715))));
+  if(cut>=uWcOpacity)discard;
+}`;
+const AV_WC_DEPTH_FS=`#version 300 es
+precision highp float;
+${AV_WC_MASK}
+void main(){wcMask();}`;
+
 const AV_FS=`#version 300 es
 precision highp float;
 in vec3 vP,vN,vC;
 out vec4 color;
 uniform vec3 uEye,uLight,uDirect,uAmbient;
 uniform float uFog;
+${AV_WC_MASK}
 ${ATM}
 ${CLOUD_RECEIVE}
 ${FIRE_RECEIVE}
@@ -7054,6 +7072,7 @@ void main(){
   vec3 d=vP-uEye,n=normalize(vN);
   float dist=length(d.xz),ndl=max(0.,dot(n,uLight));
   if(dist>=uFog)discard;
+  wcMask();
   float shade=sunShadowAt(vP,n,d,ndl);
   vec3 col=vC*(uAmbient*(.88+.11*n.y)+
     uDirect*ndl*shade*cloudShadowAt(vP)+fireLight(vP,n));
@@ -7229,7 +7248,9 @@ precision highp float;
 in vec3 vP;
 uniform vec3 uSource;
 uniform float uRange;
+${AV_WC_MASK}
 void main(){
+  wcMask();
   gl_FragDepth=min(1.,length(vP-uSource)/uRange);
 }`;
 
@@ -7239,10 +7260,11 @@ class AvatarDraw{
     this.r=r;const g=this.g=r.gl;
     const base="uVP uBones[0] uPaint[0]";
     this.main=program(g,AV_VS,AV_FS,base+" "+ATM_UNIFORMS+" "+CLOUD_RECEIVER_UNIFORMS+
-      " "+FIRE_LIGHT_UNIFORMS+" uEye uLight uDirect uAmbient uFog "+SUN_SHADOW_UNIFORMS);
+      " "+FIRE_LIGHT_UNIFORMS+" uEye uLight uDirect uAmbient uFog uWcOpacity "+SUN_SHADOW_UNIFORMS);
     this.preview=program(g,AV_VS,AV_PRE_FS,base);
-    this.depth=program(g,AV_VS,DEPTH_FS,"uVP uBones[0]");
-    this.fireDepth=program(g,AV_VS,AV_FIRE_CASTER_FS,"uVP uBones[0] uSource uRange");
+    this.depth=program(g,AV_VS,AV_WC_DEPTH_FS,"uVP uBones[0] uWcOpacity");
+    this.fireDepth=program(g,AV_VS,AV_FIRE_CASTER_FS,
+      "uVP uBones[0] uSource uRange uWcOpacity");
     this.meshes=new Map();
   }
   mesh(sex){
@@ -7291,6 +7313,7 @@ class AvatarDraw{
     g.uniformMatrix4fv(u.uVP,false,vp);
     g.uniformMatrix4fv(u["uBones[0]"],false,a.bones);
     if(paint)g.uniform3fv(u["uPaint[0]"],a.colors);
+    if(u.uWcOpacity!==undefined)g.uniform1f(u.uWcOpacity,a.wcOpacity??1);
     g.bindVertexArray(a.mesh.vao);
     if(bodyOnly){
       for(const [first,count] of (bodyOnly==="arms"?a.mesh.armRanges:a.mesh.bodyRanges))
@@ -8430,9 +8453,9 @@ const WC_FEAR=5;
 const WC_ESCAPE=12;
 const WC_GRAVITY=21;
 
-const WC_WILD_CAP=[1,2,4,5,5,4];
-const WC_SPAWN_MIN=[3,13,9,12,8,3.8];
-const WC_SPAWN_SPAN=[3,13,12,10,9,4.6];
+const WC_WILD_CAP=[1,2,4,5,5,3];
+const WC_SPAWN_MIN=[3,13,9,12,8,12];
+const WC_SPAWN_SPAN=[3,13,12,10,9,8];
 
 // Foot-based physical dimensions for terrestrial animals.
 const WC_RADIUS=[1.38,.205,.115,.145,0,.19];
@@ -8508,6 +8531,7 @@ function wcSnap(e){
   e.pz=e.z;
   e.pyaw=e.yaw;
   e.ppitch=e.pitch;
+  if(e.k===WC_GULL){e.hbLift??=+(e.mode==="fly");e.hbPrevLift=e.hbLift;}
   return e;
 }
 
@@ -8536,6 +8560,7 @@ function wcDisplay(e,alpha){
       clamp(lerp(e.pcPrevSpeed??0,e.nvSpeed??0,alpha)/.68,0,1.05):
       undefined,
 
+    hbLift:e.k===WC_GULL?lerp(e.hbPrevLift,e.hbLift,alpha):undefined,
     yaw:wcDeltaAngle(e.pyaw,e.yaw,alpha)+(e.ship?.yaw||0),
     pitch:lerp(e.ppitch,e.pitch,alpha),
     bank:clamp(wcAngle(e.yaw-e.pyaw)*4,-.32,.32)
@@ -9081,6 +9106,7 @@ function wcPacket(renderer,kind,skin,id,p,mode,time,phase,ox,oz,
                   mount=null,scale=1){
   if(kind===WC_CAT&&p?.pc)return pcPacket(renderer,skin,id,p,mode,time,phase,ox,oz);
   const t=time+phase;
+  const spread=kind===WC_GULL?(p.hbLift??+hbGullAir(mode)):0;
   const bones=new Float32Array(16*AV_BONES);
 
   let root;
@@ -9117,7 +9143,8 @@ function wcPacket(renderer,kind,skin,id,p,mode,time,phase,ox,oz,
       }
 
       if(kind===WC_GULL){
-        roll=hbGullAir(mode)?-(p.bank||0)+.033*Math.sin(t*2.3):0;
+        pitch*=spread;
+        roll=spread*(-(p.bank||0)+.033*Math.sin(t*2.3));
         if(mode==="run")y+=.015*Math.abs(Math.sin(t*19));
       }
 
@@ -9268,14 +9295,14 @@ function wcPacket(renderer,kind,skin,id,p,mode,time,phase,ox,oz,
   if(kind===WC_GULL){
     const air=hbGullAir(mode),run=mode==="run";
     const glide=smooth(-.05,.65,Math.sin(t*1.21));
-    const flap=air?(mode==="takeoff"?.53:.34*glide)*Math.sin(t*12.2):.035;
+    const flap=lerp(.035,(mode==="takeoff"?.53:.34*glide)*Math.sin(t*12.2),spread);
     joint(1,0,.236,-.159,air?.07*Math.sin(t*2):.08*Math.sin(t*3.2),
       0,air?.06*Math.sin(t):.27*Math.sin(t*1.13));
     for(const side of [-1,1]){
       joint(side<0?2:3,side*.076,.211,.009,
-        air?.03:-.08,side*flap,air?0:side*1.38);
+        lerp(-.08,.03,spread),side*flap,side*1.38*(1-spread));
       joint(side<0?4:5,side*.045,.115,.006,
-        air?-.68:run?side*.61*Math.sin(t*19):0);
+        lerp(run?side*.61*Math.sin(t*19):0,-.68,spread));
     }
   }
 
@@ -9310,21 +9337,18 @@ function wcRender(renderer,s,actors,figures,cam,ox,oz,distance){
   const clock=s.w.clock;
   const limit=distance+2;
 
-  const add=(kind,skin,id,p,mode,phase,scale=1)=>{
-    if(Math.hypot(p.x-cam.x,p.z-cam.z)>limit)return;
-
-    actors.push(wcPacket(
-      renderer,kind,skin,id,p,mode,
-      clock,phase,ox,oz,null,scale
-    ));
+  const add=(kind,skin,id,p,mode,phase,scale=1,opacity=1)=>{
+    if(opacity<=0||Math.hypot(p.x-cam.x,p.z-cam.z)>limit)return;
+    const a=wcPacket(renderer,kind,skin,id,p,mode,clock,phase,ox,oz,null,scale);
+    a.wcOpacity=opacity;
+    actors.push(a);
   };
 
   const alpha=clamp(wildlife.acc/WC_DT,0,1);
 
   const drawnMermaids=new Set();
-  const gulls=hbGullIDs(s);
   for(const e of wildlife.active){
-    if(e.k===WC_GULL&&!gulls.has(e.id))continue;
+    if(e.k===WC_GULL)continue;
     const p=wcDisplay(e,alpha);
     add(e.k,e.skin,"wild:"+e.id,p,e.mode,e.phase);
     if(e.k===WC_MER)drawnMermaids.add(e.id);
@@ -9334,6 +9358,13 @@ function wcRender(renderer,s,actors,figures,cam,ox,oz,distance){
   // dormant/remote Mermaids through the same avatar fog and depth pass.
   const distantAlpha=MP.role==="guest"?alpha:1;
   for(const e of wildlife.entities.values()){
+    if(e.k===WC_GULL){
+      if(Math.hypot(e.x-cam.x,e.z-cam.z)>HG_FADE_END+1)continue;
+      const p=wcDisplay(e,alpha);
+      add(e.k,e.skin,"wild:"+e.id,p,e.mode,e.phase,1,
+        hbGullOpacity(e,p,cam,distance,clock));
+      continue;
+    }
     if(e.k!==WC_MER||drawnMermaids.has(e.id))continue;
     if(Math.hypot(e.x-cam.x,e.z-cam.z)>limit)continue;
     const p=wcDisplay(e,distantAlpha);
@@ -9439,13 +9470,12 @@ function wcTestBox(cam,p,length,height,width,bottom,limit){
 
 function wcTarget(s,cam,limit){
   let best=null;
-  const gulls=hbGullIDs(s);
   const alpha=clamp(s.wild.acc/WC_DT,0,1);
 
   for(const e of s.wild.active){
     // Mermaids remain ambient and do not intercept building clicks.
     if(e.k===WC_MER)continue;
-    if(e.k===WC_GULL&&!gulls.has(e.id))continue;
+    if(e.k===WC_GULL&&hbGullBirth(e,s.w.clock)<.25)continue;
 
     const p=wcDisplay(e,alpha);
     let dims;
@@ -9522,6 +9552,7 @@ function wcPack(e,shipID,full){
   }
 
   if(full&&e.k===WC_GULL)row.push(e.goal?.slice()??null,e.hbSpeed??0);
+  if(!full&&e.k===WC_GULL)row.push(e.hbLift??0);
 
   if(e.k===WC_CAT&&e.placed){
     row.push(
@@ -9538,7 +9569,7 @@ function wcReadRow(row,resolve,full,version=SAVE_VERSION){
   saveOK(
     Array.isArray(row)&&(
       row.length===(full?21:12)||
-      row.length===(full?23:14)||(!full&&row.length===16)
+      row.length===(full?23:14)||(!full&&(row.length===13||row.length===16))
     ),
     "Invalid wildlife record."
   );
@@ -9617,7 +9648,8 @@ function wcReadRow(row,resolve,full,version=SAVE_VERSION){
   }
 
   if(k===WC_GULL){
-    saveOK(row.length===(full?23:12),"Invalid seagull record length.");
+    saveOK(full?row.length===23:row.length===12||row.length===13,
+      "Invalid seagull record length.");
     if(full){
       const goal=row[21];
       saveOK((goal===null||(Array.isArray(goal)&&goal.length===3&&
@@ -9625,10 +9657,14 @@ function wcReadRow(row,resolve,full,version=SAVE_VERSION){
         (mode==="approach")===(goal!==null)&&saveNum(row[22],0,6),
         "Invalid seagull flight state.");
       e.goal=goal?.slice()??null;e.hbSpeed=row[22];
+    }else if(row.length===13){
+      saveOK(saveNum(row[12],0,1),"Invalid seagull wing pose.");
+      e.hbLift=row[12];
     }
     return wcSnap(e);
   }
 
+  saveOK(full||row.length!==13,"Unexpected seagull wing pose.");
   const ordinary=full?21:12;
 
   if(row.length===ordinary+2||(!full&&row.length===16)){
@@ -9885,9 +9921,13 @@ class WCWorld{
     this.repairShips();
 
     const players=mpActors(this.w,this.s);
-    const rows=[];
+    const rows=[],gulls=[];
 
     for(const e of this.entities.values()){
+      if(e.k===WC_GULL){
+        if(hbGullAwake(e,players))gulls.push(e);
+        continue;
+      }
       const [x,,z]=wcWorldPoint(e);
       if(!this.w.col(voxel(x),voxel(z)))continue;
 
@@ -9905,6 +9945,12 @@ class WCWorld{
     );
 
     this.active=rows.slice(0,WC_ACTIVE).map(row=>row[0]);
+    if(gulls.length){
+      // Rotate which gulls get first access to the planning budget.
+      const at=(this.hgCursor??0)%gulls.length;
+      this.hgCursor=(at+1)%gulls.length;
+      this.active.push(...gulls.slice(at),...gulls.slice(0,at));
+    }
   }
 
   count(k,x,z,r=WC_RANGE,placed=null){
@@ -11458,6 +11504,8 @@ class WCWorld{
       seen.add(e.id);
 
       const previous=this.entities.get(e.id);
+      if(e.k===WC_GULL)e.hgBorn=previous?previous.hgBorn:
+        initial?undefined:this.w.clock;
 
       if(previous&&previous.ship===e.ship&&
          previous.k===e.k&&
@@ -11467,6 +11515,7 @@ class WCWorld{
         e.pz=previous.z;
         e.pyaw=previous.yaw;
         e.ppitch=previous.pitch;
+        if(e.k===WC_GULL)e.hbPrevLift=previous.hbLift;
 
         if(e.k===WC_CAT&&e.placed){
           e.nvPrevStep=previous.nvStep??0;
@@ -20339,7 +20388,6 @@ function twRenderDebris(r,s,cam,ox,oz,distance,add){
 const HB_SWING=.42, HB_TAIL=.15, HB_MOVES=48;
 const HB_ROOM_BUDGET=220000, HB_BOAT_COLUMNS=4096;
 const HB_BEAM_LEN=54, HB_BEAM_DRAWS=32, HB_TURN_SECONDS=26;
-const HB_GULL_CAP=4;
 const HB_GULL_MODES=new Set(["idle","run","fly","approach","takeoff"]);
 const hbGullAir=mode=>mode==="fly"||mode==="approach"||mode==="takeoff";
 const HB_GULL_ICON=[
@@ -21051,18 +21099,164 @@ class HarborDraw{
   }
 }
 
-// Gull AI runs on the existing wildlife tick, not on the browser clock.
-// Released gulls use the same behavior; "placed" is provenance, not taming.
-function hbGullIDs(s){
-  const p=s.p,near=[];
-  for(const e of s.wild.active){
-    if(e.k!==WC_GULL)continue;
-    const d=(e.x-p.x)**2+(e.y-p.y)**2+(e.z-p.z)**2;
-    near.push([e.id,d]);
+// tidelands-patch: seagulls-flight-perches-v2
+// Wildlife ticks own flight decisions. The camera never steers a gull.
+// Home, mode, goal and speed retain their v16 save representation. Flight
+// legs, caches, and stall recovery are rebuilt against the current world.
+const HG_AMBIENT=3, HG_AMBIENT_TOTAL=96, HG_COAST=36;
+const HG_FADE_END=46, HG_FADE_WIDTH=10, HG_WAKE=53, HG_SLEEP=62;
+const HG_LOOK=10.5, HG_SPREAD_HEIGHT=1.12;
+const HG_SKY=H*EDGE+19;
+const HG_FOLDED_R=.66, HG_WING_R=.82, HG_WING_DOWN=.46;
+const HG_TREE=new Set([B.LEAF,B.NEEDLE,B.OAK,B.PINE]);
+const HG_NO_PERCH=new Set([
+  B.CAMPFIRE,B.CACTUS,B.HELM,B.SAIL,B.DOOR,B.LIGHTHOUSE,
+  B.COPPER_LANTERN,B.BED,B.CHEST,GUN,LARGE_GUN
+]);
+
+function hbGullAwake(e,actors){
+  const r=e.hgAwake?HG_SLEEP:HG_WAKE;
+  const awake=actors.some(({p})=>(p.x-e.x)**2+(p.z-e.z)**2<=r*r);
+  if(e.hgAwake&&!awake){
+    // Only sleep beyond the fade, even with the over-the-shoulder camera.
+    // A route is never trusted across a dormant interval.
+    e.hgPath=null;e.hgRetry=0;wcSnap(e);
   }
-  near.sort((a,b)=>a[1]-b[1]||a[0]-b[0]);
-  return new Set(near.slice(0,HB_GULL_CAP).map(q=>q[0]));
+  return e.hgAwake=awake;
 }
+
+function hbGullBirth(e,clock){
+  return e.hgBorn===undefined?1:smooth(0,.72,clock-e.hgBorn);
+}
+
+function hbGullOpacity(e,p,cam,distance,clock){
+  const end=Math.min(HG_FADE_END,distance-1.9);
+  return hbGullBirth(e,clock)*(1-smooth(end-HG_FADE_WIDTH,end,
+    Math.hypot(p.x-cam.x,p.z-cam.z)));
+}
+
+function hbGullBudget(W,kind,max){
+  const now=W.w.clock;
+  if(W.hgBudget?.at!==now)W.hgBudget={at:now};
+  const b=W.hgBudget;
+  if((b[kind]||0)>=max)return false;
+  b[kind]=(b[kind]||0)+1;
+  return true;
+}
+
+// A small read-only lookahead cache bridges physical column streaming.
+// This does not pin terrain, wake fluids or make distant GPU meshes.
+// Unknown columns are blocked until a later tick can inspect them.
+function hbGullWorld(W){
+  if(W.hgSurvey)return W.hgSurvey;
+  const w=W.w,cold=W.hgCold=new Map(),survey=Object.create(w);
+  survey.col=(x,z)=>{
+    const cx=section(x),cz=section(z),k=key2(cx,cz);
+    const live=w.cols.get(k);
+    if(live){cold.delete(k);return live;}
+    const old=cold.get(k);
+    if(old){cold.delete(k);cold.set(k,old);return old;}
+    if(!hbGullBudget(W,"cold",2))return undefined;
+    const c=w.materialize(cx,cz);
+    cold.set(k,c);
+    if(cold.size>48)cold.delete(cold.keys().next().value);
+    return c;
+  };
+  return W.hgSurvey=survey;
+}
+
+const hgSetBlock=World.prototype.setBlock;
+World.prototype.setBlock=function(x,y,z,...args){
+  const ok=hgSetBlock.call(this,x,y,z,...args);
+  if(ok&&this.wild?.hgCold?.size)this.wild.hgCold.delete(key2(section(x),section(z)));
+  return ok;
+};
+const hgSetWet=World.prototype.setWet;
+World.prototype.setWet=function(x,y,z,...args){
+  const ok=hgSetWet.call(this,x,y,z,...args);
+  if(ok&&this.wild?.hgCold?.size)this.wild.hgCold.delete(key2(section(x),section(z)));
+  return ok;
+};
+
+const hgTopCache=new WeakMap();
+function hbGullTop(W,x,z){
+  const c=hbGullWorld(W).col(x,z);
+  if(!c)return null;
+  const rev=c.pgRev||0;
+  let cache=hgTopCache.get(c);
+  if(cache?.rev!==rev){
+    cache={rev,top:new Int16Array(N*N).fill(-1)};
+    hgTopCache.set(c,cache);
+  }
+  const i=pack(x,0,z)&255;
+  let n=cache.top[i];
+  if(n<0){
+    n=0;
+    scan:for(let sy=LEVELS-1;sy>=0;sy--){
+      const a=c.b[sy];
+      if(!a)continue;
+      for(let j=N-1;j>=0;j--)if(a[i+(j<<8)]){
+        n=sy*N+j+1;break scan;
+      }
+    }
+    cache.top[i]=n;
+  }
+  return n*EDGE;
+}
+
+function hbGullClear(W,p,spread){
+  const [x,y,z]=p;
+  const r=lerp(HG_FOLDED_R,HG_WING_R,spread);
+  const bottom=y-HG_WING_DOWN*spread,top=y+.52+.40*spread;
+  if(Math.abs(x)+r>SAVE_COORD||Math.abs(z)+r>SAVE_COORD||
+     bottom<0||y>HG_SKY)return false;
+  const w=hbGullWorld(W);
+  const x0=voxel(x-r+EPS),x1=voxel(x+r-EPS);
+  const z0=voxel(z-r+EPS),z1=voxel(z+r-EPS);
+  for(let cz=section(z0);cz<=section(z1);cz++)
+    for(let cx=section(x0);cx<=section(x1);cx++)
+      if(!w.col(cx*N,cz*N))return false;
+
+  // These include glass, live builds, masts, and swinging doors. The
+  // flight envelope is separate from the old sand-running footprint.
+  if(w.square(x,bottom,z,r,top-bottom)||
+     W.s.fleet.overlap(x,bottom,z,r,top-bottom))return false;
+
+  const lo=voxel(bottom+EPS),hi=Math.min(H-1,voxel(top-EPS));
+  for(let iz=z0;iz<=z1;iz++)for(let ix=x0;ix<=x1;ix++){
+    const c=w.col(ix,iz);
+    for(let j=lo;j<=hi;j++){
+      const n=get(c.w,pack(ix,j,iz));
+      if(n&&(j+n/8)*EDGE>bottom+EPS)return false;
+    }
+  }
+  return !pointWet(w,x,y+.015,z);
+}
+
+function hbGullSupport(W,p){
+  const [x,y,z]=p,ix=voxel(x),iz=voxel(z),iy=voxel(y-EPS);
+  if(iy<0||iy>=H||Math.abs((iy+1)*EDGE-y)>.003)return "";
+  const w=hbGullWorld(W),c=w.col(ix,iz);
+  if(!c)return "";
+  const i=pack(ix,iy,iz),id=get(c.b,i);
+  if(!cubeBody(id)||HG_NO_PERCH.has(id))return "";
+  if(id===B.SAND)return "sand";
+  if(HG_TREE.has(id))return "tree";
+  if(c.structure?.get(i)===id||w.placed(ix,iy,iz))return "roof";
+  return "";
+}
+
+function hbGullFoot(W,p){
+  return hbGullSupport(W,p)&&hbGullClear(W,p,0);
+}
+
+function hbGullSite(W,x,z){
+  const ix=voxel(x),iz=voxel(z),y=hbGullTop(W,ix,iz);
+  if(!(y>0))return null;
+  const p=[(ix+.5)*EDGE,y,(iz+.5)*EDGE],kind=hbGullSupport(W,p);
+  return kind?{p,kind}:null;
+}
+
 function hbGullThreat(W,x,y,z){
   let near=null,range=Infinity;
   for(const a of mpActors(W.w,W.s)){
@@ -21073,144 +21267,447 @@ function hbGullThreat(W,x,y,z){
   }
   return {near,range};
 }
-function hbSandSite(W,e,wx,wz){
-  const ix=voxel(wx),iz=voxel(wz),c=W.w.col(ix,iz);
-  if(!c)return null;
-  const x=(ix+.5)*EDGE,z=(iz+.5)*EDGE,pr=W.w.gen.profile(x,z);
-  if(!e.placed&&(pr.b!==BEACH||pr.w||pr.shelter))return null;
-  const base=c.g[pack(ix,0,iz)&255];
-  for(const y of [base,base+1,base-1,base+2,base-2]){
-    const p=[x,y*EDGE,z];
-    if(W.stand(e,...p)&&W.outside(e,p))return p;
+
+function hbGullPerchFree(W,e,p,people=3.5){
+  if(!p||hbGullTop(W,voxel(p[0]),voxel(p[2]))!==p[1]||
+     !hbGullFoot(W,p)||hbGullThreat(W,...p).range<people)return false;
+  for(const q of W.active){
+    if(q!==e&&q.k===WC_GULL&&q.mode==="approach"&&q.goal&&
+       wcDistance(q.goal,p)<.78)return false;
   }
-  return null;
+  return !W.nearby(...p,.64,e);
 }
-function hbTakeoff(W,e,heading=e.yaw){
-  W.clearRoute(e);e.dir=wcAngle(heading);e.mode="takeoff";
-  e.timer=W.between(2.0,2.85);e.vy=Math.max(.34,e.vy);
-  e.hbSpeed=clamp(e.hbSpeed??0,0,3.8);
+
+// Check the voxel footprint along the forward corridor, not just the
+// generator's unmodified ground level. Include nearby vessel tops in
+// the broad phase; the path check below uses exact vessel collision.
+function hbGullLookTop(W,e,angle,range=HG_LOOK){
+  const dx=Math.cos(angle),dz=Math.sin(angle);
+  let high=SEA;
+  const samples=Math.ceil(range/.92);
+  for(let i=0;i<=samples;i++){
+    const d=range*i/samples,x=e.x+dx*d,z=e.z+dz*d;
+    for(let iz=voxel(z-.82);iz<=voxel(z+.82);iz++)
+      for(let ix=voxel(x-.82);ix<=voxel(x+.82);ix++){
+        const h=hbGullTop(W,ix,iz);
+        if(h===null)return null;
+        high=Math.max(high,h);
+      }
+  }
+  for(const v of W.s.fleet.ships){
+    const x=v.x-e.x,z=v.z-e.z,d=clamp(x*dx+z*dz,0,range);
+    if(Math.hypot(x-d*dx,z-d*dz)<v.radius+.9)
+      high=Math.max(high,v.y+(v.max[1]+1)*EDGE);
+  }
+  return high;
 }
+
+// A checked quadratic leg. Bias the first tangent toward the current
+// heading to round cruise turns, and put climbs early in the leg.
+function hbGullLeg(a,b,speed,opts={}){
+  const c=a.map((n,i)=>lerp(n,b[i],.5));
+  const dx=b[0]-a[0],dz=b[2]-a[2],d=Math.hypot(dx,dz);
+  if(opts.yaw!==undefined&&d>.8){
+    const x=Math.cos(opts.yaw),z=Math.sin(opts.yaw);
+    if(x*dx+z*dz>-.22*d){
+      c[0]=a[0]+x*d*.43;c[2]=a[2]+z*d*.43;
+    }
+  }
+  if(opts.climb&&b[1]>a[1])c[1]=lerp(a[1],b[1],.76);
+  // Bounds |dP/dt| everywhere on this quadratic.
+  const span=Math.max(.04,2*wcDistance(a,c),2*wcDistance(c,b));
+  return {a,b,c,span,speed,t:0,floor:opts.floor??null,folded:!!opts.folded,
+    flare:!!opts.flare};
+}
+function hbGullAt(l,t){
+  const u=1-t;
+  return l.a.map((n,i)=>u*u*n+2*u*t*l.c[i]+t*t*l.b[i]);
+}
+function hbGullSpread(l,y){
+  return l.folded?0:l.floor===null?1:smooth(.04,HG_SPREAD_HEIGHT,y-l.floor);
+}
+function hbGullLegOK(W,l,from=0,to=1){
+  const n=Math.max(1,Math.ceil((to-from)*l.span/.28));
+  for(let j=0;j<=n;j++){
+    const p=hbGullAt(l,lerp(from,to,j/n));
+    if(!hbGullClear(W,p,hbGullSpread(l,p[1])))return false;
+  }
+  return true;
+}
+function hbGullStepOK(W,l,a,b){
+  const n=Math.max(1,Math.ceil(wcDistance(a,b)/.11));
+  for(let j=1;j<=n;j++){
+    const p=a.map((v,i)=>lerp(v,b[i],j/n));
+    if(!hbGullClear(W,p,hbGullSpread(l,p[1])))return false;
+  }
+  return true;
+}
+
+function hbGullPlan(e,legs,mode,goal=null){
+  e.hgPath=legs;e.hgRetry=0;e.mode=mode;
+  e.goal=goal?goal.slice():null;
+  if(goal)e.timer=24;
+}
+function hbGullPark(W,e,delay=W.between(2.4,5.0)){
+  e.mode="idle";e.timer=delay;
+  e.hgPath=null;e.goal=null;e.hgEscape=false;e.hgBlockedAt=undefined;
+  e.hgRate=e.hbSpeed=e.hbLift=e.pitch=e.vy=0;
+}
+function hbGullAbort(W,e){
+  const l=e.hgPath?.[0];
+  const b=l?.b,dx=b?b[0]-e.x:0,dz=b?b[2]-e.z:0;
+  e.hgBadYaw=Math.hypot(dx,dz)>.15?Math.atan2(dz,dx):e.yaw;
+  e.hgBadUntil=W.w.clock+2.2;
+  e.hgBlockedAt??=W.w.clock;
+  e.hgEscape=true;e.hgPath=null;e.goal=null;e.mode="fly";
+  e.timer=1.3;e.hgRetry=0;e.hgRate=e.hbSpeed=e.vy=0;
+  // Fold and turn out of the failed maneuver, rather than continuing
+  // to animate forward flight against the same block.
+  e.hbLift=0;e.pitch=0;
+}
+
+function hbGullLaunch(W,e,yaw=e.yaw){
+  const a=wcPos(e);
+  for(const [drift,rise] of [[.72,3.9],[0,3.4],[0,1.65]]){
+    const b=[a[0]+drift*Math.cos(yaw),a[1]+rise,a[2]+drift*Math.sin(yaw)];
+    const l=hbGullLeg(a,b,2.85,{floor:a[1],climb:true});
+    if(!hbGullLegOK(W,l))continue;
+    e.dir=wcAngle(yaw);e.hgRate=.55;e.hgEscape=false;
+    hbGullPlan(e,[l],"takeoff");return true;
+  }
+  return false;
+}
+
+function hbGullApproach(W,e,p){
+  if(!hbGullPerchFree(W,e,p))return false;
+  const a=wcPos(e),y=p[1],d=Math.hypot(p[0]-a[0],p[2]-a[2]);
+
+  // Resume a valid saved final approach without climbing away from
+  // the perch just to reconstruct its missing runtime waypoints.
+  if(d<1.35&&a[1]>=y&&a[1]<=y+2.1){
+    const l=hbGullLeg(a,p,1.65,{floor:y,flare:true});
+    if(hbGullLegOK(W,l)){
+      hbGullPlan(e,[l],"approach",p);return true;
+    }
+  }
+
+  const heading=d>.15?Math.atan2(p[2]-a[2],p[0]-a[0]):e.yaw;
+  const flare=[p[0],y+1.08,p[2]];
+  const down=hbGullLeg(flare,p,1.65,{floor:y,flare:true});
+  if(!hbGullLegOK(W,down))return false;
+  for(const offset of [0,.92,-.92,null]){
+    const h=heading+(offset??0),back=offset===null?0:3.25;
+    const gate=[p[0]-back*Math.cos(h),
+      Math.max(y+3.55,Math.min(a[1],y+7.0)),p[2]-back*Math.sin(h)];
+    const first=hbGullLeg(a,gate,3.85,{yaw:e.yaw,climb:true});
+    const glide=hbGullLeg(gate,flare,2.75,{floor:y});
+    if(!hbGullLegOK(W,glide)||!hbGullLegOK(W,first))continue;
+    hbGullPlan(e,[first,glide,down],"approach",p);return true;
+  }
+  return false;
+}
+
+function hbGullFindPerch(W,e,heading){
+  const options=new Map(),c=Math.cos(heading),s=Math.sin(heading);
+  const add=(x,z)=>{
+    const k=key2(voxel(x),voxel(z));
+    if(options.has(k)||Math.hypot(x-e.home[0],z-e.home[2])>15.5)return;
+    const q=hbGullSite(W,x,z);
+    if(!q||wcDistance(wcPos(e),q.p)>20)return;
+    const [a,y,b]=q.p,dx=a-e.x,dz=b-e.z,d=Math.hypot(dx,dz);
+    const repeat=e.hgLastPerch&&wcDistance(e.hgLastPerch,q.p)<1.35?7:0;
+    const score=(q.kind==="sand"?17:0)+repeat+d*.43+
+      Math.abs(e.y-y-4)*.23-Math.max(0,dx*c+dz*s)*.19;
+    options.set(k,{...q,score});
+  };
+  for(const d of [2.5,4.5,6.5,8.5,10.5])
+    for(const side of [0,-1.6,1.6,-3.4,3.4])
+      add(e.x+c*d-s*side,e.z+s*d+c*side);
+  const h=e.home;
+  add(h[0],h[2]);
+  const start=W.random()*TAU;
+  for(let j=0;j<14;j++){
+    const angle=start+j*2.39996323,r=2.5+(j%4)*2.15;
+    add(h[0]+Math.cos(angle)*r,h[2]+Math.sin(angle)*r);
+  }
+
+  const list=[...options.values()].sort((a,b)=>a.score-b.score);
+  // Try distinct sites, not six adjacent voxels on the same bad edge.
+  const tried=[];
+  for(const q of list){
+    if(tried.some(p=>wcDistance(p,q.p)<1.05))continue;
+    tried.push(q.p);
+    if(hbGullApproach(W,e,q.p))return true;
+    if(tried.length>=7)break;
+  }
+  return false;
+}
+
+function hbGullCruise(W,e){
+  const [hx,hy,hz]=e.home,dx=e.x-hx,dz=e.z-hz,d=Math.hypot(dx,dz);
+  const sign=e.phase<Math.PI?1:-1,orbit=8+4*(e.phase/TAU);
+  const radial=Math.atan2(dz,dx);
+  const heading=d<.25?e.dir:d>15.3?radial+Math.PI:
+    radial+sign*(Math.PI*.5+clamp((d-orbit)*.20,-1.1,1.32));
+  const ahead=hbGullLookTop(W,e,heading);
+  if(W.w.clock>=(e.hgPerchCheck??0)&&
+     (e.timer<=0||(ahead!==null&&ahead+2.5>e.y))){
+    if(hbGullFindPerch(W,e,heading))return true;
+    e.hgPerchCheck=W.w.clock+W.between(1.8,3.2);
+  }
+
+  const a=wcPos(e),base=Math.max(SEA+10,hy+11.8+
+    1.35*Math.sin(W.w.clock*.43+e.phase));
+  for(const [i,offset] of [0,.55,-.55,1.05,-1.05,1.65,-1.65,2.35,-2.35].entries()){
+    const yaw=heading+sign*offset,span=i<3?8.6:6.3;
+    if(W.w.clock<(e.hgBadUntil??0)&&Math.abs(wcAngle(yaw-e.hgBadYaw))<.46)continue;
+    const x=e.x+Math.cos(yaw)*span,z=e.z+Math.sin(yaw)*span;
+    const away=Math.hypot(x-hx,z-hz);
+    if(away>15.8&&away>=d)continue;
+    const top=i===0?ahead:hbGullLookTop(W,e,yaw,span+1.6);
+    if(top===null)continue;
+    const wanted=clamp(Math.max(base,top+2.9),0,HG_SKY);
+    const y=e.y+clamp(wanted-e.y,-3.1,6.1);
+    // If we can't clear it in this leg, turn or climb separately.
+    if(y<top+1.4)continue;
+    const l=hbGullLeg(a,[x,y,z],4.55+.40*Math.sin(e.phase+W.w.clock*.37),
+      {yaw:e.yaw,climb:true});
+    if(!hbGullLegOK(W,l))continue;
+    e.hgEscape=false;hbGullPlan(e,[l],"fly");return true;
+  }
+  return false;
+}
+
+function hbGullEscape(W,e){
+  const a=wcPos(e),top=hbGullTop(W,voxel(e.x),voxel(e.z));
+  const floor=top!==null&&top<=e.y&&e.y-top<HG_SPREAD_HEIGHT?top:null;
+  const yaw=e.hgBadYaw??e.yaw;
+  const options=[
+    [e.x,e.y+2.85,e.z],
+    [e.x,e.y+1.25,e.z]
+  ];
+  for(const turn of [Math.PI,1.57,-1.57,2.48,-2.48]){
+    const h=yaw+turn;
+    options.push([e.x+2.15*Math.cos(h),e.y+.88,e.z+2.15*Math.sin(h)]);
+  }
+  if(e.hgTrail?.length)options.push(...e.hgTrail.slice().reverse());
+  for(const p of options){
+    if(wcDistance(a,p)<.35)continue;
+    for(const folded of [false,true]){
+      const l=hbGullLeg(a,p,folded?1.8:2.85,{floor,folded,climb:true});
+      if(!hbGullLegOK(W,l))continue;
+      e.hgEscape=true;hbGullPlan(e,[l],"fly");return true;
+    }
+  }
+
+  // A short controlled set-down is better than hovering in a tight
+  // pocket. This fallback is still a dry, supported, swept landing.
+  for(const [dx,dz] of [[0,0],[1,0],[-1,0],[0,1],[0,-1]]){
+    const q=hbGullSite(W,e.x+dx,e.z+dz),p=q?.p;
+    if(!p||p[1]>e.y||e.y-p[1]>4||!hbGullPerchFree(W,e,p,1.4))continue;
+    const l=hbGullLeg(a,p,1.7,{floor:p[1],folded:true,flare:true});
+    if(hbGullLegOK(W,l)){
+      hbGullPlan(e,[l],"approach",p);return true;
+    }
+  }
+  return false;
+}
+
+function hbGullRecoverOutOfSight(W,e){
+  // Last resort for an impossible edit (e.g. a solid added around
+  // the bird). Never relocate from OR to anyone's visible neighborhood.
+  const actors=mpActors(W.w,W.s),r=HG_FADE_END+5;
+  const hidden=(x,z)=>actors.every(({p})=>Math.hypot(x-p.x,z-p.z)>r);
+  if(!hidden(e.x,e.z))return;
+  const h=e.home;
+  for(let j=0;j<16;j++){
+    const a=e.phase+j*2.39996323,d=j?2+(j%5)*2:0;
+    const q=hbGullSite(W,h[0]+Math.cos(a)*d,h[2]+Math.sin(a)*d);
+    if(!q||!hidden(q.p[0],q.p[2])||!hbGullPerchFree(W,e,q.p))continue;
+    [e.x,e.y,e.z]=q.p;e.hgTrail=[];
+    hbGullPark(W,e);wcSnap(e);return;
+  }
+}
+
+function hbGullAdvance(W,e){
+  const l=e.hgPath[0],a=wcPos(e),now=W.w.clock;
+  const remaining=wcDistance(a,l.b);
+  const wanted=l.flare?Math.min(l.speed,.39+remaining*1.7):l.speed;
+  const rate=lerp(e.hgRate??.7,wanted,1-Math.exp(-WC_DT*5.5));
+  const t=Math.min(1,l.t+WC_DT*Math.max(.28,rate)/l.span);
+  const p=hbGullAt(l,t);
+  if(now>=(e.hgCheckAt??0)&&hbGullBudget(W,"verify",8)){
+    e.hgCheckAt=now+.21+.012*e.phase;
+    const ahead=Math.min(1,t+Math.max(2,wanted*1.05)/l.span);
+    if(!hbGullLegOK(W,l,t,ahead)){hbGullAbort(W,e);return;}
+  }
+  if(!hbGullStepOK(W,l,a,p)){hbGullAbort(W,e);return;}
+
+  e.hgRate=rate;l.t=t;
+  [e.x,e.y,e.z]=p;
+  const x=p[0]-a[0],z=p[2]-a[2],dy=p[1]-a[1],d=Math.hypot(x,z);
+  e.hbLift=hbGullSpread(l,e.y);
+  e.hbSpeed=clamp(d/WC_DT,0,6);e.vy=clamp(dy/WC_DT,-10,10);
+  if(d>.006)e.yaw=nvTurnTowards(e.yaw,Math.atan2(z,x),WC_DT*2.65);
+  else if(e.mode==="takeoff")e.yaw=nvTurnTowards(e.yaw,e.dir,WC_DT*2.1);
+  e.pitch=lerp(e.pitch,clamp(Math.atan2(dy,d+.045),-.36,.39),WC_DT*5.2);
+  if(Math.hypot(d,dy)>.004)e.hgBlockedAt=undefined;
+
+  if(e.mode==="fly"&&!e.hgEscape){
+    const trail=e.hgTrail??=[];
+    if(!trail.length||wcDistance(trail[trail.length-1],p)>.72){
+      trail.push(p.slice());
+      if(trail.length>4)trail.shift();
+    }
+  }
+  if(t<1-EPS)return;
+  e.hgPath.shift();
+  if(e.hgPath.length)return;
+  e.hgPath=null;
+
+  if(e.mode==="approach"){
+    if(!hbGullPerchFree(W,e,e.goal,1.4)){hbGullAbort(W,e);return;}
+    e.hgLastPerch=e.goal.slice();
+    hbGullPark(W,e);return;
+  }
+  if(e.mode==="takeoff"){
+    e.mode="fly";e.timer=W.between(7.5,14.0);e.hgPerchCheck=now+1.1;
+  }
+  if(e.hgEscape){
+    e.hgEscape=false;e.hgPerchCheck=now+.85;
+  }
+}
+
+function hbGullTick(W,e){
+  const now=W.w.clock;
+  if(!hbGullAir(e.mode)){
+    if(hbGullFoot(W,wcPos(e))){
+      e.mode="idle";e.goal=null;e.hgPath=null;
+      e.hbLift=e.hbSpeed=e.vy=e.pitch=0;
+      const {near,range}=hbGullThreat(W,e.x,e.y,e.z);
+      if((e.timer>0&&range>=1.42)||now<(e.hgRetry??0)||
+         !hbGullBudget(W,"plan",4))return;
+      const yaw=near&&range<5?Math.atan2(e.z-near.z,e.x-near.x):e.yaw;
+      if(!hbGullLaunch(W,e,yaw)){
+        e.hgRetry=now+.55;return; // Stay on real support if launch is blocked.
+      }
+    }else hbGullAbort(W,e);
+  }
+
+  if(e.mode==="approach"&&(!e.goal||e.timer<=0||
+     !hbGullPerchFree(W,e,e.goal,1.4)))hbGullAbort(W,e);
+
+  if(!e.hgPath?.length){
+    if(now<(e.hgRetry??0)||!hbGullBudget(W,"plan",4))return;
+    let found=false;
+    if(e.mode==="approach"){
+      found=hbGullApproach(W,e,e.goal);
+      if(!found)hbGullAbort(W,e);
+    }else if(e.mode==="takeoff"){
+      // A restored takeoff might be between the sand and its climb gate.
+      found=!!hbGullFoot(W,wcPos(e))&&hbGullLaunch(W,e,e.dir);
+      if(!found)hbGullAbort(W,e);
+    }
+    if(!found&&!e.hgEscape)found=hbGullCruise(W,e);
+    if(!found)found=hbGullEscape(W,e);
+    if(!found){
+      if(hbGullFoot(W,wcPos(e))){hbGullPark(W,e,.65);return;}
+      e.hgBlockedAt??=now;e.hgEscape=true;e.hgRetry=now+.32;
+      e.hbLift=e.hbSpeed=e.vy=e.pitch=0;
+      if(now-e.hgBlockedAt>.85)hbGullRecoverOutOfSight(W,e);
+      return;
+    }
+  }
+  hbGullAdvance(W,e);
+}
+
+function hbGullAmbient(W,x,z){
+  let wild=0,placed=0,total=0;
+  for(const e of W.entities.values()){
+    if(e.k!==WC_GULL)continue;
+    if(!e.placed)total++;
+    if(Math.hypot(e.home[0]-x,e.home[2]-z)>HG_COAST&&
+       Math.hypot(e.x-x,e.z-z)>HG_COAST)continue;
+    if(e.placed)placed++;else wild++;
+  }
+  return {wild,placed,total};
+}
+
+function hbGullRetireCandidate(W){
+  const actors=mpActors(W.w,W.s);
+  let best=null,r=HG_SLEEP+12;
+  for(const e of W.entities.values()){
+    if(e.k!==WC_GULL||e.placed)continue;
+    let near=Infinity;
+    for(const {p} of actors)near=Math.min(near,Math.hypot(p.x-e.x,p.z-e.z));
+    if(near>r){best=e;r=near;}
+  }
+  return best;
+}
+
 function hbSpawnGull(W,p){
-  if(W.entities.size>=WC_MAX-128||W.count(WC_GULL,p.x,p.z)>=HB_GULL_CAP)return;
-  const probe={k:WC_GULL,placed:false,ship:null};
-  for(let i=0;i<34;i++){
-    const a=W.random()*TAU,d=W.between(7,27);
-    const q=hbSandSite(W,probe,p.x+Math.cos(a)*d,p.z+Math.sin(a)*d);
-    if(!q||W.nearby(...q,1.35))continue;
-    const origin=wcCell(q[0],q[2]);
+  if(W.entities.size>=WC_MAX-128)return;
+  const {wild,placed,total}=hbGullAmbient(W,p.x,p.z);
+  if(wild>=HG_AMBIENT||placed>=2)return;
+  const retire=total>=HG_AMBIENT_TOTAL?hbGullRetireCandidate(W):null;
+  if(total>=HG_AMBIENT_TOTAL&&!retire)return;
+
+  for(let i=0;i<32;i++){
+    const a=W.random()*TAU,d=W.between(9,22);
+    const x=p.x+Math.cos(a)*d,z=p.z+Math.sin(a)*d;
+    if(!W.w.col(voxel(x),voxel(z)))continue;
+    const q=hbGullSite(W,x,z);
+    if(q?.kind!=="sand")continue;
+    const [sx,y,sz]=q.p,pr=W.w.gen.profile(sx,sz);
+    if(pr.b!==BEACH||pr.w||pr.shelter||!hbGullPerchFree(W,null,q.p,5))continue;
+    const origin=wcCell(sx,sz);
     if(W.sourceTaken(WC_GULL,origin))continue;
-    const e=W.natural(WC_GULL,0,q,origin);
-    if(e)hbTakeoff(W,e);
+    const launch=hbGullLeg(q.p,[sx,y+1.65,sz],2.5,{floor:y});
+    if(!hbGullLegOK(W,launch))continue;
+    const e=W.natural(WC_GULL,0,q.p,origin);
+    if(e){
+      if(retire)W.remove(retire);
+      e.timer=W.between(3.5,6.4);e.hgBorn=W.w.clock;e.hbLift=e.hbSpeed=0;
+      wcSnap(e);
+    }
     return;
   }
 }
+
 function hbCatchGull(W,s,e){
   const p=s.p;
   if(Math.hypot(e.x-p.x,e.z-p.z)>2.15||Math.abs(e.y-p.y)>.93||
      (hbGullAir(e.mode)&&e.mode!=="takeoff"))
-    return s.say("Get closer while the seagull is on the sand.");
+    return s.say("Get closer while the seagull is landed or just taking off.");
   if(!s.inv.add(WC_GULL_ITEM))return s.say("That inventory stack is full.");
   W.remove(e);
   s.say("Seagull caught. Right-click dry sand to release it.");
 }
+
 function hbReleaseGull(W,s,hit){
   const inv=s.inv;
+  if(!(inv.counts.get(WC_GULL_ITEM)>0))return;
   if(!hit||hit.ship||hit.id!==B.SAND||hit.ny!==1)
     return s.say("Aim at the top of a clear, dry sand block.");
   const p=[(hit.x+.5)*EDGE,(hit.y+1)*EDGE,(hit.z+.5)*EDGE];
-  if(W.count(WC_GULL,s.p.x,s.p.z)>=HB_GULL_CAP||W.count(WC_GULL,p[0],p[2])>=HB_GULL_CAP)
-    return s.say("There are already four seagulls nearby.");
-  const probe={k:WC_GULL,placed:true,ship:null};
-  if(!W.stand(probe,...p)||!W.outside(probe,p)||W.nearby(...p,.52)||s.playerOverlaps(...p))
+  if(hbGullSupport(W,p)!=="sand"||!hbGullPerchFree(W,null,p,0)||
+     s.playerOverlaps(...p)||
+     !hbGullLegOK(W,hbGullLeg(p,[p[0],p[1]+1.65,p[2]],2.5,{floor:p[1]})))
     return s.say("Leave clear sky and standing room above the sand.");
-  const e=W.make(WC_GULL,0,...p,true);
-  if(!e)return s.say("The persistent wildlife limit has been reached.");
-  if(!inv.take(WC_GULL_ITEM)){W.remove(e);return;}
-  e.yaw=e.dir=wcAngle(s.yaw-Math.PI*.5);e.timer=W.between(.7,1.7);
-  e.hbSpeed=0;wcSnap(e);W.refresh();
-  s.say("Seagull released.");
-}
-function hbLanding(W,e){
-  const h=e.home;
-  for(let j=0;j<16;j++){
-    const a=W.random()*TAU,d=j?W.between(1.8,10):0;
-    const p=hbSandSite(W,e,h[0]+Math.cos(a)*d,h[2]+Math.sin(a)*d);
-    if(!p||W.nearby(...p,.58,e)||hbGullThreat(W,...p).range<4.9)continue;
-    return p;
-  }
-  return null;
-}
-function hbGullTick(W,e){
-  const dt=WC_DT,p=wcPos(e),h=e.home;
-  if(!hbGullAir(e.mode)){
-    const {near,range}=hbGullThreat(W,...p),supported=e.route.length||W.stand(e,...p);
-    if(!supported||range<1.42||e.timer<=0&&e.mode==="idle"){
-      hbTakeoff(W,e,near&&range<5?
-        Math.atan2(e.z-near.z,e.x-near.x):e.yaw);
-    }else if(range<5.2){
-      const a=Math.atan2(e.z-near.z,e.x-near.x);
-      if(e.mode!=="run"||Math.abs(wcAngle(a-e.dir))>.78)W.clearRoute(e);
-      e.mode="run";e.dir=a;e.fear=1.1;
-      W.moveGround(e,3.15);
-      if(!e.route.length&&!W.stand(e,...wcPos(e)))hbTakeoff(W,e,a);
-      return;
-    }else{
-      if(e.mode==="run"){
-        if(e.fear>0){W.moveGround(e,2.6);return;}
-        W.clearRoute(e);e.mode="idle";e.timer=W.between(1.3,3.0);
-      }
-      e.pitch=0;
-      return;
-    }
-  }
-  if(e.mode==="takeoff"&&e.timer<=0){
-    e.mode="fly";e.timer=W.between(20,37);
-  }
-  if(e.mode==="fly"&&e.timer<=0){
-    const land=hbLanding(W,e);
-    if(land){e.goal=land;e.mode="approach";e.timer=16;}
-    else e.timer=W.between(3.2,6.2);
-  }
-  if(e.mode==="approach"&&(!e.goal||e.timer<=0||
-     hbGullThreat(W,...e.goal).range<4.2||!W.stand(e,...e.goal)))hbTakeoff(W,e);
 
-  let heading=e.dir,wanted=4.0,up=2.7;
-  if(e.mode==="approach"){
-    const [x,y,z]=e.goal,dx=x-e.x,dz=z-e.z,d=Math.hypot(dx,dz);
-    if(d<.26&&Math.abs(e.y-y)<.22&&W.sweep(e,p,e.goal)){
-      [e.x,e.y,e.z]=e.goal;e.mode="idle";e.goal=null;
-      e.timer=W.between(3.6,7.2);e.vy=e.pitch=e.hbSpeed=0;return;
-    }
-    if(d>.12)heading=Math.atan2(dz,dx);
-    wanted=d<.20?0:Math.min(4.7,d*1.45);
-    if(d<2&&Math.abs(wcAngle(heading-e.yaw))>.63)wanted*=.21;
-    up=clamp((y+Math.min(8,d*.43)-e.y)*1.55,-2.95,2.25);
-  }else if(e.mode==="fly"){
-    const dx=e.x-h[0],dz=e.z-h[2],d=Math.hypot(dx,dz);
-    const sign=e.phase<Math.PI?1:-1,orbit=9+5*(e.phase/TAU);
-    heading=Math.atan2(dz,dx)+sign*(Math.PI*.5+clamp((d-orbit)*.12,-1.05,1.15));
-    wanted=4.35+.65*Math.sin(W.w.clock*.72+e.phase);
-    const floor=W.w.gen.profile(e.x+Math.cos(heading)*2,e.z+Math.sin(heading)*2).g*EDGE;
-    up=clamp((Math.max(h[1]+8.5+1.7*Math.sin(W.w.clock*.48+e.phase),floor+3)-e.y)*.87,-2.4,2.9);
-  }
-  e.yaw=nvTurnTowards(e.yaw,heading,(e.mode==="fly"?1.30:2.35)*dt);
-  e.hbSpeed=lerp(e.hbSpeed??0,wanted,1-Math.exp(-dt*4.1));
-  e.vy=lerp(e.vy,up,1-Math.exp(-dt*4.5));
-  const step=e.hbSpeed*dt;
-  for(const offset of [0,.32,-.32,.76,-.76]){
-    const a=e.yaw+offset,n=[e.x+Math.cos(a)*step,e.y+e.vy*dt,e.z+Math.sin(a)*step];
-    if(!W.sweep(e,p,n))continue;
-    [e.x,e.y,e.z]=n;
-    e.yaw=nvTurnTowards(e.yaw,a,dt*1.6);
-    e.pitch=lerp(e.pitch,clamp(Math.atan2(e.vy,e.hbSpeed+.7),-.42,.44),dt*4);
-    return;
-  }
-  const n=[e.x,e.y+.16,e.z];
-  if(W.sweep(e,p,n))e.y=n[1];
-  e.hbSpeed*=.7;e.vy=Math.max(0,e.vy);
-  if(e.mode==="approach")hbTakeoff(W,e);
-  else if(e.mode==="takeoff")e.dir=wcAngle(e.dir+.34);
-  else e.yaw=wcAngle(e.yaw+.16);
+  // The ambient quota is never consulted. Use the world-wide fail-safe
+  // only at its actual limit, reclaiming an unseen ambient gull first.
+  const retire=W.entities.size>=WC_MAX?hbGullRetireCandidate(W):null;
+  if((W.entities.size>=WC_MAX&&!retire)||W.nextId>=Number.MAX_SAFE_INTEGER-1)
+    return s.say("The world-wide wildlife storage limit has been reached.");
+  if(retire)W.remove(retire);
+  const e=W.make(WC_GULL,0,...p,true);
+  if(!e)return s.say("Unable to release the seagull.");
+  if(!inv.take(WC_GULL_ITEM)){W.remove(e);return;}
+  e.yaw=e.dir=wcAngle(s.yaw-Math.PI*.5);
+  e.timer=W.between(2.1,3.4);e.hgBorn=W.w.clock;e.hbLift=e.hbSpeed=0;
+  wcSnap(e);W.refresh();
+  s.say("Seagull released.");
 }
 
 function hbRegression(){
@@ -21264,7 +21761,8 @@ function hbRegression(){
   w.load(1,1);
   for(let j=0;j<6;j++)s.wild.make(WC_GULL,0,10+j*.1,45,10,true);
   s.wild.refresh();
-  check(hbGullIDs(s).size===4,"per-view gull cap");
+  check(s.wild.active.filter(e=>e.k===WC_GULL).length===6,
+    "gulls were culled by a display quota");
   const e=[...s.wild.entities.values()][0];
   hbCatchGull(s.wild,s,e);
   check(s.inv.counts.get(WC_GULL_ITEM)===1&&!s.wild.entities.has(e.id),"gull catch");
@@ -21904,12 +22402,118 @@ async function twStress(rounds){
     `${(packed.blob.size/1048576).toFixed(2)} MiB round-trip save.`);
 }
 
+function hbGullRegression(){
+  const w=new World("gull-regression"),f=new Fluid(w),fleet=new Fleet(w);
+  const floor=79,y0=(floor+1)*EDGE;
+  w.gen.profile=()=>({b:BEACH,g:floor+1,w:0,shelter:false});
+  w.gen.column=(cx,cz)=>{
+    const b=new Array(LEVELS),layer=b[floor>>4]=new Uint8Array(4096);
+    layer.fill(B.SAND,(floor&15)*256,((floor&15)+1)*256);
+    return {cx,cz,b,w:new Array(LEVELS),g:new Uint16Array(256).fill(floor+1),
+      top:new Uint16Array(256),res:new Uint8Array(256),
+      fx:new Int8Array(256),fz:new Int8Array(256),ripples:new Map()};
+  };
+  const s=new Simulation(w,f,fleet),W=s.wild;
+  w.mpActors=[s];s.naval.at=()=>null;
+  Object.assign(s.p,{x:0,y:y0,z:-4,driver:null,rider:null});
+  for(let cz=-3;cz<=3;cz++)for(let cx=-3;cx<=3;cx++)w.load(cx,cz);
+  const check=(ok,what)=>saveOK(ok,"Seagull regression: "+what);
+  const put=(x,y,z,id,placed=false)=>
+    check(w.setBlock(x,y,z,id,placed),"fixture write");
+  const tick=e=>{w.clock+=WC_DT;W.tick(e);};
+
+  const wild=[];
+  for(const x of [-15.75,-7.75,8.25,16.25]){
+    const z=-2.75;
+    wild.push(W.make(WC_GULL,0,x,y0,z,false,null,wcCell(x,z)));
+  }
+  W.refresh();
+  s.inv.add(WC_GULL_ITEM,3);s.inv.selected=WC_GULL_ITEM;
+  for(const x of [-3,0,3]){
+    const before=s.inv.counts.get(WC_GULL_ITEM),count=W.entities.size;
+    hbReleaseGull(W,s,{x,y:floor,z:0,id:B.SAND,ny:1});
+    check(s.inv.counts.get(WC_GULL_ITEM)===before-1&&W.entities.size===count+1,
+      "four existing gulls blocked a release");
+  }
+  check(wild.every(e=>W.entities.has(e.id))&&
+    W.active.filter(e=>e.k===WC_GULL).length===7,"release hid or replaced another gull");
+
+  for(let z=6;z<=12;z++)for(let x=8;x<=14;x++)put(x,92,z,B.PINE_PLANK,true);
+  for(let z=6;z<=12;z++)for(let x=-14;x<=-8;x++)put(x,99,z,B.LEAF);
+  const roof=hbGullSite(W,5.75,4.75),tree=hbGullSite(W,-5.75,4.75);
+  check(roof?.kind==="roof"&&tree?.kind==="tree","roof or canopy did not qualify");
+  check(hbGullLookTop(W,{x:-.25,z:4.75},0)>=roof.p[1],
+    "lookahead missed a roof above the ground profile");
+
+  for(const site of [roof,tree]){
+    const p=site.p,e=W.make(WC_GULL,0,-.25,p[1]+6.5,p[2],true);
+    e.yaw=Math.atan2(p[2]-e.z,p[0]-e.x);
+    check(hbGullApproach(W,e,p),"could not plan a "+site.kind+" landing");
+    const full=wcReadRow(wcPack(e,null,true),()=>null,true);
+    check(full.mode==="approach"&&wcDistance(full.goal,p)<EPS,"approach save row");
+    e.hbLift=.52;
+    const wire=wcReadRow(wcPack(e,null,false),()=>null,false);
+    check(wire.hbLift===.52,"guest landing pose");
+    e.hbLift=1;
+
+    for(let j=0;j<360&&e.mode!=="idle";j++){
+      tick(e);
+      check(hbGullClear(W,wcPos(e),e.hbLift),"flight intersected a fixture");
+    }
+    check(e.mode==="idle"&&wcDistance(wcPos(e),p)<.01&&e.timer>=2&&e.hbLift===0,
+      "did not come to rest feet-on-"+site.kind);
+    const rest=e.timer;
+    for(let j=0;j<10;j++)tick(e);
+    check(e.mode==="idle"&&e.timer<rest,"perch did not stay still");
+    e.timer=0;
+    for(let j=0;j<80;j++)tick(e);
+    check(e.y>p[1]+1.4&&hbGullAir(e.mode),"did not depart upward");
+    W.remove(e);
+  }
+
+  const p=roof.p,e=W.make(WC_GULL,0,-.25,p[1]+6.5,p[2],true);
+  e.yaw=0;
+  check(hbGullApproach(W,e,p),"setup for interrupted landing");
+  put(voxel(p[0]),voxel(p[1]-EPS),voxel(p[2]),B.AIR);
+  for(let j=0;j<20;j++)tick(e);
+  check(e.mode!=="approach"&&!e.goal&&e.y>p[1]+3,
+    "deleted perch did not cause a go-around");
+  check(hbGullClear(W,wcPos(e),e.hbLift),"go-around put the bird inside a roof");
+
+  const before=W.entities.size;
+  const bird={x:0,y:52,z:0};
+  for(const distance of VIEW_DISTANCES){
+    const opacity=x=>hbGullOpacity({},bird,{x,z:0},distance,w.clock);
+    check(opacity(32)===1&&opacity(37)>opacity(39)&&
+      opacity(39)>opacity(44)&&opacity(46)===0,"distance fade");
+  }
+  s.p.x=54;W.refresh();
+  check(W.entities.size===before,"moving away deleted birds");
+
+  const game={world:w,fluid:f,fleet,sim:s,settings:{viewDistance:64},resumeCurrents:new Map()};
+  const restored=decodeGame(encodeGame(game).text);
+  check(restored.wildlife.entities.length===before&&
+    restored.wildlife.entities.filter(x=>x.k===WC_GULL&&x.placed).length===4,
+    "save lost released gulls");
+}
+
+if(new URLSearchParams(location.search).get("gullTest")==="1"){
+  status("Running seagull regressions…");
+  setTimeout(()=>{
+    try{
+      hbGullRegression();
+      status("PASS: seagull releases, roof and tree perches, go-arounds, fading, and save/network records.");
+    }catch(e){console.error(e);status("FAIL: "+e.message);}
+  },0);
+  return;
+}
+
 if(new URLSearchParams(location.search).get("harborTest")==="1"){
   status("Running harbor regressions…");
   setTimeout(()=>{
     try{
       hbRegression();
-      status("PASS: harbor recipes, dock edges and edits, obstructed door swing, beacon switch, gull cap and save round trips.");
+      status("PASS: harbor recipes, dock edges and edits, obstructed door swing, beacon switch, gull picking and save round trips.");
     }catch(e){console.error(e);status("FAIL: "+e.message);}
   },0);
   return;
