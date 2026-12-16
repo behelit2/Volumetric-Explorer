@@ -78,7 +78,7 @@ Small Cannon   4 × 1 × 1  4.32  −0.32  A compact deck gun. Projectile collis
 
 Large Cannon   4 × 2 × 2  17.28 −1.28  A larger deck gun. Projectile collision radius 0.17 u; impact radius 1.0 u.
 
-Door Block     Arbitrary     -      -  Used for constructing horizontal or vertical doors, minimum 2x2 footprint.
+Door Block     Arbitrary  0.56  +0.44  Used for constructing horizontal or vertical doors, minimum 2x2 footprint.
 ```
 
 3. Helm, sails, and deck systems
