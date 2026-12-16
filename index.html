@@ -287,6 +287,12 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
               hull blocks above water.</li>
             <li><kbd>E</kbd> opens crafting. Use Crafting Help to see recipes.
               The world keeps running.</li>
+            <li><strong>Doors:</strong> fill a one-block-thick rectangle at least
+              2 &times; 2. A vertical door opens toward the side you finished it from;
+              a floor hatch lifts upward. Click to toggle. Close it before
+              <kbd>Shift</kbd> + clicking to remove blocks.</li>
+            <li><strong>Lighthouse Light:</strong> aim at the block and press
+              <kbd>F</kbd> to switch the rotating beacon on or off.</li>
             <li>Aim at a chest and press <kbd>F</kbd> to open it. Click a bed or press
               <kbd>F</kbd> to lie down or get up. <kbd>Shift</kbd> + left click collects a bed.</li>
           </ul>
@@ -296,6 +302,9 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
           <ul>
             <li><kbd>L</kbd> launches a build, moors a boat, or raises its anchor.
               Moor before editing the hull or its fittings. Copper Lanterns travel with the boat.</li>
+            <li>A flat deck of Dock Planks with a filled 2 &times; 2 section
+              protects anchored or unanchored boats within 32 units of its edge
+              from new pirate encounters. Docks and lighthouse lights stay ashore.</li>
             <li>Look toward the bow when placing the helm. Mount it one block above
               the deck and leave standing room behind it. <kbd>F</kbd> takes or leaves the helm.</li>
             <li>At the helm, <kbd>W</kbd>/<kbd>S</kbd> control thrust and reverse;
@@ -315,8 +324,9 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
               underwater and relights when dry.</li>
             <li>Catch a bobcat to tame it, then place it near a bed to give it a home.
               A pet parrot rides on your left shoulder while in inventory.</li>
-            <li>Release parrots onto clear surfaces, crabs onto sand, and fish into
-              water deep enough to cover them.</li>
+            <li>Release parrots onto clear surfaces, crabs and seagulls onto dry sand,
+              and fish into water deep enough to cover them. Catch a seagull at
+              close range before it takes off. It does not become a pet.</li>
           </ul>
         </details>
         <details>
@@ -514,7 +524,7 @@ const B = Object.freeze({
   AIR:0,GRASS:1,DIRT:2,STONE:3,SAND:4,SANDSTONE:5,CLAY:6,GRAVEL:7,
   SNOW:8,BASALT:9,COAL:10,COPPER:11,IRON:12,MAGNETITE:13,OAK:14,
   PLANK:15,LEAF:16,PINE:17,PINE_PLANK:18,NEEDLE:19,CACTUS:20,
-  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29,SMALL_CANNON:30,LARGE_CANNON:31,COPPER_LANTERN:32,GLASS:33,RED_GLASS:34,LADDER:35
+  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29,SMALL_CANNON:30,LARGE_CANNON:31,COPPER_LANTERN:32,GLASS:33,RED_GLASS:34,LADDER:35,DOCK_PLANKS:36,LIGHTHOUSE:37,DOOR:38
 });
 // Raw logs, milled wood, cabin timber, and helm hardware.
 const HULL_DENSITY = Object.freeze({
@@ -533,12 +543,13 @@ const HULL_DENSITY = Object.freeze({
   [B.GLASS]: 1.06,
   [B.RED_GLASS]: 1.06,
   [B.LADDER]: .10,
+  [B.DOOR]: .56,
 });
 const isHullPart = id => (HULL_DENSITY[id] ?? 0) > 0;
 // Occupancy, physical volume, and opacity are different properties.
 const cubeBody=id=>!!id&&id!==B.LADDER;
 const glassBlock=id=>id===B.GLASS||id===B.RED_GLASS;
-const opaqueCube=id=>cubeBody(id)&&!glassBlock(id);
+const opaqueCube=id=>cubeBody(id)&&!glassBlock(id)&&id!==B.DOOR;
 const cubeFace=(id,neighbor)=>glassBlock(id)?!cubeBody(neighbor):!opaqueCube(neighbor);
 const LADDER_FACES=[0,1,4,5], LADDER_DEPTH=EDGE/8, LADDER_BACK=EDGE/40;
 const TILE=8, tiles=[], blocks=[{name:"Air",density:0}];
@@ -669,7 +680,7 @@ const GUN_SPECS=Object.freeze({
   [LARGE_GUN]:Object.freeze({length:4,width:2,height:2,ball:.17,blast:2*EDGE})
 });
 function isCannon(id){return id===GUN||id===LARGE_GUN;}
-function isLightBlock(id){return id===B.CAMPFIRE||id===B.COPPER_LANTERN;}
+function isLightBlock(id){return id===B.CAMPFIRE||id===B.COPPER_LANTERN||id===B.LIGHTHOUSE;}
 // Visible emitters are not restricted to the two expensive shadow maps.
 const FIXTURE_LIGHT_MAX=24, FIXTURE_SHADOWS=2;
 const gunIcon=tile([49,52,55],(x,y)=>{
@@ -789,6 +800,22 @@ for(let y=0;y<TILE;y++)for(let x=0;x<TILE;x++)
 material(B.GLASS,"Clear Glass",clearGlassTile);
 material(B.RED_GLASS,"Red Glass",redGlassTile);
 material(B.LADDER,"Ladder",ladderTile);
+
+
+const hbDockTile=plank([145,103,65],[80,59,43],[178,133,86]);
+const hbDoorTile=tile([143,96,58],(x,y,n)=>{
+  if(x===0||x===7||y===0||y===7)return [77,52,37];
+  if((x===1||x===6)&&(y===2||y===5))return [171,165,149];
+  return x===3||n<26?[112,72,47]:null;
+});
+const hbLensTile=tile([105,78,53],(x,y)=>{
+  if(x===0||x===7||y===0||y===7)return [70,54,43];
+  if(x===1||x===6)return [158,108,62];
+  return y>=2&&y<=5?[108,119,116]:null;
+});
+material(B.DOCK_PLANKS,"Dock Planks",hbDockTile);
+material(B.LIGHTHOUSE,"Lighthouse Light",hbLensTile,lanternTop,lanternBase);
+material(B.DOOR,"Door Block",hbDoorTile);
 
 if(tiles.length>256)throw new Error("The voxel texture palette exceeds its byte format.");
 
@@ -1545,11 +1572,14 @@ class World {
       if(edit.placed&&id===B.BED) edit.bed=bed;
       if(edit.placed&&isCannon(id)) edit.cannon=cannon.slice();
       if(edit.placed&&id===B.LADDER) edit.ladder=ladder;
+      if(edit.placed&&id===B.LIGHTHOUSE)edit.hbOn=false;
+      if(edit.placed&&id===B.DOOR)edit.hbDoor=Array.isArray(bow)?bow.slice():hbBaseDoor();
       patch.set(i,edit);
     }
     if(cubeBody(id)&&get(c.w,i)) this.setWet(x,y,z,0,c);
     write(c.b,i,id);
     this.noteLightBlock(x,y,z,id);
+    hbTrack(this,x,y,z,old,id);
     if(old===B.CAMPFIRE)c.fires.delete(i);
     if(id===B.CAMPFIRE)c.fires.add(i);
     this.onBlock?.(x,y,z);
@@ -1790,7 +1820,7 @@ function ray(o,f,limit,probe) {
 }
 
 function ladderBack(id){
-  return cubeBody(id)&&id!==B.CAMPFIRE&&id!==B.LEAF&&id!==B.NEEDLE&&
+  return cubeBody(id)&&id!==B.DOOR&&id!==B.CAMPFIRE&&id!==B.LEAF&&id!==B.NEEDLE&&
     id!==B.CACTUS&&id!==B.HELM&&(!isHullPart(id)||watertight(id));
 }
 function backedLadders(grid,x,y,z){
@@ -1819,7 +1849,7 @@ function ladderBox(x,y,z,face){
 }
 function pickGridBlock(grid,ship,o,d,x,y,z,t,end){
   const id=grid.id(x,y,z);
-  if(!id)return null;
+  if(!id||(id===B.DOOR&&hbMotionAt(grid,x,y,z)))return null;
   if(id!==B.LADDER)return {id,ship};
   const face=fixtureRecord(grid,x,y,z)?.ladder;
   if(!LADDER_FACES.includes(face))return null;
@@ -1883,7 +1913,7 @@ class Ship {
     return [this.x+this.c*x-this.s*z,this.y+y,this.z+this.s*x+this.c*z];
   }
   setYaw(a) {this.yaw=a; this.c=Math.cos(a); this.s=Math.sin(a);}
-  refresh() {
+  refresh(preparedHold=null) {
     this.rev++;
     this.list=[...this.cells.values()];
     this.reloadUntil??=new Float64Array(6);
@@ -1919,7 +1949,7 @@ class Ship {
     for(const g of this.groups) g.low=Math.min(...g.ys);
     this.shell=shell;
     this.sailArea=squareSailArea(this);
-    this.hold=makeHold(this,this.hold);
+    this.hold=preparedHold??makeHold(this,this.hold);
   }
   overlap(x,y,z,r,h,c=1,s=0) {
     if(y+h<=this.y+this.min[1]*EDGE+EPS||y>=this.y+(this.max[1]+1)*EDGE-EPS||
@@ -1972,10 +2002,13 @@ class Fleet {
     if(this.ships.length>=MAX_SHIPS||
        this.ships.filter(v=>!v.nvPirate).length>=MAX_PLAYER_SHIPS)
       return "Fleet limit reached. Dismantle a moored raft first.";
+    const hbOpenFoot=hbLaunchFoot(w);
     const todo=[[hit.x,hit.y,hit.z]],seen=new Set([key3(hit.x,hit.y,hit.z)]);
     let x0=hit.x,x1=x0,y0=hit.y,y1=y0,z0=hit.z,z1=z0,nearWater=false;
     for(let i=0;i<todo.length;i++) {
       const [x,y,z]=todo[i];
+      if(w.id(x,y,z)===B.DOOR&&(w.blockEdit(x,y,z)?.hbDoor?.length===9||hbMotionAt(w,x,y,z)))
+        return "Close the doors before launching.";
       x0=Math.min(x0,x); x1=Math.max(x1,x); y0=Math.min(y0,y); y1=Math.max(y1,y);
       z0=Math.min(z0,z); z1=Math.max(z1,z);
       if(
@@ -1992,6 +2025,7 @@ class Fleet {
         if(v<0)return "Leave a gap between the hull and the seabed.";
         if(v>=H)continue;
         if(!w.col(u,t))return "Wait for the surrounding terrain to stream in.";
+        if(hbOpenFoot.has(k))return "Close the doors before launching.";
         if(!w.id(u,v,t))continue;
         if(!movable(u,v,t)) return "The hull touches fixed blocks. Leave a gap from shore or remove its supports.";
         if(!seen.has(k)) {seen.add(k); todo.push([u,v,t]);}
@@ -2009,6 +2043,7 @@ class Fleet {
       if(isCannon(cell.id))cell.cannon=w.blockEdit(x,y,z).cannon.slice();
       if(cell.id===B.BED)cell.bed=w.blockEdit(x,y,z)?.bed?.slice()??null;
       if(cell.id===B.LADDER)cell.ladder=w.blockEdit(x,y,z).ladder;
+      if(cell.id===B.DOOR)cell.hbDoor=w.blockEdit(x,y,z).hbDoor.slice();
       cells.set(key3(i,j,k),cell);
     }
     const boat=new Ship(x0*EDGE+px,y0*EDGE,z0*EDGE+pz,cells,px,pz);
@@ -2208,7 +2243,7 @@ class Simulation {
     const o=[cam.x,cam.y,cam.z];
     const hit=ray(o,cam.f,REACH,(x,y,z,t,end)=>
       pickGridBlock(this.w,null,o,cam.f,x,y,z,t,end));
-    return this.fleet.trace(cam,hit);
+    return hbTraceDoor(this,cam,this.fleet.trace(cam,hit));
   }
   wetTarget(cam,limit) {
     if(cam.f[1]>=-EPS)return null;
@@ -2264,18 +2299,8 @@ class Simulation {
       if(cell.storage?.some(Boolean))return this.say("Empty the chest before collecting it.");
       if(v.cells.size>1&&watertight(cell.id)&&!v.list.some(q=>q!==cell&&watertight(q.id)))
         return this.say("Remove the furnishings before taking the last hull block.");
-      if(v.cells.size>1) {
-        const omitted=k, first=[...v.cells.keys()].find(k=>k!==omitted), list=[v.cells.get(first)];
-        const seen=new Set([first,omitted]);
-        for(let i=0;i<list.length;i++) {
-          const q=list[i];
-          for(const [dx,dy,dz] of ADJ) {
-            const n=key3(q.x+dx,q.y+dy,q.z+dz);
-            if(!seen.has(n)&&v.cells.has(n)) {seen.add(n); list.push(v.cells.get(n));}
-          }
-        }
-        if(list.length!==v.cells.size-1) return this.say("That would split the hull. Remove the outer blocks first.");
-      }
+      if(v.cells.size>1&&gunComponents(v.cells,new Set([k])).length!==1)
+        return this.say("That would split the hull. Remove the outer blocks first.");
       if(p.driver===v&&!gunLeave(this))return;
       v.cells.delete(k); const collected=inv.add(cell.id);
       if(!v.cells.size) {
@@ -2301,6 +2326,7 @@ class Simulation {
     const cell={x,y,z,id};
     if(id===B.HELM) cell.bow=placementBow(this.yaw,v);
     if(id===B.CHEST) cell.storage=emptyChest();
+    if(id===B.DOOR)cell.hbDoor=hbDoorHint(this,v,x,z);
     v.cells.set(key3(x,y,z),cell); v.refresh();
     if(inv.take(id))tdaEmit(this,TDA_PLACE);
   }
@@ -2337,7 +2363,7 @@ class Simulation {
     if(id===B.CAMPFIRE&&(!cubeBody(this.w.id(x,y-1,z))||this.w.wet(x,y,z)))
       return this.say("Place it on dry ground with a solid block underneath.");
     if(!this.fluid.displace(x,y,z)) return this.say("There’s nowhere for the trapped water to go.");
-    const bow=id===B.HELM?placementBow(this.yaw):null;
+    const bow=id===B.HELM?placementBow(this.yaw):id===B.DOOR?hbDoorHint(this,null,x,z):null;
     if(this.w.setBlock(x,y,z,id,true,bow)&&this.inv.take(id))tdaEmit(this,TDA_PLACE);
   }
   move(axis,d) {
@@ -2434,6 +2460,7 @@ const FISH_NAMES=["Coral Banded Fish","Turquoise Reef Fish","Blue-and-Gold Fish"
 const WC_FIDS=Object.freeze([257,258,259,262,263]);
 const WC_CAT_ITEM=264;
 const WC_CRAB_ITEM=266;
+const WC_GULL_ITEM=271;
 const WC_BIRD_ITEMS=Object.freeze([265,267,268,269]);
 
 const WC_ITEMS=new Map([
@@ -2442,10 +2469,11 @@ const WC_ITEMS=new Map([
   [267,"Pet Parrot — Blue and Gold"],
   [268,"Pet Parrot — Green"],
   [269,"Pet Parrot — Tropical"],
-  [WC_CRAB_ITEM,"Crab"]
+  [WC_CRAB_ITEM,"Crab"],
+  [WC_GULL_ITEM,"Seagull"]
 ]);
 
-const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1-mermaid-refuges-v1-raids-sails-material-gravity-v1";
+const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1-mermaid-refuges-v1-raids-sails-material-gravity-v1-harbor-v1";
 
 function wcShoulder(inv){
   return WC_BIRD_ITEMS.findIndex(
@@ -2858,7 +2886,7 @@ Simulation.prototype.target=function(cam=this.camera()) {
   const animal=wcTarget(this,cam,fish?.t??limit);
   if(animal)return animal;
   if(fish) return fish; // Water is transparent to fish selection.
-  return liquidRay(this.w,cam,Math.max(0,limit-EPS))||solid;
+  return solid?.id===B.DOOR?solid:liquidRay(this.w,cam,Math.max(0,limit-EPS))||solid;
 };
 
 Simulation.prototype.placeLadder=function(hit){
@@ -2874,6 +2902,9 @@ Simulation.prototype.placeLadder=function(hit){
     nvLockedCell(w,x,y,z)||
     nvLockedCell(w,hit.x,hit.y,hit.z)
   ))return this.say(NV_LOCK_MESSAGE);
+  const center=[(x+.5)*EDGE,y*EDGE,(z+.5)*EDGE],spot=v?v.world(...center):center;
+  if(hbGuard(grid,...spot,HALF,EDGE,v?.c??1,v?.s??0))
+    return this.say("Wait for the door to latch before mounting a ladder.");
   if(grid.id(x,y,z)||(!v&&(y<0||y>=H||!w.col(x,z)))||
      (v&&!fixtureFitsHull(v,[[x,y,z]])))return this.say("No room for a ladder there.");
   const local=[(x+.5)*EDGE,y*EDGE,(z+.5)*EDGE];
@@ -2954,6 +2985,12 @@ Simulation.prototype.edit=function(action) {
 
   if(action==="primary"||action==="collect") {
     const hit=this.target(cam);
+    if(hit?.id===B.DOOR){
+      if(action==="primary")return hbToggleDoor(this,hit);
+      const q=fixtureRecord(hit.ship||w,hit.x,hit.y,hit.z);
+      if(hit.hbMoving||q?.hbDoor?.length===9)
+        return this.say("Close the door before removing its blocks.");
+    }
     if(action==="primary"&&hit?.id===B.BED){
       if(this.p.driver)return this.say("Release the helm before using a bed.");
       return this.useFixture(hit);
@@ -2996,6 +3033,7 @@ Simulation.prototype.edit=function(action) {
   }
 
   if(action!=="place"&&action!=="water") return;
+  if(solid?.hbMoving)return this.say("Wait for the door to latch.");
   if(!inv.selected||(inv.counts.get(inv.selected)||0)<=0)
     return this.say("Collect an item before placing one.");
 
@@ -3006,10 +3044,10 @@ Simulation.prototype.edit=function(action) {
     return solid?.ship?this.editBoat(solid,"place"):this.placeLadder(solid);
   }
 
-  const hullPart=watertight(inv.selected);
-  // "water" is the original Shift-right-click boat-building action.
+  const canWaterline=watertight(inv.selected)||inv.selected===B.DOCK_PLANKS;
+  // Dock Planks may start a fixed deck over water, without being hull parts.
   if(action==="water") {
-    if(!hullPart) return this.say("Select a hull part to build above water.");
+    if(!canWaterline) return this.say("Select a hull part or Dock Planks to build above water.");
     const a=this.wetTarget(cam,solid?Math.max(0,solid.t-EPS):REACH);
     if(a) return this.place(a.x,a.y+1,a.z);
     return this.say("Aim down at open water within reach.");
@@ -3018,7 +3056,7 @@ Simulation.prototype.edit=function(action) {
   if(isFishItem(inv.selected)) return this.releaseFish(cam,solid);
   if(WC_ITEMS.has(inv.selected))return this.wild.place(this,solid);
 
-  if(!solid&&hullPart) {
+  if(!solid&&canWaterline) {
     const a=this.wetTarget(cam,REACH);
     if(a) return this.place(a.x,a.y+1,a.z);
   }
@@ -3170,7 +3208,7 @@ class Mesher {
     const ao=[0,0,0,0], tops=[0,0,0,0];
     for(let y=0;y<N;y++) for(let z=0;z<N;z++) for(let x=0;x<N;x++) {
       const p=x+1+(z+1)*PZ+(y+1)*PY,id=pad[p];
-      if(id&&(mask&1)) {
+      if(id!==B.DOOR&&id&&(mask&1)) {
         const wx=c.cx*N+x,wy=sy*N+y,wz=c.cz*N+z;
         const edit=(id===B.HELM||id===B.BED||id===B.LADDER||isCannon(id))?world.blockEdit(wx,wy,wz):null;
         const tint=240+hash(wx,wy,wz,911)%16;
@@ -3337,7 +3375,7 @@ class Mesher {
       if(!changed[i]) continue;
       for(let y=0;y<H;y++) {
         const id=at(i,y);
-        if(!id) continue;
+        if(!id||id===B.DOOR) continue;
         const edit=(id===B.HELM||id===B.BED||id===B.LADDER||isCannon(id))?world.blockEdit(x0+x,y,z0+z):null;
         const tint=240+hash(x0+x,y,z0+z,911)%16;
         if(id===B.LADDER){ladderQuads(emit,x,y,z,edit?.ladder,tint);continue;}
@@ -3375,6 +3413,7 @@ class Mesher {
     };
     for(const b of v.list){
       const a=b.x-x,j=b.y-y,k=b.z-z;
+      if(b.id===B.DOOR&&!v.twId)continue;
       if(b.id===B.LADDER){ladderQuads(emit,a,j,k,b.ladder,249);continue;}
       const faces=fixtureFaces(b.id,b);
       for(let f=0;f<6;f++){
@@ -3733,6 +3772,31 @@ uniform vec2 uRot;
 vec3 rotated(vec3 a){return vec3(uRot.x*a.x-uRot.y*a.z,a.y,uRot.y*a.x+uRot.x*a.z);}
 `;
 
+
+// A full 3D model transform for hinged panels. Ordinary voxel draws keep
+// uHbSize at zero and continue using the original compact yaw-only path.
+const HB_PANEL_TRANS=`
+uniform vec3 uHbSize;
+uniform mat3 uHbAxes;
+vec3 hbVertex(vec3 p) {
+  if(uHbSize.x<.5)return rotated(p);
+  vec3 q=p*uHbSize;
+  // Bevel the latch edge so a full-thickness leaf clears a flush jamb.
+  if(uHbSize.x>1.5&&p.x>.499){
+    float w=uHbSize.x*.5;
+    q.x-=(w-sqrt(max(0.,w*w-.25)))*(1.-p.z*2.);
+  }
+  return uHbAxes*q;
+}
+vec3 hbNormal(vec3 n) {
+  return uHbSize.x<.5?rotated(n):uHbAxes*n;
+}
+vec2 hbUV(vec2 uv,int f) {
+  if(uHbSize.x<.5)return uv;
+  return uv*vec2(f<2?uHbSize.z:uHbSize.x,
+                 f==2||f==3?uHbSize.z:uHbSize.y);
+}`;
+
 // Keep the compact voxel buffers. Ladder face tags shift just those
 // cutout quads towards their support, in all three geometry passes.
 const VOXEL_SHAPE=`
@@ -3755,6 +3819,7 @@ layout(location=1) in vec2 aUV;
 layout(location=2) in vec3 aMat;
 uniform mat4 uVP;
 ${TRANS}
+${HB_PANEL_TRANS}
 out vec3 vPos;
 out vec2 vUV;
 out float vAO;
@@ -3763,8 +3828,9 @@ flat out float vTile;
 const vec3 N[6]=vec3[6](vec3(1,0,0),vec3(-1,0,0),vec3(0,1,0),vec3(0,-1,0),vec3(0,0,1),vec3(0,0,-1));
 ${VOXEL_SHAPE}
 void main(){
-  vPos=rotated(shapedPosition(aPos,aMat.y))+uOffset;
-  vUV=aUV; vAO=aMat.z/255.; vTile=aMat.x; vNorm=rotated(N[int(aMat.y)%6]);
+  int f=int(aMat.y)%6;
+  vPos=hbVertex(shapedPosition(aPos,aMat.y))+uOffset;
+  vUV=hbUV(aUV,f); vAO=aMat.z/255.; vTile=aMat.x; vNorm=hbNormal(N[f]);
   gl_Position=uVP*vec4(vPos,1.);
 }`;
 const SUN_SHADOW_RADIUS=42;
@@ -3787,8 +3853,36 @@ float sunShadowAt(vec3 pos,vec3 n,vec3 eyeDelta,float ndl){
   }
   return mix(1.,lit/9.,amount);
 }`;
+
+const HB_SPOTS=6;
+const HB_LIGHT_UNIFORMS="uHbLightCount uHbLightPos[0] uHbLightDir[0]";
+const HB_LIGHT_RECEIVE=`
+uniform int uHbLightCount;
+uniform vec4 uHbLightPos[${HB_SPOTS}];
+uniform vec4 uHbLightDir[${HB_SPOTS}];
+vec3 hbBeaconLight(vec3 p,vec3 n) {
+  vec3 result=vec3(0.);
+  for(int i=0;i<${HB_SPOTS};i++){
+    if(i>=uHbLightCount)break;
+    vec4 lamp=uHbLightPos[i],bearing=uHbLightDir[i];
+    vec3 d=p-lamp.xyz;
+    float axial=dot(d.xz,bearing.xy);
+    float reach=axial>=0.?bearing.z:bearing.w;
+    float t=abs(axial),d2=dot(d,d);
+    if(t>=reach||d2<.00001)continue;
+    float r=.11+.102*t;
+    float across=max(0.,d2-axial*axial);
+    if(across>=r*r)continue;
+    float focus=1.-smoothstep(.24*r*r,r*r,across);
+    float facing=max(0.,dot(n,-d*inversesqrt(d2)));
+    float fade=1.-smoothstep(max(0.,reach-2.),reach,t);
+    result+=vec3(1.,.83,.49)*lamp.w*focus*facing*fade/(1.+.018*d2);
+  }
+  return result;
+}`;
+
 const FIRE_LIGHT_UNIFORMS=
-  "uFireCount uFirePos[0] uFirePower[0] uFireColor[0] uFireMap0 uFireMap1 uFireTexel";
+  "uFireCount uFirePos[0] uFirePower[0] uFireColor[0] uFireMap0 uFireMap1 uFireTexel "+HB_LIGHT_UNIFORMS;
 const HULL_WATER_UNIFORMS=
   "uHullCount uHullOrigin[0] uHullTurn[0] uHullSize[0] uHullMask uAboardWater";
 const FIRE_RECEIVE=`
@@ -3798,6 +3892,7 @@ uniform vec3 uFirePower[${FIXTURE_LIGHT_MAX}];
 uniform vec3 uFireColor[${FIXTURE_LIGHT_MAX}];
 uniform highp samplerCube uFireMap0,uFireMap1;
 uniform float uFireTexel;
+${HB_LIGHT_RECEIVE}
 float fireDepthCompare(vec3 direction,float depth,float slot){
   float stored=slot<.5?textureLod(uFireMap0,direction,0.).r:
     textureLod(uFireMap1,direction,0.).r;
@@ -3842,7 +3937,7 @@ vec3 fireLight(vec3 p,vec3 n) {
     float falloff=(1.-smoothstep(.6,lamp.w,d))/(1.+.34*d2);
     light+=uFireColor[i]*uFirePower[i].x*falloff*facing*lit;
   }
-  return light;
+  return light+hbBeaconLight(p,n);
 }`;
 
 const HULL_WATER_RECEIVE=`
@@ -4789,9 +4884,9 @@ class Renderer {
     const atm=ATM_UNIFORMS;
     this.sky=program(g,SKY_VS,SKY_FS,atm+" uF uR uU uScale uStars uCloudColor");
     this.solid=program(g,WORLD_VS,WORLD_FS,atm+
-      " uOffset uRot uVP uTiles uShadow uLightVP uEye uLight uDirect uAmbient uShadowPixel uShadowRadius uShadowStrength uFog "+CLOUD_RECEIVER_UNIFORMS+" "+FIRE_LIGHT_UNIFORMS);
+      " uOffset uRot uVP uHbSize uHbAxes uTiles uShadow uLightVP uEye uLight uDirect uAmbient uShadowPixel uShadowRadius uShadowStrength uFog "+CLOUD_RECEIVER_UNIFORMS+" "+FIRE_LIGHT_UNIFORMS);
     this.water=program(g,WATER_VS,WATER_FS,atm+" uOffset uRot uVP uEye uLight uDirect uAmbient uOrigin uTime uFog "+CLOUD_RECEIVER_UNIFORMS+" uCloudEnv "+FIRE_LIGHT_UNIFORMS+" "+HULL_WATER_UNIFORMS);
-    this.depth=program(g,WORLD_VS,CUTOUT_DEPTH_FS,"uOffset uRot uVP uTiles");
+    this.depth=program(g,WORLD_VS,CUTOUT_DEPTH_FS,"uOffset uRot uVP uHbSize uHbAxes uTiles");
     this.line=program(g,OUTLINE_VS,LINE_FS,"uOffset uRot uVP uSize");
     this.mesher=new Mesher(); this.v=mat();this.p=mat();this.vp=mat();
     this.lv=mat();this.lp=mat();this.lvp=mat();this.fr=new Float32Array(24);this.lfr=new Float32Array(24);
@@ -4838,6 +4933,7 @@ class Renderer {
     this.torches=new TorchDraw(this);
     this.compasses=new CompassDraw(this);
     this.fires=new FireLights(this);this.hullMasks=new HullMasks(g);
+    this.harbor=new HarborDraw(this);
   }
   makeOutline() {
     const g=this.gl, points=[];
@@ -4943,14 +5039,15 @@ class Renderer {
     }
 
     const solids=[],liquids=[],panes=[],casts=[],fireCasts=[];
+    this.harbor.prepare(sim,cam,ox,oz,distance,sun);
     const lights=this.fires.choose(sim,cam,ox,oz,sun,distance,actors,
       castShadows,performance.now()/1000);
     const shadowedLights=lights.filter(l=>l.shadow>=0);
-    const add=(m,x,y,z,x0,y0,z0,x1,y1,z1,wet=false,cast=false,c=1,s=0,aboard=false,fireCast=cast,pane=false)=>{
+    const add=(m,x,y,z,x0,y0,z0,x1,y1,z1,wet=false,cast=false,c=1,s=0,aboard=false,fireCast=cast,pane=false,hb=null)=>{
       if(!m) return;
       const main=visible(this.fr,x0,y0,z0,x1,y1,z1);
       const sh=shadow&&cast&&visible(this.lfr,x0,y0,z0,x1,y1,z1);
-      const d={m,x,y,z,c,s,x0,y0,z0,x1,y1,z1,aboard,
+      const d={m,x,y,z,c,s,x0,y0,z0,x1,y1,z1,aboard,hb,
         sort:((x0+x1)*.5-eye[0])**2+((z0+z1)*.5-eye[2])**2+((y0+y1)*.5-eye[1])**2};
       if(fireCast&&shadowedLights.some(l=>touchesFire(d,l)))fireCasts.push(d);
       if(sh) casts.push(d);
@@ -5000,6 +5097,7 @@ class Renderer {
           v.x-ox+rr,q[1]+h.ny*EDGE,v.z-oz+rr,true,false,v.c,v.s,true);
       }
     }
+    hbDrawDoors(this,sim,cam,ox,oz,distance,add);
     twRenderDebris(this,sim,cam,ox,oz,distance,add);
     nvRenderTowers(
       this,sim,cam,ox,oz,distance,add
@@ -5008,6 +5106,13 @@ class Renderer {
     const issue=(p,d,rot)=>{
       g.uniform3f(p.u.uOffset,d.x,d.y,d.z);
       if(rot)g.uniform2f(p.u.uRot,d.c,d.s);
+      if(p.u.uHbSize!==undefined){
+        if(d.hb){
+          g.uniform3fv(p.u.uHbSize,d.hb.size);
+          g.uniformMatrix3fv(p.u.uHbAxes,false,d.hb.axes);
+        }else if(p.hbBound)g.uniform3f(p.u.uHbSize,0,0,0);
+        p.hbBound=!!d.hb;
+      }
       if(p===this.water)g.uniform1i(p.u.uAboardWater,+d.aboard);
       g.bindVertexArray(d.m.vao);
       g.drawElements(g.TRIANGLES,d.n??d.m.n,g.UNSIGNED_SHORT,(d.first??0)*2);
@@ -5115,7 +5220,8 @@ class Renderer {
       }
       g.depthMask(true);g.disable(g.BLEND);g.enable(g.CULL_FACE);
     }
-    if(hit) {
+    this.harbor.draw(cam,eye,distance,under);
+    if(hit&&!hit.hbMoving) {
       const line=this.line,v=hit.ship;
       let p,c=v?.c??1,s=v?.s??0,size=[EDGE,EDGE,EDGE];
       if(hit.wcBox){
@@ -5326,7 +5432,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=15;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=16;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -5345,11 +5451,12 @@ function chargeSave(budget,n) {
 }
 
 function saveMaterialMax(version){
-  return version<3?B.HELM:version<6?B.BED:version<7?GUN:version<9?B.COPPER_LANTERN:B.LADDER;
+  return version<3?B.HELM:version<6?B.BED:version<7?GUN:version<9?B.COPPER_LANTERN:version<16?B.LADDER:B.DOOR;
 }
 function saveItemOK(id,version){
   if(!isItem(id))return false;
   if(id===WATER_PUMP_ITEM)return version>=13;
+  if(id===WC_GULL_ITEM)return version>=16;
   if(id>=262)return version>=11;
   if(id===COMPASS_ITEM)return version>=10;
   if(id===TORCH_ITEM)return version>=9;
@@ -5493,6 +5600,7 @@ function readSavedShip(v,version,budget,debris=false) {
     gunSetSavedPart(cell,q,version);
     bedSetSavedPart(cell,q,version,true);
     readLadderPart(cell,q,version);
+    hbReadMeta(cell,q,version);
     if(cell.id===B.CHEST){cell.storage=savedChest(q.storage,version);chargeSave(budget,CHEST_SLOTS);}
     else saveOK(q.storage===undefined,"Storage can only belong to a chest.");
     cells.set(k,cell);
@@ -5505,20 +5613,13 @@ function readSavedShip(v,version,budget,debris=false) {
       saveOK(ladderBack(at(q.x-dx,q.y,q.z-dz)?.id),"A ship ladder has no backing block.");
     }
     if(q.id===B.BED)bedCheckPart(q.x,q.y,q.z,q,at);
+    if(q.id===B.DOOR)hbCheckPart(q.x,q.y,q.z,q,at);
   }
   saveOK(hi.every((n,i)=>n-lo[i]<HULL_BOX[i]),"Hull exceeds its size limit.");
   saveOK(v.primaryHelm===null?!hasHelm:
     (typeof v.primaryHelm==="string"&&cells.get(v.primaryHelm)?.id===B.HELM),
     "A ship's primary helm is missing or invalid.");
-  const [first,cell]=cells.entries().next().value,seen=new Set([first]),todo=[cell];
-  for(let i=0;i<todo.length;i++) {
-    const q=todo[i];
-    for(const [dx,dy,dz] of ADJ) {
-      const k=key3(q.x+dx,q.y+dy,q.z+dz);
-      if(!seen.has(k)&&cells.has(k)) {seen.add(k);todo.push(cells.get(k));}
-    }
-  }
-  saveOK(debris||seen.size===cells.size,"A saved hull is disconnected.");
+  saveOK(debris||gunComponents(cells).length===1,"A saved hull is disconnected.");
   saveOK(debris||[...cells.values()].some(q=>watertight(q.id)),"A ship needs a watertight hull.");
   const hold=[],wetSeen=new Set();
   if(version>=3){
@@ -5555,7 +5656,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
@@ -5601,6 +5702,7 @@ function decodeGame(text) {
     bedSetSavedPart(edit,e,a.version);
     saveOK(e.base<B.GLASS&&(e.id<B.GLASS||e.placed),"Invalid glass or ladder provenance.");
     readLadderPart(edit,e,a.version);
+    hbReadMeta(edit,e,a.version);
     if(e.twFixed!==undefined){
       saveOK(a.version>=14&&e.twFixed===true&&e.placed&&isHullPart(e.id),
         "Invalid fixed-wreck block.");
@@ -5626,6 +5728,7 @@ function decodeGame(text) {
     }
   }
   validateBedEdits(solids);gunCheckWorld(solids);
+  hbCheckWorldDoors(solids);
   const water=readGroups(w.water,"water edits",budget,n=>{
     saveOK(saveInt(n,0,8),"Invalid water level.");
     return n;
@@ -6054,7 +6157,10 @@ const RECIPES=[
   [B.RED_GLASS,1,[B.RED_SAND,B.RED_SAND,0,0]],
   [COMPASS_ITEM,1,[B.MAGNETITE,B.MAGNETITE,B.IRON,B.GLASS]],
   [WATER_PUMP_ITEM,1,[B.MAGNETITE,B.COPPER,B.IRON,B.RED_GLASS]],
-  [B.LADDER,4,["plank",0,"plank",0]]
+  [B.LADDER,4,["plank",0,"plank",0]],
+  [B.DOCK_PLANKS,1,[B.BEAM,B.BEAM,B.BEAM,B.BEAM]],
+  [B.LIGHTHOUSE,1,[B.COPPER_LANTERN,B.COPPER_LANTERN,B.COPPER_LANTERN,B.COPPER_LANTERN]],
+  [B.DOOR,1,[B.MAGNETITE,"plank","plank","plank"]]
 ];
 function matchCraft(ids){
   if(!Array.isArray(ids)||ids.length!==4||
@@ -6172,6 +6278,7 @@ Simulation.prototype.bedUsable=function(hit){
 };
 
 Simulation.prototype.useFixture=function(hit){
+  if(!this.p.driver&&hit?.id===B.LIGHTHOUSE)return hbSwitch(this,hit);
   if(this.p.driver||!hit||(hit.id!==B.CHEST&&hit.id!==B.BED))return this.board(hit);
   if(hit.t>3.65)return this.say("Move closer to use that block.");
   if(hit.id===B.CHEST){
@@ -6263,6 +6370,7 @@ layout(location=1) in vec2 aUV;
 layout(location=2) in vec3 aMat;
 uniform mat4 uVP;
 ${TRANS}
+${HB_PANEL_TRANS}
 out vec3 vP;
 out vec2 vDepthUV;
 flat out vec3 vFaceNormal;
@@ -6273,8 +6381,8 @@ const vec3 N[6]=vec3[6](
 );
 ${VOXEL_SHAPE}
 void main(){
-  vP=rotated(shapedPosition(aPos,aMat.y))+uOffset;
-  vFaceNormal=rotated(N[int(aMat.y)%6]);
+  vP=hbVertex(shapedPosition(aPos,aMat.y))+uOffset;
+  vFaceNormal=hbNormal(N[int(aMat.y)%6]);
   vDepthTile=aMat.x;vDepthUV=aUV;
   gl_Position=uVP*vec4(vP,1.);
 }`;
@@ -6343,7 +6451,7 @@ class FireLights {
     const g=this.g=renderer.gl;
     this.r=renderer;this.size=128;
     this.program=program(g,FIRE_DEPTH_VS,FIRE_DEPTH_FS,
-      "uOffset uRot uVP uSource uRange uEmitterOrigin uEmitterTurn uEmitterCell uTiles");
+      "uOffset uRot uVP uHbSize uHbAxes uSource uRange uEmitterOrigin uEmitterTurn uEmitterCell uTiles");
     this.fbo=g.createFramebuffer();this.v=mat();this.p=mat();this.vp=mat();
     perspective(this.p,1,1,.05,FIRE_RADIUS);
     this.fr=new Float32Array(24);
@@ -6457,6 +6565,7 @@ class FireLights {
       if(!entry)continue;
       for(const [i,id] of entry.cells){
         const x=cx*N+(i&15),y=i>>8,z=cz*N+((i>>4)&15);
+        if(id===B.LIGHTHOUSE)continue;
         add(id,(x+.5)*EDGE,(y+(id===B.CAMPFIRE?.76:.52))*EDGE,
           (z+.5)*EDGE,"w:"+key3(x,y,z),[x,y,z],null,entry);
       }
@@ -6514,7 +6623,7 @@ class FireLights {
       if(lamp.shadow<0)continue;
       const i=lamp.shadow,slot=this.slots[i];
       const list=casters.filter(d=>touchesFire(d,lamp));
-      const snap=list.map(d=>[d.m,d.m.revision,d.x,d.y,d.z,d.c,d.s]);
+      const snap=list.map(d=>[d.m,d.m.revision,d.x,d.y,d.z,d.c,d.s,...(d.hb?.size||[]),...(d.hb?.axes||[])]);
       const near=actors.filter(a=>avHitsLamp(a.bounds,lamp.p,lamp.radius));
       const oldActors=slot.actorSnap||[];
       const same=slot.key===lamp.key&&slot.world===world&&slot.ox===ox&&
@@ -6564,6 +6673,7 @@ class FireLights {
     g.uniform3fv(u["uFirePower[0]"],this.power);
     g.uniform1f(u.uFireTexel,2/this.size);
     g.uniform3fv(u["uFireColor[0]"],this.colors);
+    this.r.harbor.bind(p);
     for(let i=0;i<FIXTURE_SHADOWS;i++){
       g.activeTexture(g.TEXTURE6+i);g.bindTexture(g.TEXTURE_CUBE_MAP,this.slots[i].tex);
       g.uniform1i(u["uFireMap"+i],6+i);
@@ -8103,6 +8213,8 @@ class CannonSystem{
         if(!id)return;
         if(id===B.BED){
           for(const [a,b,d] of bedCellsAt(w,x,y,z))mark(terrain,a,b,d);
+        }else if(id===B.DOOR){
+          for(const [a,b,c] of hbDamageParts(w,x,y,z))mark(terrain,a,b,c);
         }else if(isCannon(id)){
           const part=w.blockEdit(x,y,z)?.cannon;
           if(gunPartOK(part,id))
@@ -8127,6 +8239,8 @@ class CannonSystem{
             for(const [a,b,c] of gunFoot(
               ...gunRoot(x,y,z,cell.cannon,cell.id),cell.id))
               doomed.add(key3(a,b,c));
+          }else if(cell.id===B.DOOR){
+            for(const p of hbDamageParts(v,x,y,z))doomed.add(key3(...p));
           }else if(cell.id===B.BED){
             for(const [a,b,c] of bedCellsAt(v,x,y,z))doomed.add(key3(a,b,c));
           }else doomed.add(key3(x,y,z));
@@ -8283,7 +8397,7 @@ function gunHud(s){
 // All coordinates use world units unless explicitly identified as voxels.
 // ========================================================================
 
-const WC_MER=0, WC_CAT=1, WC_BIRD=2, WC_CRAB=3, WC_TUNA=4;
+const WC_MER=0, WC_CAT=1, WC_BIRD=2, WC_CRAB=3, WC_TUNA=4, WC_GULL=5;
 
 const WC_DT=DT*6;
 const WC_RANGE=38;
@@ -8316,13 +8430,13 @@ const WC_FEAR=5;
 const WC_ESCAPE=12;
 const WC_GRAVITY=21;
 
-const WC_WILD_CAP=[1,2,4,5,5];
-const WC_SPAWN_MIN=[3,13,9,12,8];
-const WC_SPAWN_SPAN=[3,13,12,10,9];
+const WC_WILD_CAP=[1,2,4,5,5,4];
+const WC_SPAWN_MIN=[3,13,9,12,8,3.8];
+const WC_SPAWN_SPAN=[3,13,12,10,9,4.6];
 
 // Foot-based physical dimensions for terrestrial animals.
-const WC_RADIUS=[1.38,.205,.115,.145];
-const WC_HEIGHT=[1.95,.64,.37,.19];
+const WC_RADIUS=[1.38,.205,.115,.145,0,.19];
+const WC_HEIGHT=[1.95,.64,.37,.19,0,.43];
 
 // Center-based aquatic clearance.
 // Index 5 is a special swimming volume for mermaids.
@@ -8423,7 +8537,8 @@ function wcDisplay(e,alpha){
       undefined,
 
     yaw:wcDeltaAngle(e.pyaw,e.yaw,alpha)+(e.ship?.yaw||0),
-    pitch:lerp(e.ppitch,e.pitch,alpha)
+    pitch:lerp(e.ppitch,e.pitch,alpha),
+    bank:clamp(wcAngle(e.yaw-e.pyaw)*4,-.32,.32)
   };
 }
 
@@ -8434,6 +8549,7 @@ function wcTunaScale(variant){
 function wcItem(e){
   if(e.k===WC_CAT)return WC_CAT_ITEM;
   if(e.k===WC_CRAB)return WC_CRAB_ITEM;
+  if(e.k===WC_GULL)return WC_GULL_ITEM;
   if(e.k===WC_BIRD)return WC_BIRD_ITEMS[e.skin];
   return 0;
 }
@@ -8442,6 +8558,7 @@ function wcLabel(e){
   if(e.k===WC_CAT)return e.placed?"Pet Bobcat":"Bobcat";
   if(e.k===WC_BIRD)return e.placed?"Pet Parrot":"Parrot";
   if(e.k===WC_CRAB)return "Crab";
+  if(e.k===WC_GULL)return "Seagull";
   return "Mermaid";
 }
 
@@ -8507,6 +8624,8 @@ function wcColors(kind,skin=0,identity=0){
         ...shells[skin%3],
         "#171e20","#f2d0a0","#ad4d33"
       ];
+    }else if(kind===WC_GULL){
+      palette=["#f1f0e6","#a6afb5","#313844","#eab54e"];
     }else{
       palette=skin===4?
         ["#819eb3","#19496e","#d7e3e8","#55768a",
@@ -8583,6 +8702,8 @@ function wcPixel(id,x,y){
   }else if(WC_BIRD_ITEMS.includes(id)){
     art=WC_ICONS.bird;
     palette=wcColors(WC_BIRD,WC_BIRD_ITEMS.indexOf(id));
+  }else if(id===WC_GULL_ITEM){
+    art=HB_GULL_ICON;palette=wcColors(WC_GULL);
   }else if(id===262||id===263){
     art=WC_ICONS.tuna;
     palette=wcColors(WC_TUNA,WC_FIDS.indexOf(id));
@@ -8855,6 +8976,29 @@ function wcGeometry(kind,loft,oval,box,pet=false,eyesClosed=false){
     return;
   }
 
+
+  if(kind===WC_GULL){
+    oval(0,0,0,.177,.012,.101,.094,.226,8,13);
+    oval(0,1,0,.219,.047,.100,.069,.200,7,12);
+    oval(0,0,0,.207,-.147,.081,.079,.114,7,12);
+    oval(1,0,0,.293,-.197,.073,.074,.072,8,12);
+    oval(1,3,0,.273,-.286,.026,.022,.048,6,10);
+    oval(1,3,0,.266,-.322,.019,.016,.026,5,9);
+    oval(0,0,0,.176,.223,.066,.020,.105,6,10);
+    for(const side of [-1,1]){
+      const wing=side<0?2:3,leg=side<0?4:5;
+      oval(1,2,side*.059,.309,-.231,.014,.013,.012,5,8);
+      oval(1,0,side*.068,.313,-.236,.003,.003,.003,4,6);
+      oval(wing,1,side*.214,.208,.017,.163,.027,.109,6,10);
+      oval(wing,1,side*.376,.199,.057,.120,.019,.078,6,10);
+      oval(wing,2,side*.485,.189,.104,.116,.014,.050,6,10);
+      oval(wing,0,side*.536,.188,.099,.017,.010,.014,4,7);
+      box(leg,3,side*.045,.057,.006,.014,.094,.016);
+      box(leg,3,side*.045,.012,-.016,.035,.014,.053);
+    }
+    return;
+  }
+
   if(kind===WC_TUNA){
     // Long, hydrodynamic body.
     oval(0,0,0,0,-.077,.121,.153,.410,10,18);
@@ -8970,6 +9114,11 @@ function wcPacket(renderer,kind,skin,id,p,mode,time,phase,ox,oz,
           y+=.009*(p.nvPace??1)*
             Math.abs(Math.sin(p.nvStride??(t*7)));
         }
+      }
+
+      if(kind===WC_GULL){
+        roll=hbGullAir(mode)?-(p.bank||0)+.033*Math.sin(t*2.3):0;
+        if(mode==="run")y+=.015*Math.abs(Math.sin(t*19));
       }
 
       if(kind===WC_BIRD&&mode==="fly"){
@@ -9115,6 +9264,21 @@ function wcPacket(renderer,kind,skin,id,p,mode,time,phase,ox,oz,
     joint(5,0,.066,0,-wave*gait);
   }
 
+
+  if(kind===WC_GULL){
+    const air=hbGullAir(mode),run=mode==="run";
+    const glide=smooth(-.05,.65,Math.sin(t*1.21));
+    const flap=air?(mode==="takeoff"?.53:.34*glide)*Math.sin(t*12.2):.035;
+    joint(1,0,.236,-.159,air?.07*Math.sin(t*2):.08*Math.sin(t*3.2),
+      0,air?.06*Math.sin(t):.27*Math.sin(t*1.13));
+    for(const side of [-1,1]){
+      joint(side<0?2:3,side*.076,.211,.009,
+        air?.03:-.08,side*flap,air?0:side*1.38);
+      joint(side<0?4:5,side*.045,.115,.006,
+        air?-.68:run?side*.61*Math.sin(t*19):0);
+    }
+  }
+
   if(kind===WC_TUNA){
     const wave=Math.sin(t*8.4);
     joint(2,-.11,-.024,-.08,0,-.12*wave);
@@ -9158,7 +9322,9 @@ function wcRender(renderer,s,actors,figures,cam,ox,oz,distance){
   const alpha=clamp(wildlife.acc/WC_DT,0,1);
 
   const drawnMermaids=new Set();
+  const gulls=hbGullIDs(s);
   for(const e of wildlife.active){
+    if(e.k===WC_GULL&&!gulls.has(e.id))continue;
     const p=wcDisplay(e,alpha);
     add(e.k,e.skin,"wild:"+e.id,p,e.mode,e.phase);
     if(e.k===WC_MER)drawnMermaids.add(e.id);
@@ -9273,11 +9439,13 @@ function wcTestBox(cam,p,length,height,width,bottom,limit){
 
 function wcTarget(s,cam,limit){
   let best=null;
+  const gulls=hbGullIDs(s);
   const alpha=clamp(s.wild.acc/WC_DT,0,1);
 
   for(const e of s.wild.active){
     // Mermaids remain ambient and do not intercept building clicks.
     if(e.k===WC_MER)continue;
+    if(e.k===WC_GULL&&!gulls.has(e.id))continue;
 
     const p=wcDisplay(e,alpha);
     let dims;
@@ -9288,6 +9456,8 @@ function wcTarget(s,cam,limit){
         [.98,.70,.40,-.015];
     }else if(e.k===WC_BIRD){
       dims=[.46,.40,.25,-.015];
+    }else if(e.k===WC_GULL){
+      dims=[.69,.44,hbGullAir(e.mode)?.59:.31,-.015];
     }else{
       dims=[.31,.20,.39,-.012];
     }
@@ -9351,6 +9521,8 @@ function wcPack(e,shipID,full){
     );
   }
 
+  if(full&&e.k===WC_GULL)row.push(e.goal?.slice()??null,e.hbSpeed??0);
+
   if(e.k===WC_CAT&&e.placed){
     row.push(
       e.nvStep??0,
@@ -9362,7 +9534,7 @@ function wcPack(e,shipID,full){
   return row;
 }
 
-function wcReadRow(row,resolve,full){
+function wcReadRow(row,resolve,full,version=SAVE_VERSION){
   saveOK(
     Array.isArray(row)&&(
       row.length===(full?21:12)||
@@ -9379,8 +9551,8 @@ function wcReadRow(row,resolve,full){
 
   saveOK(
     saveInt(id,1,Number.MAX_SAFE_INTEGER-1)&&
-    saveInt(k,0,3)&&
-    saveInt(skin,0,k===WC_CRAB?2:k===WC_CAT?0:3)&&
+    (saveInt(k,0,3)||(version>=16&&k===WC_GULL))&&
+    saveInt(skin,0,k===WC_CRAB?2:k===WC_CAT||k===WC_GULL?0:3)&&
     saveBool(placed)&&
     !(placed&&k===WC_MER)&&
     (sid===null||(ship!==null&&ship!==undefined&&
@@ -9389,7 +9561,7 @@ function wcReadRow(row,resolve,full){
     saveNum(yaw,-TAU*2,TAU*2)&&
     saveNum(pitch,-1.6,1.6)&&
     saveNum(phase,0,TAU)&&
-    WC_MODES.has(mode),
+    (k===WC_GULL?HB_GULL_MODES.has(mode)&&saveNum(y,0,H*EDGE+20):WC_MODES.has(mode)),
     "Invalid wildlife position or appearance."
   );
 
@@ -9444,6 +9616,19 @@ function wcReadRow(row,resolve,full){
     });
   }
 
+  if(k===WC_GULL){
+    saveOK(row.length===(full?23:12),"Invalid seagull record length.");
+    if(full){
+      const goal=row[21];
+      saveOK((goal===null||(Array.isArray(goal)&&goal.length===3&&
+        goal.every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&saveNum(goal[1],0,H*EDGE+20)))&&
+        (mode==="approach")===(goal!==null)&&saveNum(row[22],0,6),
+        "Invalid seagull flight state.");
+      e.goal=goal?.slice()??null;e.hbSpeed=row[22];
+    }
+    return wcSnap(e);
+  }
+
   const ordinary=full?21:12;
 
   if(row.length===ordinary+2||(!full&&row.length===16)){
@@ -9479,11 +9664,11 @@ function wcReadSave(a,budget,ships){
   const w=a.wildlife;
 
   saveOK(
-    saveObject(w)&&w.version===1&&
+    saveObject(w)&&w.version===(a.version>=16?2:1)&&
     saveInt(w.nextId,1,Number.MAX_SAFE_INTEGER-1)&&
     saveInt(w.rng,0,4294967295)&&
     saveNum(w.acc,-EPS,WC_DT+EPS)&&
-    Array.isArray(w.timers)&&w.timers.length===5&&
+    Array.isArray(w.timers)&&w.timers.length===(a.version>=16?6:5)&&
     w.timers.every(n=>saveNum(n,0,120))&&
     Array.isArray(w.regions)&&
     w.regions.length<=WC_REGION_MAX&&
@@ -9499,7 +9684,7 @@ function wcReadSave(a,budget,ships){
     saveOK(
       Array.isArray(row)&&row.length===2&&
       typeof row[0]==="string"&&
-      /^[123]:/.test(row[0])&&
+      (a.version>=16?/^[1235]:/:/^[123]:/).test(row[0])&&
       saveColumnKey(row[0].slice(2))&&
       !regions.has(row[0])&&
       saveNum(row[1],0,Number.MAX_SAFE_INTEGER),
@@ -9514,7 +9699,7 @@ function wcReadSave(a,budget,ships){
     const e=wcReadRow(
       row,
       id=>saveInt(id,0,ships.length-1)?id:undefined,
-      true
+      true,a.version
     );
 
     saveOK(
@@ -9536,7 +9721,7 @@ function wcReadSave(a,budget,ships){
 
   return {
     nextId:w.nextId,rng:w.rng,acc:w.acc,
-    timers:w.timers.slice(),regions,entities
+    timers:a.version>=16?w.timers.slice():[...w.timers,2.25],regions,entities
   };
 }
 
@@ -9584,7 +9769,7 @@ class WCWorld{
     this.nextId=1;
     this.rng=(this.w.gen.s^0x934fd6a3)>>>0;
     this.acc=0;
-    this.timers=[1.5,3,2.5,4.5,5.5];
+    this.timers=[1.5,3,2.5,4.5,5.5,2.25];
     this.pathBudget=1;
   }
 
@@ -9749,7 +9934,7 @@ class WCWorld{
 
   occupied(x,y,z){
     for(const e of this.active){
-      if(!e.placed||e.k===WC_MER)continue;
+      if(!e.placed||e.k===WC_MER||(e.k===WC_GULL&&hbGullAir(e.mode)))continue;
       const [a,b,c]=wcWorldPoint(e);
       const r=WC_RADIUS[e.k];
 
@@ -9793,7 +9978,7 @@ class WCWorld{
 
     if(!cubeBody(id)||id===B.CAMPFIRE)return false;
 
-    if(e.k===WC_CRAB){
+    if(e.k===WC_CRAB||e.k===WC_GULL){
       if(id!==B.SAND)return false;
 
       if(!e.placed&&
@@ -10904,6 +11089,7 @@ class WCWorld{
   }
 
   spawn(k,p){
+    if(k===WC_GULL)return hbSpawnGull(this,p);
     if(k===WC_TUNA){
       this.spawnTuna(p);
       return;
@@ -10980,6 +11166,8 @@ class WCWorld{
     if(!e||e.k===WC_MER||
        this.entities.get(e.id)!==e)return;
 
+    if(e.k===WC_GULL)return hbCatchGull(this,s,e);
+
     const id=wcItem(e);
 
     if(!s.inv.canAdd(id))
@@ -11008,6 +11196,8 @@ class WCWorld{
     const inv=s.inv,id=inv.selected;
 
     if(!WC_ITEMS.has(id)||!(inv.counts.get(id)>0))return;
+
+    if(id===WC_GULL_ITEM)return hbReleaseGull(this,s,hit);
 
     const k=id===WC_CAT_ITEM?WC_CAT:
       id===WC_CRAB_ITEM?WC_CRAB:WC_BIRD;
@@ -11097,6 +11287,8 @@ class WCWorld{
     e.fear=Math.max(0,e.fear-WC_DT);
     e.wait=Math.max(0,(e.wait||0)-WC_DT);
 
+    if(e.k===WC_GULL){hbGullTick(this,e);return;}
+
     if(e.arc){
       this.advanceArc(e);
       if(e.k===WC_CAT&&e.placed)pcReset(e);
@@ -11121,7 +11313,7 @@ class WCWorld{
 
       let spawning=false;
 
-      for(let k=0;k<5;k++){
+      for(let k=0;k<this.timers.length;k++){
         this.timers[k]-=WC_DT;
 
         if(this.timers[k]<=0){
@@ -11163,7 +11355,7 @@ class WCWorld{
     );
 
     return {
-      version:1,
+      version:2,
       nextId:this.nextId,
       rng:this.rng,
       acc:this.acc,
@@ -11191,7 +11383,7 @@ class WCWorld{
         home:source.home.slice(),
         bed:source.bed?.slice()??null,
         arc:source.arc?.slice()??null,
-        route:[],task:"",wait:0,goal:null
+        route:[],task:"",wait:0,goal:source.k===WC_GULL?source.goal?.slice()??null:null
       };
 
       this.entities.set(e.id,wcSnap(e));
@@ -12112,6 +12304,7 @@ function hotbar(){
   }
   $("held").textContent=`${itemName(inv.selected)} × ${itemCount(inv.selected,stock[sel][1])}${inv.selected===WATER_ITEM?" blocks":isFishItem(inv.selected)?" · Right click into water":
     inv.selected===WC_CAT_ITEM?" · Right click on dry ground":
+    inv.selected===WC_GULL_ITEM?" · Right click on dry sand to release":
     inv.selected===WC_CRAB_ITEM?" · Right click on sand":
     WC_BIRD_ITEMS.includes(inv.selected)?" · Right click to perch":
     inv.selected===WATER_PUMP_ITEM?" · Hold left click to pump nearby water":
@@ -12144,6 +12337,7 @@ function hud(now,hit,pose=null) {
     hit.fish?
     itemName(hit.id)+" · Left click to collect":hit.water?
     `Water · ${itemCount(WATER_ITEM,hit.water)} block · ${wpAiming(sim)?"Hold left click to pump nearby water":"Left click to collect"}`:
+    (hit.id===B.DOOR||hit.id===B.LIGHTHOUSE)?hbTargetLabel(sim,hit):
     blocks[hit.id].name+(hit.id===B.CHEST?(hit.ship&&!hit.ship.moored?" · L to moor":" · F to open"):
     hit.id===B.BED?" · click / F to rest · Shift-click to collect":
     hit.id===B.LADDER?" · Walk into it to climb · C down":hit.ship?hit.id===B.HELM?
@@ -13055,6 +13249,7 @@ const MP={
     const players=this.hostActors().map(a=>mpPackPlayer(a));
     const result={kind:"state",epoch:this.epoch,seq:++this.seq,
       wildlife:sim.wild.network(this.knownWild,full),
+      harbor:hbPackMotions(world),
       naval:world.naval.network(full,baseline),
       debris:world.debris.network(this.knownDebris,full,baseline),
       clock:world.clock,phase:sim.phase,blocks:blockChanges,water:wetChanges,
@@ -13081,6 +13276,12 @@ const MP={
         saveObject(edit)&&edit.id===id&&edit.placed===true&&LADDER_FACES.includes(edit.ladder):
         edit?.ladder===undefined,"Invalid ladder update.");
       let patch=world.edits.get(k);
+      const previous=patch?.get(i)?.id??0;
+      if(edit){
+        mpAssert(saveObject(edit)&&edit.id===id,"Mismatched block edit.");
+        hbReadMeta(edit,edit,SAVE_VERSION);
+      }else mpAssert(id!==B.DOOR&&id!==B.LIGHTHOUSE&&id!==B.DOCK_PLANKS,
+        "Missing harbor block edit.");
       if(edit){
         if(!patch)world.edits.set(k,patch=new Map());
         patch.set(i,mpMergeStorage(patch.get(i),edit));
@@ -13091,6 +13292,7 @@ const MP={
         c.fires.delete(i);if(id===B.CAMPFIRE)c.fires.add(i);
       }
       world.noteLightBlock(x,y,z,id);stream.dirty(x,y,z,3);
+      hbTrack(world,x,y,z,previous,id);
       sim.ordnance.cold.delete(k);
     }
     for(const [x,y,z,n,edit] of b.water){
@@ -13264,6 +13466,7 @@ const MP={
     mpAssert(sim.fish.entities.size<=FISH_TOTAL_MAX,"Too many fish.");
     sim.fish.acc=0;sim.fish.refreshActive();
     sim.wild.applyNetwork(b.wildlife,ids,initial);
+    hbApplyMotions(world,b.harbor,ids,b.clock);
 
     world.naval.applyNetwork(b.naval);
     world.debris.applyNetwork(b.debris);
@@ -18117,8 +18320,10 @@ class NVSea{
     if(!occupied.length){d.gate="no occupied ocean vessel beyond 300 u";return;}
     // Only the new-raid branch uses refuges. pirateStep() still uses the
     // original eligibility rules for pursuit, retargeting, and fire.
-    const eligible=occupied.filter(v=>!wcMermaidRefuge(this.w,v));
-    if(!eligible.length){d.gate="mermaid refuge · no exposed raid target";return;}
+    const exposed=occupied.filter(v=>!wcMermaidRefuge(this.w,v));
+    if(!exposed.length){d.gate="mermaid refuge · no exposed raid target";return;}
+    const eligible=exposed.filter(v=>!hbDockRefuge(this.w,v));
+    if(!eligible.length){d.gate="dock refuge · no exposed raid target";return;}
     this.roll=Math.max(0,this.roll-dt);
     if(this.roll>EPS){d.gate="eligible · counting down";return;}
 
@@ -18286,7 +18491,7 @@ const nvEditOriginal=
 Simulation.prototype.edit=function(action){
   if(action===WP_TAP){if(wpEquipped(this))this.wpTap=true;return;}
   if(wpEquipped(this)){
-    if(action==="primary")return; // Never fall through to mining.
+    if(action==="primary"&&this.solidTarget()?.id!==B.DOOR)return; // Never mine with the pump.
     if(action==="place"||action==="water")
       return this.say("The Water Pump is held. Hold left click to pump.");
   }
@@ -18806,7 +19011,7 @@ function wpEquipped(s){
 }
 
 function wpAiming(s){
-  return wpEquipped(s)&&(keys.has(WP_HELD)||
+  return wpEquipped(s)&&s.solidTarget()?.id!==B.DOOR&&(keys.has(WP_HELD)||
     !(keys.has("ShiftLeft")||keys.has("ShiftRight")));
 }
 
@@ -18823,7 +19028,7 @@ function wpCancelPlay(){
 }
 
 function wpPress(){
-  if(!wpEquipped(sim))return false;
+  if(!wpEquipped(sim)||sim.solidTarget()?.id===B.DOOR)return false;
   if(busy||document.hidden||(MP.role==="guest"&&!MP.canMove()))return true;
   if(!keys.has(WP_HELD)){
     keys.add(WP_HELD);
@@ -19618,7 +19823,7 @@ function frame(now){
 // After landing, only ordinary world cells remain.
 
 const TW_RIGID_TRIES=16, TW_WORK=.10, TW_SINK_SPEED=5;
-const TW_META=["bow","bed","cannon","ladder","storage","mpChestRev"];
+const TW_META=["bow","bed","cannon","ladder","storage","mpChestRev","hbDoor"];
 
 function twPackTerrain(w){
   const solids=[],fixedWrecks=[];
@@ -19729,7 +19934,7 @@ const twBodyRow=v=>[
   v.twId,v.x,v.y,v.z,v.px,v.pz,nvClampAngle(v.yaw),v.startY,v.attempt,v.list
 ];
 
-function twReadBody(row,budget){
+function twReadBody(row,budget,version=SAVE_VERSION){
   saveOK(Array.isArray(row)&&row.length===10,"Invalid sinking debris record.");
   const [id,x,y,z,px,pz,yaw,startY,attempt,cells]=row;
   saveOK(saveInt(id,1,Number.MAX_SAFE_INTEGER-2)&&
@@ -19740,7 +19945,7 @@ function twReadBody(row,budget){
   const parsed=readSavedShip({
     x,y,z,px,pz,yaw,vx:0,vy:0,vz:0,turn:0,moored:false,aground:false,
     primaryHelm:h?key3(h.x,h.y,h.z):null,cells,hold:[],reload:Array(6).fill(0)
-  },SAVE_VERSION,budget,true);
+  },version,budget,true);
   return twBody(id,parsed.cells,x,y,z,px,pz,yaw,startY,attempt);
 }
 
@@ -19753,7 +19958,7 @@ function twReadSave(a,budget){
   chargeSave(budget,r.bodies.length);
   const bodies=new Map();
   for(const row of r.bodies){
-    const v=twReadBody(row,budget);
+    const v=twReadBody(row,budget,a.version);
     saveOK(v.twId<r.nextId&&!bodies.has(v.twId),"Duplicate sinking debris ID.");
     bodies.set(v.twId,v);
   }
@@ -19864,6 +20069,7 @@ class TWDebris{
     const cells=new Map();
     for(const src of parts){
       const q={...src,x:src.x-x0,y:src.y-y0,z:src.z-z0};
+      if(q.id===B.DOOR)q.hbDoor=hbBaseDoor();
       if(src.storage)q.storage=copyChest(src.storage);
       cells.set(key3(q.x,q.y,q.z),q);
     }
@@ -20055,6 +20261,7 @@ class TWDebris{
 }
 
 function twBreakShip(ordnance,v,doomed){
+  v.hbMoves=[];
   const s=ordnance.sim,w=s.w,fleet=s.fleet,helm=v.primaryHelm;
   const actors=mpActors(w,s);
   for(const a of actors)if(a.rest?.hit.ship===v)
@@ -20122,6 +20329,946 @@ function twRenderDebris(r,s,cam,ox,oz,distance,add){
     for(const m of v.twMesh)addMesh(m,false);
     for(const m of v.twGlass)addMesh(m,true);
   }
+}
+
+// tidelands-patch: harbors-beacons-doors-seagulls-v1 sha256=73c84991893bf91dfff537593d97dfb1c63029d5141d2a15a5e8cde328f4224e
+
+// Dock/door membership uses edits, not whichever terrain columns happen to
+// have been streamed. Moving doors commit one grid endpoint at a time; the
+// swing is displayed separately and its clearance is reserved until latched.
+const HB_SWING=.42, HB_TAIL=.15, HB_MOVES=48;
+const HB_ROOM_BUDGET=220000, HB_BOAT_COLUMNS=4096;
+const HB_BEAM_LEN=54, HB_BEAM_DRAWS=32, HB_TURN_SECONDS=26;
+const HB_GULL_CAP=4;
+const HB_GULL_MODES=new Set(["idle","run","fly","approach","takeoff"]);
+const hbGullAir=mode=>mode==="fly"||mode==="approach"||mode==="takeoff";
+const HB_GULL_ICON=[
+  ".....00.","....0003","...000..","..11100.",
+  ".211100.","221000..","..3.3...","........"
+];
+const hbBaseDoor=()=>[3,DEFAULT_BOW,0];
+
+function hbTerrain(w){
+  if(w.hbTerrain)return w.hbTerrain;
+  const h={docks:new Map(),doors:new Map(),qualifies:new Map()};
+  for(const [k,patch] of w.edits)for(const [i,q] of patch){
+    if(!q.placed)continue;
+    const m=q.id===B.DOCK_PLANKS?h.docks:q.id===B.DOOR?h.doors:null;
+    if(m){let a=m.get(k);if(!a)m.set(k,a=new Set());a.add(i);}
+  }
+  return w.hbTerrain=h;
+}
+function hbTrack(w,x,y,z,old,id){
+  if(old===B.DOOR||id===B.DOOR){
+    w.hbGroups?.clear();
+    if(old===B.DOOR&&id!==B.DOOR&&w.hbMoves?.length)
+      w.hbMoves=w.hbMoves.filter(m=>!hbContains(m.d,x,y,z,m.opened));
+  }
+  const h=w.hbTerrain;
+  if(!h)return;
+  const k=key2(section(x),section(z)),i=pack(x,y,z);
+  const change=(m,material)=>{
+    if(old!==material&&id!==material)return;
+    let a=m.get(k);
+    if(id===material&&w.placed(x,y,z)){
+      if(!a)m.set(k,a=new Set());a.add(i);
+    }else if(a){a.delete(i);if(!a.size)m.delete(k);}
+  };
+  if(old===B.DOCK_PLANKS||id===B.DOCK_PLANKS){
+    change(h.docks,B.DOCK_PLANKS);h.qualifies.clear();
+  }
+  change(h.doors,B.DOOR);
+}
+function hbDockRefuge(w,v){
+  if(!v||v.wreck||v.nvPirate)return false;
+  const h=hbTerrain(w),r=WC_MER_REFUGE_RADIUS,rr=r*r;
+  const plank=(x,y,z)=>h.docks.get(key2(section(x),section(z)))?.has(pack(x,y,z));
+  const good=(x,y,z)=>{
+    const first=key3(x,y,z),cache=h.qualifies;
+    if(cache.has(first))return cache.get(first);
+    const list=[[x,z]],seen=new Set([first]);
+    let ok=false;
+    for(let j=0;j<list.length;j++){
+      const [a,b]=list[j],known=cache.get(key3(a,y,b));
+      if(known!==undefined){ok=known;break;}
+      if(plank(a+1,y,b)&&plank(a,y,b+1)&&plank(a+1,y,b+1)){ok=true;break;}
+      for(const [dx,dz] of SIDES){
+        const u=a+dx,t=b+dz,k=key3(u,y,t);
+        if(!seen.has(k)&&plank(u,y,t)){seen.add(k);list.push([u,t]);}
+      }
+    }
+    for(const k of seen)cache.set(k,ok);
+    return ok;
+  };
+  for(let cz=Math.floor((v.z-r-EPS)/SUB);cz<=Math.floor((v.z+r+EPS)/SUB);cz++)
+  for(let cx=Math.floor((v.x-r-EPS)/SUB);cx<=Math.floor((v.x+r+EPS)/SUB);cx++){
+    const a=h.docks.get(key2(cx,cz));
+    if(!a)continue;
+    for(const i of a){
+      const [x,y,z]=unpack({cx,cz},i);
+      const dx=Math.max(x*EDGE-v.x,0,v.x-(x+1)*EDGE);
+      const dz=Math.max(z*EDGE-v.z,0,v.z-(z+1)*EDGE);
+      if(dx*dx+dz*dz<=rr&&good(x,y,z))return true;
+    }
+  }
+  return false;
+}
+
+function hbDoorHint(s,v,x,z){
+  const [px,,pz]=v?v.local(s.p.x,s.p.y,s.p.z):[s.p.x,s.p.y,s.p.z];
+  return [+(px>=(x+.5)*EDGE)+2*+(pz>=(z+.5)*EDGE),
+    placementBow(s.yaw,v),s.w.clock];
+}
+function hbDoorSpec(o,n,u,w,h){
+  const N=ADJ[n],U=ADJ[u],V=cross(N,U);
+  return {o,n,u,w,h,N,U,V};
+}
+function hbDoorCell(d,i,j,opened){
+  return d.o.map((a,k)=>Math.floor(a+d.V[k]*(j+.5)+
+    (opened?d.N[k]*(i+.5)+d.U[k]*.5:d.U[k]*(i+.5)-d.N[k]*.5)));
+}
+function hbOpenSpec(q,x,y,z){
+  const t=q?.hbDoor;
+  if(q?.id!==B.DOOR||t?.length!==9)return null;
+  const d=hbDoorSpec([x,y,z],t[3],t[4],t[5],t[6]);
+  d.o=d.o.map((a,k)=>a+.5-d.V[k]*(t[8]+.5)-d.N[k]*(t[7]+.5)-d.U[k]*.5);
+  return d;
+}
+function hbContains(d,x,y,z,opened){
+  const p=[x+.5-d.o[0],y+.5-d.o[1],z+.5-d.o[2]];
+  const a=dot(p,d.U),b=dot(p,d.V),c=dot(p,d.N);
+  return b>=0&&b<d.h&&(opened?a===.5&&c>=0&&c<d.w:c===-.5&&a>=0&&a<d.w);
+}
+function hbDoorAt(grid,x,y,z){
+  const q=fixtureRecord(grid,x,y,z);
+  if(q?.id!==B.DOOR||q.twFixed)return null;
+  const open=hbOpenSpec(q,x,y,z);
+  if(open)return open;
+  if(grid.cells&&grid.hbGroupRev!==grid.rev){
+    grid.hbGroupRev=grid.rev;grid.hbGroups=new Map();
+  }
+  const cache=grid.hbGroups??=new Map(),first=key3(x,y,z);
+  if(cache.has(first))return cache.get(first);
+  const todo=[[x,y,z,q]],seen=new Set([first]),lo=[x,y,z],hi=lo.slice();
+  let last=todo[0];
+  for(let j=0;j<todo.length;j++){
+    const a=todo[j],time=a[3].hbDoor?.[2]??0,prev=last[3].hbDoor?.[2]??0;
+    if(time>prev||(time===prev&&(a[0]-last[0]||a[1]-last[1]||a[2]-last[2])>0))
+      last=a;
+    for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],a[k]);hi[k]=Math.max(hi[k],a[k]);}
+    for(const [dx,dy,dz] of ADJ){
+      const u=a[0]+dx,v=a[1]+dy,t=a[2]+dz,k=key3(u,v,t);
+      if(seen.has(k)||(!grid.cells&&(v<0||v>=H)))continue;
+      const cell=fixtureRecord(grid,u,v,t);
+      if(cell?.id!==B.DOOR||cell.twFixed||cell.hbDoor?.length===9)continue;
+      seen.add(k);todo.push([u,v,t,cell]);
+    }
+  }
+  const span=hi.map((a,k)=>a-lo[k]+1),axis=span.indexOf(1);
+  let out=null;
+  if(axis>=0&&span.lastIndexOf(1)===axis&&todo.length===span[0]*span[1]*span[2]){
+    const [side,forward]=last[3].hbDoor??hbBaseDoor();
+    const n=axis===1?2:axis===0?(side&1?0:1):(side&2?4:5);
+    const u=axis===1?forward^1:
+      LADDER_FACES.find(f=>dot(ADJ[f],cross(ADJ[2],ADJ[n]))===1);
+    const N=ADJ[n],U=ADJ[u],V=cross(N,U);
+    const o=lo.map((a,k)=>N[k]+U[k]+V[k]>0?(
+      N[k]>0?hi[k]+1:a
+    ):(N[k]<0?a:hi[k]+1));
+    out=hbDoorSpec(o,n,u,span[U.findIndex(Boolean)],span[V.findIndex(Boolean)]);
+  }
+  for(const k of seen)cache.set(k,out);
+  return out;
+}
+function hbDoorShapeOK(n,u,w,h){
+  return (n===2||saveBow(n))&&saveBow(u)&&dot(ADJ[n],ADJ[u])===0&&
+    (n===2||dot(cross(ADJ[n],ADJ[u]),ADJ[2])===1)&&
+    saveInt(w,2,SAVE_ENTRIES)&&saveInt(h,2,SAVE_ENTRIES)&&w*h<=SAVE_ENTRIES;
+}
+function hbReadMeta(dest,src,version){
+  if(dest.id===B.LIGHTHOUSE){
+    saveOK(version>=16&&dest.placed===true&&saveBool(src.hbOn),"Invalid Lighthouse Light switch.");
+    dest.hbOn=src.hbOn;
+  }else saveOK(src.hbOn===undefined,"Unexpected lighthouse metadata.");
+  if(dest.id!==B.DOOR){
+    saveOK(src.hbDoor===undefined,"Unexpected door metadata.");
+    return;
+  }
+  const a=src.hbDoor;
+  saveOK(version>=16&&dest.placed!==false&&Array.isArray(a)&&
+    (a.length===3||a.length===9)&&saveInt(a[0],0,3)&&saveBow(a[1])&&
+    saveNum(a[2],0,Number.MAX_SAFE_INTEGER),"Invalid Door Block metadata.");
+  if(a.length===9)saveOK(!src.twFixed&&hbDoorShapeOK(a[3],a[4],a[5],a[6])&&
+    saveInt(a[7],0,a[5]-1)&&saveInt(a[8],0,a[6]-1),"Invalid open-door part.");
+  dest.hbDoor=a.slice();
+}
+function hbCheckPart(x,y,z,q,at,terrain=false){
+  const d=hbOpenSpec(q,x,y,z);
+  if(!d)return;
+  const a=q.hbDoor;
+  const matches=(i,j)=>{
+    const p=hbDoorCell(d,i,j,true),b=at(...p)?.hbDoor;
+    return b?.length===9&&b[3]===d.n&&b[4]===d.u&&b[5]===d.w&&
+      b[6]===d.h&&b[7]===i&&b[8]===j;
+  };
+  saveOK(matches(0,0),"An open door is missing its hinge part.");
+  if(a[7]||a[8])return;
+  for(let j=0;j<d.h;j++)for(let i=0;i<d.w;i++){
+    saveOK(matches(i,j),"An open door is incomplete.");
+    const p=hbDoorCell(d,i,j,false);
+    saveOK(p.every(k=>saveInt(k,-SAVE_COORD/EDGE,SAVE_COORD/EDGE))&&
+      (!terrain||(p[1]>=0&&p[1]<H)),"An open door has an invalid closed footprint.");
+  }
+}
+function hbCheckWorldDoors(solids){
+  const at=(x,y,z)=>y<0||y>=H?null:solids.get(key2(section(x),section(z)))?.get(pack(x,y,z));
+  for(const [k,a] of solids){
+    const [cx,cz]=k.split(",").map(Number);
+    for(const [i,q] of a)if(q.id===B.DOOR)hbCheckPart(...unpack({cx,cz},i),q,at,true);
+  }
+}
+function hbLaunchFoot(w){
+  const out=new Set();
+  for(const [k,a] of hbTerrain(w).doors){
+    const [cx,cz]=k.split(",").map(Number);
+    for(const i of a){
+      const p=unpack({cx,cz},i),q=w.blockEdit(...p),d=hbOpenSpec(q,...p);
+      if(d)out.add(key3(...hbDoorCell(d,q.hbDoor[7],q.hbDoor[8],false)));
+    }
+  }
+  return out;
+}
+
+// A swung leaf remains attached to its construction grid at the hinge.
+// For integrity checks include its closed-grid links; for buoyancy,
+// collision and fluids use only the actual, latched voxel positions.
+const hbOldComponents=gunComponents;
+gunComponents=function(cells,omit=null){
+  if(![...cells.values()].some(q=>q.id===B.DOOR&&q.hbDoor?.length===9))
+    return hbOldComponents(cells,omit);
+  const logical=new Map(),positions=new Map(),parts=[];
+  for(const [k,q] of cells){
+    if(omit?.has(k))continue;
+    const d=hbOpenSpec(q,q.x,q.y,q.z);
+    const p=d?hbDoorCell(d,q.hbDoor[7],q.hbDoor[8],false):[q.x,q.y,q.z];
+    positions.set(k,p);
+    const loc=key3(...p),row=logical.get(loc);
+    if(row)row.push(k);else logical.set(loc,[k]);
+  }
+  const seen=new Set();
+  for(const k of positions.keys()){
+    if(seen.has(k))continue;
+    const list=[k],out=[];seen.add(k);
+    const push=t=>{if(positions.has(t)&&!seen.has(t)){seen.add(t);list.push(t);}};
+    for(let i=0;i<list.length;i++){
+      const t=list[i],q=cells.get(t),[x,y,z]=positions.get(t);
+      out.push(q);
+      for(const [dx,dy,dz] of ADJ){
+        push(key3(q.x+dx,q.y+dy,q.z+dz));
+        for(const link of logical.get(key3(x+dx,y+dy,z+dz))||[])push(link);
+      }
+    }
+    parts.push(out);
+  }
+  return parts;
+};
+
+function hbMoving(m,tail=0){return m.w.clock<m.at+HB_SWING+tail;}
+function hbMotionAt(grid,x,y,z){
+  return grid.hbMoves?.find(m=>hbMoving(m)&&hbContains(m.d,x,y,z,m.opened));
+}
+function hbMotions(w,tail=0){
+  return [w,...w.fleet.ships].flatMap(g=>(g.hbMoves||[]).filter(m=>hbMoving(m,tail)));
+}
+function hbColumns(d,boat){
+  // Each row is a vertical column of the conservative swept volume.
+  // The beveled panel stays inside the quarter disk, plus its closed strip.
+  const count=d.w*(d.n===2?d.h:d.w+1);
+  if(count>HB_ROOM_BUDGET||count*(d.n===2?d.w+1:d.h)>HB_ROOM_BUDGET||
+     (boat&&count>HB_BOAT_COLUMNS))return null;
+  const rows=[];
+  for(let i=0;i<d.w;i++){
+    const reach=Math.min(d.w-1,Math.ceil(Math.sqrt(d.w*d.w-i*i))-1);
+    if(d.n===2){
+      for(let j=0;j<d.h;j++)rows.push([...hbDoorCell(d,i,j,false),reach+2]);
+    }else{
+      const [x,y,z]=hbDoorCell(d,i,0,false);
+      for(let k=0;k<=reach+1;k++)rows.push([x+d.N[0]*k,y,z+d.N[2]*k,d.h]);
+    }
+  }
+  return rows;
+}
+function hbSweepHit(d,v,x,y,z,r,h,c=1,s=0){
+  // Convert the upright query into conservative bounds in the hinge frame.
+  const p=v?v.local(x,y+h*.5,z):[x,y+h*.5,z];
+  const rc=v?c*v.c+s*v.s:c,rs=v?s*v.c-c*v.s:s;
+  const l=r*(Math.abs(rc)+Math.abs(rs)),half=[l,h*.5,l];
+  const rel=p.map((a,k)=>a-d.o[k]*EDGE);
+  const span=axis=>{
+    const a=dot(rel,axis),b=half[axis.findIndex(Boolean)];
+    return [a-b+EPS,a+b-EPS];
+  };
+  const [a,A]=span(d.U),[b,Bb]=span(d.V),[t,T]=span(d.N),w=d.w*EDGE;
+  return A>0&&a<w&&Bb>0&&b<d.h*EDGE&&T> -EDGE&&t<w&&
+    Math.max(0,a)**2+Math.max(0,t)**2<w*w-EPS;
+}
+function hbGuard(grid,x,y,z,r,h,c=1,s=0){
+  if(!grid.hbMoves?.length)return false;
+  const v=grid.cells?grid:null;
+  return grid.hbMoves.some(m=>hbMoving(m)&&hbSweepHit(m.d,v,x,y,z,r,h,c,s));
+}
+function hbActorsClear(w,v,d,passengers=null){
+  for(const a of mpActors(w,w.wild?.s)){
+    const p=a.p,local=passengers?.get(a);
+    const q=local?v.world(...local):[p.x,p.y,p.z];
+    if(hbSweepHit(d,v,...q,RADIUS,BODY,p.driver?.c??1,p.driver?.s??0))return false;
+    const b=a.rest?.bed;
+    if(b&&hbSweepHit(d,v,b.x,b.top,b.z,.62,.53))return false;
+  }
+  return true;
+}
+function hbOutsideClear(w,v,rows){
+  const co=v?.c??1,si=v?.s??0;
+  for(const [x,y,z,n] of rows){
+    const p=[(x+.5)*EDGE,y*EDGE,(z+.5)*EDGE];
+    const [a,b,c]=v?v.world(...p):p,h=n*EDGE;
+    if(v?w.square(a,b,c,HALF,h,co,si):nvTowerSolid(w,a,b,c,HALF,h,1,0))return false;
+    if(w.fleet.overlap(a,b,c,HALF,h,co,si,v))return false;
+  }
+  return true;
+}
+const hbOldSquare=World.prototype.square;
+World.prototype.square=function(x,y,z,r,h,c=1,s=0){
+  return hbGuard(this,x,y,z,r,h,c,s)||hbOldSquare.call(this,x,y,z,r,h,c,s);
+};
+const hbOldOverlap=Ship.prototype.overlap;
+Ship.prototype.overlap=function(x,y,z,r,h,c=1,s=0){
+  return hbGuard(this,x,y,z,r,h,c,s)||hbOldOverlap.call(this,x,y,z,r,h,c,s);
+};
+const hbOldPlayerOverlap=Simulation.prototype.playerOverlaps;
+Simulation.prototype.playerOverlaps=function(x,y,z,c=1,s=0){
+  return hbGuard(this.w,x,y,z,HALF,EDGE,c,s)||
+    this.fleet.ships.some(v=>hbGuard(v,x,y,z,HALF,EDGE,c,s))||
+    hbOldPlayerOverlap.call(this,x,y,z,c,s);
+};
+const hbOldBlocked=Fleet.prototype.blocked;
+Fleet.prototype.blocked=function(v,actors,passengers){
+  if(hbOldBlocked.call(this,v,actors,passengers))return true;
+  return !!v.hbMoves?.some(m=>hbMoving(m)&&
+    (!hbOutsideClear(this.w,v,m.cols)||!hbActorsClear(this.w,v,m.d,passengers)));
+};
+
+function hbTerrainWater(s,src,dst){
+  // Plan the complete displacement before writing a single voxel. A target
+  // cell cannot receive water that's about to be covered by another part.
+  const w=s.w,free=new Set(src.map(p=>key3(...p.xyz)));
+  const covered=new Set(dst.map(p=>key3(...p.xyz))),credit=new Map();
+  for(const {xyz} of dst){
+    let left=w.wet(...xyz);
+    if(!left)continue;
+    const todo=[xyz],seen=new Set([key3(...xyz)]);
+    for(let i=0;i<todo.length&&i<256&&left;i++){
+      const [x,y,z]=todo[i];
+      for(const [dx,dy,dz] of ADJ){
+        const p=[x+dx,y+dy,z+dz],k=key3(...p);
+        if(p[1]<0||p[1]>=H||!w.col(p[0],p[2])||seen.has(k)||covered.has(k)||
+           (!free.has(k)&&w.solid(...p)))continue;
+        seen.add(k);todo.push(p);
+        const have=credit.get(k)?.[3]??w.wet(...p),n=Math.min(left,8-have);
+        if(n){credit.set(k,[...p,have+n]);left-=n;}
+        if(!left)break;
+      }
+    }
+    if(left)return null;
+  }
+  return credit;
+}
+function hbRetainHold(old,g,dst){
+  for(const {xyz} of dst){
+    const at=holdIndex(old,...xyz);
+    let left=at>=0&&old.mask[at]===1?old.fill[at]:0;
+    if(!left)continue;
+    const start=holdIndex(g,...xyz),todo=[start],seen=new Set(todo);
+    let spills=false;
+    for(let i=0;i<todo.length&&i<256&&left;i++)for(let f=0;f<6;f++){
+      const q=g.near[todo[i]*6+f];
+      if(q<0||g.mask[q]===2||g.wall[q]||seen.has(q))continue;
+      seen.add(q);todo.push(q);
+      if(g.mask[q]===0){spills=true;continue;}
+      const n=Math.min(left,8-g.fill[q]);
+      g.fill[q]+=n;left-=n;g.wet||=n>0;
+      if(!left)break;
+    }
+    if(left&&!spills)return false;
+  }
+  return true;
+}
+function hbToggleDoor(s,hit){
+  const w=s.w,v=hit.ship||null,g=v||w,{x,y,z}=hit;
+  if(v?.nvPirate||v?.nvTower||v?.wreck)return s.say("That door cannot be operated.");
+  const q=fixtureRecord(g,x,y,z);
+  if(q?.id!==B.DOOR||q.twFixed)return s.say("Fixed wreckage. Shift-click to salvage.");
+  if(hit.hbMoving||hbMotionAt(g,x,y,z))return s.say("Wait for the door to finish swinging.");
+  const d=hbDoorAt(g,x,y,z);
+  if(!d)return s.say("Fill a one-block-thick rectangle, at least 2 × 2, to make a door.");
+  const cols=hbColumns(d,!!v);
+  if(!cols)return s.say("This panel's sweep is too large to check safely.");
+  if(hbMotions(w,HB_TAIL).length>=HB_MOVES)return s.say("Wait for the other doors to latch.");
+  const opened=q.hbDoor?.length!==9,src=[],dst=[],skip=new Set();
+  for(let j=0;j<d.h;j++)for(let i=0;i<d.w;i++){
+    const a=hbDoorCell(d,i,j,!opened),p=hbDoorCell(d,i,j,opened);
+    const old=fixtureRecord(g,...a);
+    if(old?.id!==B.DOOR)return s.say("The complete door is no longer available.");
+    if(!v&&[a,p].some(([x,y,z])=>y<0||y>=H||!w.col(x,z)||nvLockedCell(w,x,y,z)))
+      return s.say("The door needs a clear, fully streamed swing area.");
+    if(g.id(...p))return s.say("The door's swing is obstructed.");
+    const meta=(old.hbDoor??hbBaseDoor()).slice(0,3);
+    if(opened)meta.push(d.n,d.u,d.w,d.h,i,j);
+    src.push({xyz:a});dst.push({xyz:p,meta});skip.add(key3(...a));
+  }
+  for(const [a,b,c,n] of cols){
+    if(!v&&(b<0||b+n>H||!w.col(a,c)))return s.say("The door's swing area is not fully streamed.");
+    for(let j=b;j<b+n;j++)if(g.id(a,j,c)&&!skip.has(key3(a,j,c)))
+      return s.say("The door's swing is obstructed.");
+    const p=[(a+.5)*EDGE,b*EDGE,(c+.5)*EDGE],pos=v?v.world(...p):p;
+    if(hbGuard(g,...pos,HALF,n*EDGE,v?.c??1,v?.s??0))return s.say("Another door is swinging there.");
+  }
+  if(!hbActorsClear(w,v,d)||!hbOutsideClear(w,v,cols))
+    return s.say("Clear the doorway and swing area first.");
+
+  if(v){
+    const cells=new Map(v.cells);
+    for(const p of src)cells.delete(key3(...p.xyz));
+    for(const {xyz:[x,y,z],meta} of dst)cells.set(key3(x,y,z),{x,y,z,id:B.DOOR,hbDoor:meta});
+    const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
+    for(const c of cells.values())[c.x,c.y,c.z].forEach((a,k)=>{
+      min[k]=Math.min(a,min[k]);max[k]=Math.max(a,max[k]);
+    });
+    if(max.some((a,k)=>a-min[k]>=HULL_BOX[k])||gunComponents(cells).length!==1)
+      return s.say("That swing would exceed the hull limits or disconnect the build.");
+    const next=makeHold({min,max,id:(x,y,z)=>cells.get(key3(x,y,z))?.id||0},v.hold);
+    if(!hbRetainHold(v.hold,next,dst))return s.say("There is nowhere for the trapped water to go.");
+    v.cells=cells;v.refresh(next);
+  }else{
+    const credit=hbTerrainWater(s,src,dst);
+    if(!credit)return s.say("There is nowhere for the trapped water to go.");
+    for(const {xyz} of src)w.setBlock(...xyz,B.AIR);
+    for(const {xyz,meta} of dst)w.setBlock(...xyz,B.DOOR,true,meta);
+    for(const p of credit.values())s.fluid.change(...p);
+    for(const {xyz:[a,,c]} of src.concat(dst))s.ordnance.cold.delete(key2(section(a),section(c)));
+  }
+  g.hbMoves=(g.hbMoves||[]).filter(m=>hbMoving(m,HB_TAIL));
+  g.hbMoves.push({g,w,d,opened,cols,at:w.clock});
+  s.say((d.n===2?"Trapdoor":"Door")+(opened?" opened.":" closed."));
+}
+function hbDamageParts(grid,x,y,z){
+  const d=hbOpenSpec(fixtureRecord(grid,x,y,z),x,y,z);
+  const m=hbMotionAt(grid,x,y,z),shape=d||m?.d;
+  if(!shape)return [[x,y,z]];
+  const out=[];
+  for(let j=0;j<shape.h;j++)for(let i=0;i<shape.w;i++)
+    out.push(hbDoorCell(shape,i,j,d?true:m.opened));
+  return out;
+}
+function hbPackMotions(w){
+  return hbMotions(w,HB_TAIL).map(m=>[
+    m.g===w?null:mpID(m.g),m.d.o,m.d.n,m.d.u,m.d.w,m.d.h,m.opened,m.at
+  ]);
+}
+function hbApplyMotions(w,rows,ships,clock){
+  saveOK(Array.isArray(rows)&&rows.length<=HB_MOVES,"Invalid door animation update.");
+  for(const g of [w,...ships.values()])g.hbMoves=[];
+  for(const row of rows){
+    saveOK(Array.isArray(row)&&row.length===8,"Invalid door animation record.");
+    const [sid,o,n,u,a,b,opened,at]=row,g=sid===null?w:ships.get(sid);
+    saveOK(g&&Array.isArray(o)&&o.length===3&&
+      o.every(k=>saveInt(k,-SAVE_COORD/EDGE-1,SAVE_COORD/EDGE+1))&&
+      hbDoorShapeOK(n,u,a,b)&&saveBool(opened)&&
+      saveNum(at,Math.max(0,clock-HB_SWING-HB_TAIL-EPS),clock+EPS),
+      "Invalid door animation shape or clock.");
+    const d=hbDoorSpec(o.slice(),n,u,a,b),cols=hbColumns(d,sid!==null);
+    const root=fixtureRecord(g,...hbDoorCell(d,0,0,opened));
+    saveOK(cols&&root?.id===B.DOOR&&(root.hbDoor?.length===9)===opened&&
+      (!opened||[n,u,a,b,0,0].every((k,i)=>root.hbDoor[i+3]===k)),
+      "Door animation has no matching panel.");
+    g.hbMoves.push({g,w,d,opened,cols,at});
+  }
+}
+function hbAngle(m){
+  const t=ease(clamp((m.w.clock-m.at)/HB_SWING,0,1));
+  return (m.opened?t:1-t)*Math.PI*.5;
+}
+function hbAxes(d,a){
+  if(a<=0)return [d.U,d.V,d.N];
+  if(a>=Math.PI*.5)return [d.N,d.V,d.U.map(n=>-n)];
+  const c=Math.cos(a),s=Math.sin(a);
+  return [d.U.map((n,k)=>n*c+d.N[k]*s),d.V,d.N.map((n,k)=>n*c-d.U[k]*s)];
+}
+function hbTraceDoor(s,cam,hit){
+  for(const m of hbMotions(s.w)){
+    const v=m.g===s.w?null:m.g,d=m.d;
+    const p=v?v.local(cam.x,cam.y,cam.z):[cam.x,cam.y,cam.z];
+    const [fx,fy,fz]=cam.f,dir=v?[v.c*fx+v.s*fz,fy,-v.s*fx+v.c*fz]:cam.f;
+    const a=hbAxes(d,hbAngle(m)),rel=p.map((n,i)=>n-d.o[i]*EDGE);
+    const o=a.map(i=>dot(rel,i)),f=a.map(i=>dot(dir,i));
+    const box=boxRay(o,f,[0,0,-EDGE],[d.w*EDGE,d.h*EDGE,0]);
+    if(!box)continue;
+    const t=box.near>=.02?box.near:box.far;
+    if(t<.02||t>=(hit?.t??REACH))continue;
+    const i=clamp(voxel(o[0]+f[0]*t),0,d.w-1),j=clamp(voxel(o[1]+f[1]*t),0,d.h-1);
+    const [x,y,z]=hbDoorCell(d,i,j,m.opened);
+    hit={id:B.DOOR,ship:v,x,y,z,t,nx:0,ny:0,nz:0,hbMoving:true};
+  }
+  return hit;
+}
+
+function hbSwitch(s,hit){
+  if(hit.ship||hit.t>3.65)return s.say("Move closer to use the Lighthouse Light.");
+  const w=s.w,{x,y,z}=hit,e=w.blockEdit(x,y,z);
+  if(e?.id!==B.LIGHTHOUSE||!e.placed||nvLockedCell(w,x,y,z))return;
+  e.hbOn=!e.hbOn;
+  // setBlock intentionally rejects same-material writes. Journal the
+  // switch rather than removing and replacing the voxel.
+  if(MP.role==="host"&&w===world)MP.blocks.set(key3(x,y,z),[x,y,z,B.LIGHTHOUSE]);
+  s.say("Lighthouse Light "+(e.hbOn?"on.":"off."));
+}
+function hbTargetLabel(s,hit){
+  if(hit.id===B.LIGHTHOUSE)return "Lighthouse Light · "+
+    (s.w.blockEdit(hit.x,hit.y,hit.z)?.hbOn?"On · F to switch off":"Off · F to switch on");
+  if(hit.hbMoving)return "Door · Swinging";
+  const g=hit.ship||s.w,q=fixtureRecord(g,hit.x,hit.y,hit.z);
+  const d=hbDoorAt(g,hit.x,hit.y,hit.z);
+  if(!d)return q?.twFixed?"Door Block · Shift-click to salvage":
+    "Door Block · Fill a 2 × 2 or larger rectangle · Shift-click to collect";
+  return (d.n===2?"Trapdoor":"Door")+(q.hbDoor?.length===9?
+    " · Click to close":" · Click to open · Shift-click to collect");
+}
+function hbDrawDoors(r,sim,cam,ox,oz,distance,add){
+  const w=sim.w;
+  if(!r.hbDoorMesh){
+    const d=r.mesher.data;d.si=d.gi=0;
+    for(let f=0;f<6;f++)d.solid(0,0,0,1,1,1,f,blocks[B.DOOR].faces[f],249);
+    r.hbDoorMesh=r.upload(null,d.s,d.si,false);
+  }
+  const draw=(v,p,axes,size)=>{
+    const orig=v?v.world(...p):p;
+    const a=axes.map(([x,y,z])=>v?[v.c*x-v.s*z,y,v.s*x+v.c*z]:[x,y,z]);
+    const offset=[orig[0]-ox,orig[1],orig[2]-oz],lo=offset.slice(),hi=offset.slice();
+    for(let i=0;i<3;i++)for(let j=0;j<3;j++){
+      const n=a[i][j]*size[i]*EDGE;
+      lo[j]+=Math.min(0,n);hi[j]+=Math.max(0,n);
+    }
+    if(Math.hypot(Math.max(lo[0]+ox-cam.x,0,cam.x-hi[0]-ox),
+                  Math.max(lo[2]+oz-cam.z,0,cam.z-hi[2]-oz))>distance+1)return;
+    add(r.hbDoorMesh,...offset,...lo,...hi,false,true,1,0,false,true,false,
+      {size,axes:a.flat()});
+  };
+  const panel=(v,d,a)=>{
+    const axes=hbAxes(d,a);
+    draw(v,d.o.map((n,k)=>(n-axes[2][k])*EDGE),axes,[d.w,d.h,1]);
+  };
+  const scan=(g,visit)=>{
+    const v=g===w?null:g,moves=(g.hbMoves||[]).filter(m=>hbMoving(m)),shown=new Set();
+    for(const m of moves)panel(v,m.d,hbAngle(m));
+    visit((x,y,z)=>{
+      if(moves.some(m=>hbContains(m.d,x,y,z,m.opened)))return;
+      const q=fixtureRecord(g,x,y,z),opened=q?.hbDoor?.length===9;
+      const d=hbDoorAt(g,x,y,z);
+      if(d&&!moves.some(m=>{
+        const p=hbDoorCell(m.d,0,0,m.opened);
+        return hbContains(d,...p,opened);
+      })){
+        const k=key3(...d.o)+"/"+d.n+"/"+d.u+"/"+opened;
+        if(!shown.has(k)){shown.add(k);panel(v,d,opened?Math.PI*.5:0);}
+      }else draw(v,[x*EDGE,y*EDGE,z*EDGE],[ADJ[0],ADJ[2],ADJ[4]],[1,1,1]);
+    });
+  };
+  scan(w,visit=>{
+    const m=hbTerrain(w).doors,range=distance+SUB;
+    for(let cz=Math.floor((cam.z-range)/SUB);cz<=Math.floor((cam.z+range)/SUB);cz++)
+    for(let cx=Math.floor((cam.x-range)/SUB);cx<=Math.floor((cam.x+range)/SUB);cx++){
+      const row=m.get(key2(cx,cz));
+      if(row)for(const i of row)visit(...unpack({cx,cz},i));
+    }
+  });
+  for(const v of sim.fleet.ships){
+    if(Math.hypot(v.x-cam.x,v.z-cam.z)>distance+v.radius+2)continue;
+    scan(v,visit=>{
+      for(const q of v.list)if(q.id===B.DOOR)visit(q.x,q.y,q.z);
+    });
+  }
+}
+
+// Long-range beacons keep their own visible lens/beam batch. Only a bounded
+// subset supplies per-fragment illumination; existing lamp slots are intact.
+const HB_BEAM_VS=`#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec4 aInfo;
+uniform mat4 uVP;
+out vec3 vP;
+out vec4 vInfo;
+void main(){vP=aPos;vInfo=aInfo;gl_Position=uVP*vec4(aPos,1.);}`;
+const HB_BEAM_FS=`#version 300 es
+precision highp float;
+in vec3 vP;
+in vec4 vInfo;
+uniform vec3 uEye;
+uniform float uRange,uUnder;
+out vec4 color;
+void main(){
+  float r=length(vP.xz-uEye.xz);
+  if(r>=uRange)discard;
+  float edge=1.-smoothstep(uRange-1.,uRange,r);
+  float a;
+  if(vInfo.w>.5){
+    float q=length(vInfo.xy);
+    a=.85*(1.-smoothstep(.10,.67,q))+.29*(1.-smoothstep(.22,1.,q));
+  }else{
+    a=(1.-smoothstep(.01,1.,abs(vInfo.x)))*
+      (1.-smoothstep(.81,1.,vInfo.y))*.22;
+  }
+  color=vec4(vec3(1.,.83,.48),a*vInfo.z*edge*(1.-.67*uUnder));
+}`;
+function hbBeamLength(s,o,dir,cold){
+  const w=s.w,limit=HB_BEAM_LEN;
+  const h=ray(o,dir,limit,(x,y,z)=>{
+    if(y<0)return {};
+    if(y>=H)return null;
+    const c=w.col(x,z);
+    let id=c?get(c.b,pack(x,y,z)):w.blockEdit(x,y,z)?.id;
+    if(id===undefined){
+      const cx=section(x),cz=section(z),k=key2(cx,cz);
+      if(!cold.has(k))cold.set(k,w.gen.structureColumn(cx,cz));
+      id=cold.get(k)?.get(pack(x,y,z))??
+        (y<w.gen.profile((x+.5)*EDGE,(z+.5)*EDGE).g?B.STONE:0);
+    }
+    return cubeBody(id)&&!glassBlock(id)?{}:null;
+  });
+  let last=h?.t??limit;
+  for(const v of nvNearbyBodies(s.fleet,o[0],o[2],last)){
+    if(Math.hypot(v.x-o[0],v.z-o[2])>v.radius+last)continue;
+    const f=[v.c*dir[0]+v.s*dir[2],dir[1],-v.s*dir[0]+v.c*dir[2]];
+    const h=ray(v.local(...o),f,last,(x,y,z)=>{
+      const id=v.id(x,y,z);
+      return cubeBody(id)&&!glassBlock(id)?{}:null;
+    });
+    if(h)last=h.t;
+  }
+  return last;
+}
+class HarborDraw{
+  constructor(r){
+    this.r=r;
+    const g=this.g=r.gl;
+    this.p=program(g,HB_BEAM_VS,HB_BEAM_FS,"uVP uEye uRange uUnder");
+    this.vao=g.createVertexArray();this.buf=g.createBuffer();
+    g.bindVertexArray(this.vao);g.bindBuffer(g.ARRAY_BUFFER,this.buf);
+    g.enableVertexAttribArray(0);g.vertexAttribPointer(0,3,g.FLOAT,false,28,0);
+    g.enableVertexAttribArray(1);g.vertexAttribPointer(1,4,g.FLOAT,false,28,12);
+    g.bindVertexArray(null);
+    this.pos=new Float32Array(HB_SPOTS*4);this.dir=new Float32Array(HB_SPOTS*4);
+    this.beacons=[];
+  }
+  prepare(s,cam,ox,oz,distance,sun){
+    const list=this.beacons=[],w=s.w,r=this.r;
+    for(let cz=Math.floor((cam.z-distance)/SUB);cz<=Math.floor((cam.z+distance)/SUB);cz++)
+    for(let cx=Math.floor((cam.x-distance)/SUB);cx<=Math.floor((cam.x+distance)/SUB);cx++){
+      const a=w.lampCols.get(key2(cx,cz));
+      if(!a)continue;
+      for(const [i,id] of a.cells){
+        if(id!==B.LIGHTHOUSE)continue;
+        const [x,y,z]=unpack({cx,cz},i);
+        if(!w.blockEdit(x,y,z)?.hbOn)continue;
+        const o=[(x+.5)*EDGE,(y+1)*EDGE+.106,(z+.5)*EDGE];
+        const dist=Math.hypot(o[0]-cam.x,o[2]-cam.z);
+        if(dist>=distance)continue;
+        const p=[o[0]-ox,o[1],o[2]-oz],b=HB_BEAM_LEN;
+        if(!visible(r.fr,p[0]-b,p[1]-5,p[2]-b,p[0]+b,p[1]+5,p[2]+b))continue;
+        const theta=TAU*((w.clock%HB_TURN_SECONDS)/HB_TURN_SECONDS+
+          rnd(x,y,z,0xc01a954f));
+        list.push({o,p,dist,d:[Math.cos(theta),0,Math.sin(theta)],lens:
+          visible(r.fr,p[0]-.5,p[1]-.5,p[2]-.5,p[0]+.5,p[1]+.5,p[2]+.5)});
+      }
+    }
+    list.sort((a,b)=>a.dist-b.dist);
+    const cold=new Map(),glow=.44+.56*(1-smooth(-.045,.25,sun.sun[1]));
+    this.pos.fill(0);this.dir.fill(0);this.count=Math.min(HB_SPOTS,list.length);
+    for(let i=0;i<Math.min(HB_BEAM_DRAWS,list.length);i++){
+      const l=list[i];
+      l.spans=[hbBeamLength(s,l.o,l.d,cold),hbBeamLength(s,l.o,l.d.map(n=>-n),cold)];
+      if(i<this.count){
+        this.pos.set([...l.p,6.3*glow],i*4);
+        this.dir.set([l.d[0],l.d[2],...l.spans],i*4);
+      }
+    }
+    this.glow=glow;
+  }
+  bind(p){
+    const g=this.g,u=p.u;
+    if(u.uHbLightCount===undefined)return;
+    g.uniform1i(u.uHbLightCount,this.count||0);
+    g.uniform4fv(u["uHbLightPos[0]"],this.pos);
+    g.uniform4fv(u["uHbLightDir[0]"],this.dir);
+  }
+  draw(cam,eye,distance,under){
+    if(!this.beacons.length)return;
+    const r=this.r,g=this.g,data=[],opacity=.62+.38*this.glow;
+    const quad=(make)=>{
+      for(const [u,v] of [[-1,0],[1,0],[1,1],[-1,0],[1,1],[-1,1]])data.push(...make(u,v));
+    };
+    for(const l of this.beacons){
+      if(l.lens){
+        const size=clamp(l.dist*4/r.canvas.height,.112,.65);
+        quad((u,v)=>[...l.p.map((n,i)=>n+size*(u*cam.r[i]+(v*2-1)*cam.u[i])),
+          u,v*2-1,opacity,1]);
+      }
+      if(!l.spans)continue;
+      for(let j=0;j<2;j++){
+        const span=l.spans[j],f=j?l.d.map(n=>-n):l.d;
+        if(span<.14)continue;
+        const normal=cross(f,eye.map((n,i)=>n-l.p[i]));
+        const side=Math.hypot(...normal)>EPS?unit(normal):[0,1,0];
+        // Slightly overlap two soft ribbons for a readable beam head-on.
+        for(const axis of [side,cross(f,side)])quad((u,v)=>{
+          const t=lerp(.03,span,v),width=.085+t*.072;
+          return [...l.p.map((n,i)=>n+f[i]*t+axis[i]*u*width),u,v,opacity,0];
+        });
+      }
+    }
+    if(!data.length)return;
+    const p=this.p,u=p.u;
+    g.useProgram(p.p);g.uniformMatrix4fv(u.uVP,false,r.vp);
+    g.uniform3fv(u.uEye,eye);g.uniform1f(u.uRange,distance);g.uniform1f(u.uUnder,under);
+    g.enable(g.BLEND);g.blendFunc(g.SRC_ALPHA,g.ONE);
+    g.disable(g.CULL_FACE);g.depthMask(false);
+    try{
+      g.bindVertexArray(this.vao);g.bindBuffer(g.ARRAY_BUFFER,this.buf);
+      g.bufferData(g.ARRAY_BUFFER,new Float32Array(data),g.DYNAMIC_DRAW);
+      g.drawArrays(g.TRIANGLES,0,data.length/7);
+    }finally{
+      g.bindVertexArray(null);g.depthMask(true);g.enable(g.CULL_FACE);g.disable(g.BLEND);
+    }
+  }
+}
+
+// Gull AI runs on the existing wildlife tick, not on the browser clock.
+// Released gulls use the same behavior; "placed" is provenance, not taming.
+function hbGullIDs(s){
+  const p=s.p,near=[];
+  for(const e of s.wild.active){
+    if(e.k!==WC_GULL)continue;
+    const d=(e.x-p.x)**2+(e.y-p.y)**2+(e.z-p.z)**2;
+    near.push([e.id,d]);
+  }
+  near.sort((a,b)=>a[1]-b[1]||a[0]-b[0]);
+  return new Set(near.slice(0,HB_GULL_CAP).map(q=>q[0]));
+}
+function hbGullThreat(W,x,y,z){
+  let near=null,range=Infinity;
+  for(const a of mpActors(W.w,W.s)){
+    const p=a.p;
+    if(Math.abs(p.y-y)>2.1)continue;
+    const d=Math.hypot(x-p.x,z-p.z);
+    if(d<range){range=d;near=p;}
+  }
+  return {near,range};
+}
+function hbSandSite(W,e,wx,wz){
+  const ix=voxel(wx),iz=voxel(wz),c=W.w.col(ix,iz);
+  if(!c)return null;
+  const x=(ix+.5)*EDGE,z=(iz+.5)*EDGE,pr=W.w.gen.profile(x,z);
+  if(!e.placed&&(pr.b!==BEACH||pr.w||pr.shelter))return null;
+  const base=c.g[pack(ix,0,iz)&255];
+  for(const y of [base,base+1,base-1,base+2,base-2]){
+    const p=[x,y*EDGE,z];
+    if(W.stand(e,...p)&&W.outside(e,p))return p;
+  }
+  return null;
+}
+function hbTakeoff(W,e,heading=e.yaw){
+  W.clearRoute(e);e.dir=wcAngle(heading);e.mode="takeoff";
+  e.timer=W.between(2.0,2.85);e.vy=Math.max(.34,e.vy);
+  e.hbSpeed=clamp(e.hbSpeed??0,0,3.8);
+}
+function hbSpawnGull(W,p){
+  if(W.entities.size>=WC_MAX-128||W.count(WC_GULL,p.x,p.z)>=HB_GULL_CAP)return;
+  const probe={k:WC_GULL,placed:false,ship:null};
+  for(let i=0;i<34;i++){
+    const a=W.random()*TAU,d=W.between(7,27);
+    const q=hbSandSite(W,probe,p.x+Math.cos(a)*d,p.z+Math.sin(a)*d);
+    if(!q||W.nearby(...q,1.35))continue;
+    const origin=wcCell(q[0],q[2]);
+    if(W.sourceTaken(WC_GULL,origin))continue;
+    const e=W.natural(WC_GULL,0,q,origin);
+    if(e)hbTakeoff(W,e);
+    return;
+  }
+}
+function hbCatchGull(W,s,e){
+  const p=s.p;
+  if(Math.hypot(e.x-p.x,e.z-p.z)>2.15||Math.abs(e.y-p.y)>.93||
+     (hbGullAir(e.mode)&&e.mode!=="takeoff"))
+    return s.say("Get closer while the seagull is on the sand.");
+  if(!s.inv.add(WC_GULL_ITEM))return s.say("That inventory stack is full.");
+  W.remove(e);
+  s.say("Seagull caught. Right-click dry sand to release it.");
+}
+function hbReleaseGull(W,s,hit){
+  const inv=s.inv;
+  if(!hit||hit.ship||hit.id!==B.SAND||hit.ny!==1)
+    return s.say("Aim at the top of a clear, dry sand block.");
+  const p=[(hit.x+.5)*EDGE,(hit.y+1)*EDGE,(hit.z+.5)*EDGE];
+  if(W.count(WC_GULL,s.p.x,s.p.z)>=HB_GULL_CAP||W.count(WC_GULL,p[0],p[2])>=HB_GULL_CAP)
+    return s.say("There are already four seagulls nearby.");
+  const probe={k:WC_GULL,placed:true,ship:null};
+  if(!W.stand(probe,...p)||!W.outside(probe,p)||W.nearby(...p,.52)||s.playerOverlaps(...p))
+    return s.say("Leave clear sky and standing room above the sand.");
+  const e=W.make(WC_GULL,0,...p,true);
+  if(!e)return s.say("The persistent wildlife limit has been reached.");
+  if(!inv.take(WC_GULL_ITEM)){W.remove(e);return;}
+  e.yaw=e.dir=wcAngle(s.yaw-Math.PI*.5);e.timer=W.between(.7,1.7);
+  e.hbSpeed=0;wcSnap(e);W.refresh();
+  s.say("Seagull released.");
+}
+function hbLanding(W,e){
+  const h=e.home;
+  for(let j=0;j<16;j++){
+    const a=W.random()*TAU,d=j?W.between(1.8,10):0;
+    const p=hbSandSite(W,e,h[0]+Math.cos(a)*d,h[2]+Math.sin(a)*d);
+    if(!p||W.nearby(...p,.58,e)||hbGullThreat(W,...p).range<4.9)continue;
+    return p;
+  }
+  return null;
+}
+function hbGullTick(W,e){
+  const dt=WC_DT,p=wcPos(e),h=e.home;
+  if(!hbGullAir(e.mode)){
+    const {near,range}=hbGullThreat(W,...p),supported=e.route.length||W.stand(e,...p);
+    if(!supported||range<1.42||e.timer<=0&&e.mode==="idle"){
+      hbTakeoff(W,e,near&&range<5?
+        Math.atan2(e.z-near.z,e.x-near.x):e.yaw);
+    }else if(range<5.2){
+      const a=Math.atan2(e.z-near.z,e.x-near.x);
+      if(e.mode!=="run"||Math.abs(wcAngle(a-e.dir))>.78)W.clearRoute(e);
+      e.mode="run";e.dir=a;e.fear=1.1;
+      W.moveGround(e,3.15);
+      if(!e.route.length&&!W.stand(e,...wcPos(e)))hbTakeoff(W,e,a);
+      return;
+    }else{
+      if(e.mode==="run"){
+        if(e.fear>0){W.moveGround(e,2.6);return;}
+        W.clearRoute(e);e.mode="idle";e.timer=W.between(1.3,3.0);
+      }
+      e.pitch=0;
+      return;
+    }
+  }
+  if(e.mode==="takeoff"&&e.timer<=0){
+    e.mode="fly";e.timer=W.between(20,37);
+  }
+  if(e.mode==="fly"&&e.timer<=0){
+    const land=hbLanding(W,e);
+    if(land){e.goal=land;e.mode="approach";e.timer=16;}
+    else e.timer=W.between(3.2,6.2);
+  }
+  if(e.mode==="approach"&&(!e.goal||e.timer<=0||
+     hbGullThreat(W,...e.goal).range<4.2||!W.stand(e,...e.goal)))hbTakeoff(W,e);
+
+  let heading=e.dir,wanted=4.0,up=2.7;
+  if(e.mode==="approach"){
+    const [x,y,z]=e.goal,dx=x-e.x,dz=z-e.z,d=Math.hypot(dx,dz);
+    if(d<.26&&Math.abs(e.y-y)<.22&&W.sweep(e,p,e.goal)){
+      [e.x,e.y,e.z]=e.goal;e.mode="idle";e.goal=null;
+      e.timer=W.between(3.6,7.2);e.vy=e.pitch=e.hbSpeed=0;return;
+    }
+    if(d>.12)heading=Math.atan2(dz,dx);
+    wanted=d<.20?0:Math.min(4.7,d*1.45);
+    if(d<2&&Math.abs(wcAngle(heading-e.yaw))>.63)wanted*=.21;
+    up=clamp((y+Math.min(8,d*.43)-e.y)*1.55,-2.95,2.25);
+  }else if(e.mode==="fly"){
+    const dx=e.x-h[0],dz=e.z-h[2],d=Math.hypot(dx,dz);
+    const sign=e.phase<Math.PI?1:-1,orbit=9+5*(e.phase/TAU);
+    heading=Math.atan2(dz,dx)+sign*(Math.PI*.5+clamp((d-orbit)*.12,-1.05,1.15));
+    wanted=4.35+.65*Math.sin(W.w.clock*.72+e.phase);
+    const floor=W.w.gen.profile(e.x+Math.cos(heading)*2,e.z+Math.sin(heading)*2).g*EDGE;
+    up=clamp((Math.max(h[1]+8.5+1.7*Math.sin(W.w.clock*.48+e.phase),floor+3)-e.y)*.87,-2.4,2.9);
+  }
+  e.yaw=nvTurnTowards(e.yaw,heading,(e.mode==="fly"?1.30:2.35)*dt);
+  e.hbSpeed=lerp(e.hbSpeed??0,wanted,1-Math.exp(-dt*4.1));
+  e.vy=lerp(e.vy,up,1-Math.exp(-dt*4.5));
+  const step=e.hbSpeed*dt;
+  for(const offset of [0,.32,-.32,.76,-.76]){
+    const a=e.yaw+offset,n=[e.x+Math.cos(a)*step,e.y+e.vy*dt,e.z+Math.sin(a)*step];
+    if(!W.sweep(e,p,n))continue;
+    [e.x,e.y,e.z]=n;
+    e.yaw=nvTurnTowards(e.yaw,a,dt*1.6);
+    e.pitch=lerp(e.pitch,clamp(Math.atan2(e.vy,e.hbSpeed+.7),-.42,.44),dt*4);
+    return;
+  }
+  const n=[e.x,e.y+.16,e.z];
+  if(W.sweep(e,p,n))e.y=n[1];
+  e.hbSpeed*=.7;e.vy=Math.max(0,e.vy);
+  if(e.mode==="approach")hbTakeoff(W,e);
+  else if(e.mode==="takeoff")e.dir=wcAngle(e.dir+.34);
+  else e.yaw=wcAngle(e.yaw+.16);
+}
+
+function hbRegression(){
+  const w=new World("harbor-regression"),f=new Fluid(w),fleet=new Fleet(w);
+  w.gen.column=(cx,cz)=>({cx,cz,b:new Array(LEVELS),w:new Array(LEVELS),
+    g:new Uint16Array(256),top:new Uint16Array(256),res:new Uint8Array(256),
+    fx:new Int8Array(256),fz:new Int8Array(256),ripples:new Map()});
+  const s=new Simulation(w,f,fleet);
+  w.mpActors=[s];s.naval.at=()=>null;
+  Object.assign(s.p,{x:65,y:43,z:40,rider:null,driver:null});
+  const check=(ok,text)=>saveOK(ok,"Harbor regression: "+text);
+  const put=(x,y,z,id,data=null)=>{
+    w.load(section(x),section(z));
+    check(w.setBlock(x,y,z,id,!!id,data),"test block write");
+  };
+  check(matchCraft(Array(4).fill(B.BEAM))?.[0]===B.DOCK_PLANKS&&
+    matchCraft(Array(4).fill(B.COPPER_LANTERN))?.[0]===B.LIGHTHOUSE&&
+    matchCraft([B.MAGNETITE,B.PLANK,B.PINE_PLANK,B.PLANK])?.[0]===B.DOOR,
+    "craft recipes");
+  check(!isHullPart(B.DOCK_PLANKS)&&!isHullPart(B.LIGHTHOUSE)&&watertight(B.DOOR),"hull palette");
+
+  for(let x=0;x<150;x++)put(x,76,0,B.DOCK_PLANKS);
+  const boat={x:75+31.9,z:.25};
+  check(!hbDockRefuge(w,boat),"a strip became a dock");
+  put(15,76,1,B.DOCK_PLANKS);put(16,76,1,B.DOCK_PLANKS);
+  w.cols.delete(key2(1,0));
+  check(hbDockRefuge(w,boat),"dock edge or unloaded cross-column core");
+  boat.x=75+32.1;check(!hbDockRefuge(w,boat),"refuge extended beyond its range");
+  put(16,76,1,B.AIR);boat.x=75+31.9;
+  check(!hbDockRefuge(w,boat),"broken dock retained protection");
+
+  for(let y=83;y<87;y++)for(let x=20;x<22;x++)put(x,y,20,B.DOOR,[2,5,0]);
+  const d=hbDoorAt(w,20,83,20),p=hbDoorCell(d,0,0,true),h={x:20,y:83,z:20,id:B.DOOR};
+  put(...p,B.STONE);hbToggleDoor(s,h);
+  check(w.id(20,83,20)===B.DOOR,"obstructed door opened");
+  put(...p,B.AIR);hbToggleDoor(s,h);
+  check(!w.id(20,83,20)&&w.id(...p)===B.DOOR,"open doorway or leaf collision grid");
+  w.clock+=HB_SWING+HB_TAIL;
+  const g={world:w,fluid:f,fleet,sim:s,settings:{viewDistance:160},resumeCurrents:new Map()};
+  const saved=decodeGame(encodeGame(g).text);
+  const q=saved.solids.get(key2(section(p[0]),section(p[2])))?.get(pack(...p));
+  check(q?.hbDoor?.length===9,"open door did not round-trip");
+  hbToggleDoor(s,{x:p[0],y:p[1],z:p[2],id:B.DOOR});
+  check(w.id(20,83,20)===B.DOOR&&!w.id(...p),"door did not close");
+  put(24,85,20,B.LIGHTHOUSE);
+  check(w.blockEdit(24,85,20).hbOn===false,"beacon started on");
+  hbSwitch(s,{x:24,y:85,z:20,id:B.LIGHTHOUSE,t:2});
+  check(w.blockEdit(24,85,20).hbOn===true,"beacon did not switch on");
+
+  Object.assign(s.p,{x:10,y:45,z:10});
+  w.load(1,1);
+  for(let j=0;j<6;j++)s.wild.make(WC_GULL,0,10+j*.1,45,10,true);
+  s.wild.refresh();
+  check(hbGullIDs(s).size===4,"per-view gull cap");
+  const e=[...s.wild.entities.values()][0];
+  hbCatchGull(s.wild,s,e);
+  check(s.inv.counts.get(WC_GULL_ITEM)===1&&!s.wild.entities.has(e.id),"gull catch");
+  check(decodeGame(encodeGame(g).text).wildlife.entities.length===5,"gull save");
 }
 
 // tidelands-patch: raids-sails-material-gravity-v1
@@ -20588,6 +21735,7 @@ function pgRegression(){
     if(tier===6){
       const legacy=JSON.parse(wire);
       legacy.version=14;legacy.naval.version=1;
+      legacy.wildlife.version=1;legacy.wildlife.timers.length=5;
       delete legacy.gravity;delete legacy.naval.pirate.tier;
       assert(decodeGame(JSON.stringify(legacy)).naval.pirate.tier===6,
         "version-14 pirate migration");
@@ -20754,6 +21902,17 @@ async function twStress(rounds){
     "Final save lost wreck material, cargo, or fleet cleanup.");
   status(`PASS: ${rounds} helm defeats, ${cells} fixed wreck cells, `+
     `${(packed.blob.size/1048576).toFixed(2)} MiB round-trip save.`);
+}
+
+if(new URLSearchParams(location.search).get("harborTest")==="1"){
+  status("Running harbor regressions…");
+  setTimeout(()=>{
+    try{
+      hbRegression();
+      status("PASS: harbor recipes, dock edges and edits, obstructed door swing, beacon switch, gull cap and save round trips.");
+    }catch(e){console.error(e);status("FAIL: "+e.message);}
+  },0);
+  return;
 }
 
 const twTestArg=new URLSearchParams(location.search).get("wreckTest");
