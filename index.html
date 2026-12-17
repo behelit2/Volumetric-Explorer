@@ -23223,7 +23223,7 @@ function nsPlan(nav,v,origin=null,old=null){
       const berth=nsAt(nsAt(edge,off,w+gap),yaw,station);
       const gate=nsAt(berth,yaw,-run);
       if(!nsRoom(nav,v,berth,yaw,chart,true)||
-         !nsBerthSpace(w,v,berth,yaw)||
+         !nsBerthSpace(nav.w,v,berth,yaw)||
          !nsLeg(nav,v,gate,berth,chart,true)||
          !nsBerthExit(nav,v,berth,yaw,off,chart))continue;
 
