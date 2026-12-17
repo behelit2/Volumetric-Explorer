@@ -30,7 +30,7 @@ When wandering more than 300 meters from spawn, the possibility of pirate attack
 
 # Shipbuilder’s Engineering Reference
 
-Volumetric Explorer has 15 parts that can travel with a ship: 8 watertight parts and 7 non-watertight fittings.
+Volumetric Explorer has 18 parts that can travel with a ship: 8 watertight parts and 10 non-watertight fittings.
 
 Reading the tables: One voxel is a cube 0.5 world units (u) on a side. Mass is in game units, not kilograms. A fully submerged solid voxel can supply 1 unit of lift; a partly submerged voxel supplies a fraction of that. Float reserve is maximum lift minus installed mass. It is not the lift a part supplies on deck: a fitting above water adds its full mass and supplies no lift. The game does not add weight for passengers, chest contents, or water in the hold, and trapped air does not provide extra lift.
 
@@ -80,6 +80,10 @@ Small Cannon   4 × 1 × 1  4.32  −0.32  A compact deck gun. Projectile collis
 Large Cannon   4 × 2 × 2  17.28 −1.28  A larger deck gun. Projectile collision radius 0.17 u; impact radius 1.0 u.
 
 Door Block     Arbitrary  0.56  +0.44  Used for constructing horizontal or vertical doors, minimum 2x2 footprint.
+
+Hardtack       1 x 1 x 1  -     -      Decorative food item.
+
+Grog           1 x 1 x 1  -     -      Decorative food item.
 ```
 
 3. Helm, sails, and deck systems
@@ -143,7 +147,7 @@ Red Sand
 
 Terracotta
 
-Gold (Can only be found in buried treasure chests)
+Gold (Can only be found in buried treasure chests, X marks the spot!)
 
 
 # Crafting Recipes
@@ -210,6 +214,10 @@ Bluefin Tuna (Can be captured and released)
 
 Seagull (Can be captured and released)
 
+# NPC Merchant Ships 
+
+The NPC Merchant Ship visits valid working 2x2 Dock Plank docks and sells Pirate and Merchant hats in the following colors: Harbour, Navy, Olive, Walnut, Muted rust, Slate. They also sell Hardtack and Grog. They only accept payment in Gold blocks.
+
 # Enemies
 
 While you cannot die in this game and nothing attacks your player directly, your constructed boats become targets for two types of enemies a short voyage from the initial spawn area. They will attempt to attack and sink your boats. If they manage to sink your boat, it will sink to the bottom, but all the undamaged blocks can then be recollected.
@@ -232,6 +240,8 @@ Fully procedural island world generation with seed-based worlds
 Multiple biomes: forests, taiga, alpine peaks, beaches, badlands, dunes, rivers, oceans
 
 Dynamic river systems that naturally flow to the sea
+
+Procedural trees with large amounts of variation
 
 Volumetric voxel terrain with mining and building
 
