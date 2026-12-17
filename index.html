@@ -116,11 +116,15 @@ body.chat-open #chatLog{overflow-y:auto;pointer-events:auto}
 body.work-open #chat,body.chat-open #crosshair,body.chat-open #target{visibility:hidden}
 
 #nsShop { margin:.6rem 0 }
-#nsOffers { display:grid; grid-template-columns:repeat(auto-fit,minmax(168px,1fr)); gap:6px }
-#nsOffers button { display:flex; align-items:center; gap:.45rem; text-align:left }
+#nsOffers { display:grid; gap:8px }
+.ns-offer-group { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px }
+.ns-offer-group + .ns-offer-group { border-top:1px solid var(--line); padding-top:8px }
+#nsOffers button { display:flex; align-items:center; gap:.45rem; text-align:left; min-width:0 }
 #nsOffers button canvas { width:23px; height:23px; flex:none; image-rendering:pixelated }
-#nsOffers button span { flex:1 }
+#nsOffers button span { flex:1; min-width:0; overflow-wrap:anywhere }
 #nsOffers button small { white-space:nowrap; color:var(--accent) }
+@media(max-width:620px) { .ns-offer-group { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+@media(max-width:435px) { .ns-offer-group { grid-template-columns:minmax(0,1fr) } }
 #nsSpeech { position:absolute; z-index:2; transform:translate(-50%,-100%);
   padding:.26rem .55rem; border-radius:5px; white-space:nowrap;
   background:#101b21e8; border:1px solid var(--line); color:var(--ink) }
@@ -473,8 +477,10 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
 
 const $ = id => document.getElementById(id);
 const canvas = $("scene");
-const DEFAULT_SEED = "Timeline", COAST_GENERATOR=5, GENERATOR_VERSION=COAST_GENERATOR,
-  PREVIOUS_GENERATOR=4, LEGACY_GENERATOR=3;
+const DEFAULT_SEED = "Timeline", COAST_GENERATOR=5, CARDON_GENERATOR=6,
+  GENERATOR_VERSION=CARDON_GENERATOR, PREVIOUS_GENERATOR=4, LEGACY_GENERATOR=3;
+// tidelands-patch: player-hat-fit-cardon-grapes-v1
+const isCoastGenerator=version=>version===COAST_GENERATOR||version===CARDON_GENERATOR;
 // tidelands-patch: continue-trees-coastal-gold-v1 sha256=b81529a074925bfb5b2adf587ff7f828b4e4d03bf14481ad3b11c0a1b4fa3f8e
 // tidelands-patch: grounded-pets-water-pump-v1 sha256=58001d440b89c7028d24b2e33df9d145a5c8640990bee80f18b2a78c9d648454
 // tidelands-patch: four-sided-fire-beds-landmarks-stacks-v1 a081a98b5719cf84e8b1708ef70e85051402c45be266885bcef4c4dd52d1a651
@@ -542,7 +548,7 @@ const B = Object.freeze({
   AIR:0,GRASS:1,DIRT:2,STONE:3,SAND:4,SANDSTONE:5,CLAY:6,GRAVEL:7,
   SNOW:8,BASALT:9,COAL:10,COPPER:11,IRON:12,MAGNETITE:13,OAK:14,
   PLANK:15,LEAF:16,PINE:17,PINE_PLANK:18,NEEDLE:19,CACTUS:20,
-  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29,SMALL_CANNON:30,LARGE_CANNON:31,COPPER_LANTERN:32,GLASS:33,RED_GLASS:34,LADDER:35,DOCK_PLANKS:36,LIGHTHOUSE:37,DOOR:38,GOLD:39,HARDTACK:40,GROG:41
+  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29,SMALL_CANNON:30,LARGE_CANNON:31,COPPER_LANTERN:32,GLASS:33,RED_GLASS:34,LADDER:35,DOCK_PLANKS:36,LIGHTHOUSE:37,DOOR:38,GOLD:39,HARDTACK:40,GROG:41,GRAPES:42
 });
 // Raw logs, milled wood, cabin timber, and helm hardware.
 const HULL_DENSITY = Object.freeze({
@@ -564,10 +570,11 @@ const HULL_DENSITY = Object.freeze({
   [B.DOOR]: .56,
   [B.HARDTACK]: .035,
   [B.GROG]: .055,
+  [B.GRAPES]: .04,
 });
 const isHullPart = id => (HULL_DENSITY[id] ?? 0) > 0;
 // Occupancy, physical volume, and opacity are different properties.
-const isProvision=id=>id===B.HARDTACK||id===B.GROG;
+const isProvision=id=>id===B.HARDTACK||id===B.GROG||id===B.GRAPES;
 const cubeBody=id=>!!id&&id!==B.LADDER&&!isProvision(id);
 const glassBlock=id=>id===B.GLASS||id===B.RED_GLASS;
 const opaqueCube=id=>cubeBody(id)&&!glassBlock(id)&&id!==B.DOOR;
@@ -860,6 +867,7 @@ const coastGoldBase=coastGoldArt([
 material(B.GOLD,"Gold",coastGoldSide,coastGoldTop,coastGoldBase);
 material(B.HARDTACK,"Hardtack",oakEnd);
 material(B.GROG,"Grog",lanternTop);
+material(B.GRAPES,"Grapes",tile([111,59,133]));
 
 if(tiles.length>256)throw new Error("The voxel texture palette exceeds its byte format.");
 
@@ -1511,8 +1519,9 @@ class Generator {
     return col;
   }
   plants(x0,z0,put,size=N) {
-    const modern=this.version===COAST_GENERATOR;
-    const s=this.s, spacing=14, margin=modern?COAST_TREE_MARGIN:6;
+    const modern=isCoastGenerator(this.version),cardon=this.version===CARDON_GENERATOR;
+    const s=this.s,spacing=14,treeMargin=modern?COAST_TREE_MARGIN:6;
+    const margin=cardon?Math.max(treeMargin,COAST_CACTUS_MARGIN):treeMargin;
     const crowns=modern?[]:null;
     for(let az=Math.floor((z0-margin)/spacing);az<=Math.floor((z0+size-1+margin)/spacing);az++)
     for(let ax=Math.floor((x0-margin)/spacing);ax<=Math.floor((x0+size-1+margin)/spacing);ax++) {
@@ -1522,11 +1531,15 @@ class Generator {
          z+margin<z0||z-margin>=z0+size))continue;
       const p=this.profile((x+.5)*EDGE,(z+.5)*EDGE), y=p.g, roll=(h>>>16)&255;
       const desert=p.b===DUNES||p.b===BADLANDS;
+      const clearance=desert?(cardon?COAST_CACTUS_MARGIN:6):treeMargin;
       if(p.shelter||p.w||p.b===BEACH||p.b===RIVER||
-         noise2(x/46,z/46,s+4001)>.78||this.poiKeepsClear(x,z,desert?6:margin)) continue;
+         noise2(x/46,z/46,s+4001)>.78||this.poiKeepsClear(x,z,clearance)) continue;
       if(desert) {
-        if(roll<64) for(let j=0;j<4+(h>>>29)%5;j++) for(let v=0;v<2;v++)
-          for(let u=0;u<2;u++) put(x+u,y+j,z+v,B.CACTUS);
+        if(roll<64) {
+          if(cardon)coastCactus(this,x,y,z,put);
+          else for(let j=0;j<4+(h>>>29)%5;j++) for(let v=0;v<2;v++)
+            for(let u=0;u<2;u++) put(x+u,y+j,z+v,B.CACTUS);
+        }
         continue;
       }
       const pine=p.b===TAIGA||p.b===ALPINE;
@@ -1552,6 +1565,8 @@ class Generator {
 // All dimensions here are half-unit cells. The largest crown can reach
 // 2 (stem lean) + 5 (limb) + 4 (foliage) cells from the anchor.
 const COAST_TREE_MARGIN=11;
+// Cactus arms reach at most four half-unit cells; reserve six for structures.
+const COAST_CACTUS_MARGIN=6;
 const COAST_DIRS=[[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1],[1,-1]];
 
 function coastWoodPath(a,b,id,put){
@@ -1639,6 +1654,59 @@ function coastTree(gen,pine,x,y,z,put,crowns){
     }
     const top=spine[h-1];
     tuft([top[0],top[1]+1,top[2]],1.4,2.15,1.4,150);
+  }
+}
+
+function coastCactus(gen,x,y,z,put){
+  const salt=hash(x,6317,z,gen.s^0x51a8bc23);
+  const pick=(i,n)=>hash(x,i,z,salt)%n;
+  const young=pick(1,5)===0;
+  const h=Math.min(H-y,young?7+pick(2,4):13+pick(2,7));
+  if(y<0||h<=0)return;
+
+  // The central leader uses half-unit cells. Older plants widen only
+  // near their base; their arms spread low and then rise nearly vertically.
+  for(let j=0;j<h;j++)put(x,y+j,z,B.CACTUS);
+  if(young||h<13)return;
+
+  const spin=2*pick(3,4),side=pick(4,2)?2:-2;
+  const profiles=new Map();
+  const at=(a,c)=>{
+    const k=key2(a,c);
+    if(!profiles.has(k))profiles.set(k,gen.profile((a+.5)*EDGE,(c+.5)*EDGE));
+    return profiles.get(k);
+  };
+  const clear=(a,b,c)=>{
+    if(b<y||b>=H||Math.abs(a-x)>COAST_CACTUS_MARGIN||
+       Math.abs(c-z)>COAST_CACTUS_MARGIN)return false;
+    if(a===x&&c===z)return true;
+    const p=at(a,c);
+    return !p.w&&!p.shelter&&b>=p.g;
+  };
+
+  for(let k=0;k<2;k++){
+    const [dx,dz]=COAST_DIRS[(spin+k*side)&7],a=x+dx,c=z+dz;
+    const p=at(a,c),height=k?2:3+pick(5,3);
+    if(Math.abs(p.g-y)>1)continue;
+    for(let j=Math.max(0,p.g-y);j<height;j++)
+      if(clear(a,y+j,c))put(a,y+j,c,B.CACTUS);
+  }
+
+  const dirs=[0,4,side,-side],count=2+pick(6,3);
+  for(let i=0;i<count;i++){
+    const [dx,dz]=COAST_DIRS[(spin+dirs[i])&7];
+    const low=2+pick(20+i,3),reach=2+pick(30+i,3);
+    const top=Math.min(h-1,Math.max(low+reach+3,h-2-pick(40+i,5)));
+    const elbow=[x+dx,y+low+1,z+dz];
+    const shoulder=[x+dx*reach,y+low+reach,z+dz*reach];
+    const tip=[shoulder[0],y+top,shoulder[2]];
+    const arm=[],stage=(a,b,c)=>arm.push([a,b,c]);
+    coastWoodPath([x,y+low,z],elbow,B.CACTUS,stage);
+    coastWoodPath(elbow,shoulder,B.CACTUS,stage);
+    coastWoodPath(shoulder,tip,B.CACTUS,stage);
+    // Check the whole arm before emitting any part of it. The check
+    // uses profiles, not loaded columns, so split stamps agree at seams.
+    if(arm.every(p=>clear(...p)))for(const p of arm)put(...p,B.CACTUS);
   }
 }
 
@@ -2645,10 +2713,10 @@ const WC_BIRD_ITEMS=Object.freeze([265,267,268,269]);
 
 const WC_ITEMS=new Map([
   [WC_CAT_ITEM,"Pet Bobcat"],
-  [265,"Pet Parrot - Scarlet"],
-  [267,"Pet Parrot - Blue and Gold"],
-  [268,"Pet Parrot - Green"],
-  [269,"Pet Parrot - Tropical"],
+  [265,"Pet Parrot — Scarlet"],
+  [267,"Pet Parrot — Blue and Gold"],
+  [268,"Pet Parrot — Green"],
+  [269,"Pet Parrot — Tropical"],
   [WC_CRAB_ITEM,"Crab"],
   [WC_GULL_ITEM,"Seagull"]
 ]);
@@ -5622,7 +5690,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=19;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=20;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -5641,7 +5709,9 @@ function chargeSave(budget,n) {
 }
 
 function saveMaterialMax(version){
-  return version<3?B.HELM:version<6?B.BED:version<7?GUN:version<9?B.COPPER_LANTERN:version<16?B.LADDER:version<17?B.DOOR:version<19?B.GOLD:B.GROG;
+  return version<3?B.HELM:version<6?B.BED:version<7?GUN:
+    version<9?B.COPPER_LANTERN:version<16?B.LADDER:version<17?B.DOOR:
+    version<19?B.GOLD:version<20?B.GROG:B.GRAPES;
 }
 function saveItemOK(id,version){
   if(!isItem(id))return false;
@@ -5848,12 +5918,13 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
     (a.version>=4&&w.generatorVersion===PREVIOUS_GENERATOR)||
-    (a.version>=17&&w.generatorVersion===COAST_GENERATOR)),
+    (a.version>=17&&w.generatorVersion===COAST_GENERATOR)||
+    (a.version>=20&&w.generatorVersion===CARDON_GENERATOR)),
     "This save uses an incompatible terrain generator or block size.");
   saveOK(typeof w.seed==="string"&&w.seed.length>0&&w.seed.length<=64&&
     saveNum(w.clock,0,Number.MAX_SAFE_INTEGER),"Invalid seed or world clock.");
@@ -5888,7 +5959,7 @@ function decodeGame(text) {
       (e.id!==B.COPPER_LANTERN||e.placed),"Invalid lantern edit provenance.");
     gunSetSavedPart(edit,e,a.version);
     if(e.id===B.CHEST){
-      saveOK(e.placed||(a.version>=17&&w.generatorVersion===COAST_GENERATOR&&
+      saveOK(e.placed||(a.version>=17&&isCoastGenerator(w.generatorVersion)&&
         e.base===B.CHEST),"Invalid Storage Chest provenance.");
       edit.storage=savedChest(e.storage,a.version);chargeSave(budget,CHEST_SLOTS);
     }else saveOK(e.storage===undefined,"Storage can only belong to a chest.");
@@ -6954,8 +7025,11 @@ const AV_DRESS_PIVOT=0.445,AV_DRESS_MAX_SWING=0.9315;
 const AV_DRESS_LEG=[[0.16,0.071,0.075],[0.31,0.07,0.07],[0.39,0.065,0.062],[0.448,0.057,0.05],[0.52,0.039,0.037]];
 const AV_DRESS_SKIRT=[[0.425,0.249,0.19],[0.451,0.246,0.186],[0.485,0.239,0.176],[0.61,0.216,0.156],[0.685,0.198,0.142],[0.72,0.185,0.132],[0.765,0.153,0.108],[0.807,0.148,0.103]];
 
+// World units, applied in head bind space. Index 1: Pirate; 2: Merchant.
+const AV_WORN_HAT_DROP=Object.freeze([0,.040,.045]);
+
 function avMesh(sex){
-  const hat=/^ns([12]):/.exec(sex);
+  const hat=/^ns([12])(npc)?:/.exec(sex);
   if(hat)sex=sex.slice(hat[0].length);
   const nvHatted=sex.startsWith("nv:");
 
@@ -7114,9 +7188,12 @@ function avMesh(sex){
 
   if(nvHatted&&!mer)nvTricorn(loft,flat);
   if(hat&&!mer){
+    const first=out.length,style=Number(hat[1]);
     const paint=fn=>(bone,k,...rest)=>fn(bone,k===9?13:k===8?14:15,...rest);
-    if(hat[1]==="1")nvTricorn(paint(loft),paint(flat));
+    if(style===1)nvTricorn(paint(loft),paint(flat));
     else nsMerchantCap(loft,box);
+    const drop=hat[2]?0:AV_WORN_HAT_DROP[style];
+    if(drop)for(let i=first+1;i<out.length;i+=8)out[i]-=drop;
   }
 
   return new Float32Array(out);
@@ -7513,7 +7590,7 @@ class AvatarDraw{
     const key=[look.sex,look.hair,look.skin,look.outfit,hat].join("/");
     if(key!==this.paintKey){this.paintKey=key;this.colors=nsPaint(look,hat);}
     return {
-      mesh:this.mesh(hat?"ns"+nsHatStyle(hat)+":"+look.sex:
+      mesh:this.mesh(hat?"ns"+nsHatStyle(hat)+(f.nsOriginalHat?"npc:":":")+look.sex:
         f.nvCaptain?"nv:"+look.sex:look.sex),
       bones,colors:this.colors,
       torch:f.torch?torchMount(f,ox,oz,bones.subarray(48,64)):null,
@@ -12726,7 +12803,7 @@ function avPreviewFrame(){
 // tidelands-patch: direct-ip-multiplayer-v2-four-player
 // tidelands-patch: carried-torch-glass-ladder-menu-v1 sha256=b707ccf293e535a852cce7dfaf9cbcd65852e62fa25e71aa9907dd7e9764833b
 // tidelands-patch: compass-and-chat-v1 sha256=31c4b93eaca56538e5428260caec9d8a0d3802144e756322362c9907040bdcc1
-const MP_BUILD="tidelands-four-player-compass-chat-audio-v1-coast-v1-merchant-v2",MP_PROTOCOL=3,MP_EMPTY=new Set();
+const MP_BUILD="tidelands-four-player-compass-chat-audio-v1-coast-v1-merchant-v2-cardon-grapes-v1",MP_PROTOCOL=3,MP_EMPTY=new Set();
 const MP_TEXT_MAX=72*1024*1024,MP_PART=16000;
 const MP_KEYS=new Set(["KeyW","KeyA","KeyS","KeyD","KeyC","Space","ShiftLeft","ShiftRight",WP_HELD]);
 const MP_ACTIONS=new Set(["primary","collect","place","water","helm","launch",
@@ -13577,7 +13654,7 @@ const MP={
         hbReadMeta(edit,edit,SAVE_VERSION);
         if(id===B.CHEST){
           mpAssert((edit.placed===true||(edit.placed===false&&edit.base===B.CHEST&&
-            world.gen.version===COAST_GENERATOR))&&
+            isCoastGenerator(world.gen.version)))&&
             (edit.mpChestRev===undefined||saveInt(edit.mpChestRev,0,Number.MAX_SAFE_INTEGER)),
             "Invalid Storage Chest block update.");
           edit.storage=savedChest(edit.storage,SAVE_VERSION);
@@ -13911,7 +13988,7 @@ const MP={
       banner.textContent=this.pending?"Connecting…":this.role==="host"?
         `${this.nickname} · HOST · ${players.length}/${MP_PLAYERS}`+
           (players.length>1?" · "+players.slice(1).map(a=>a.mpName).join(", "):" · waiting for guests"):
-        this.paused?"HOST PAUSED - keep the host tab visible":
+        this.paused?"HOST PAUSED — keep the host tab visible":
         !this.synced?"Synchronizing host world…":
         now-this.lastPacketAt>1500?"Waiting for the host…":
         `${this.nickname} · GUEST · ${this.peers.length}/${MP_PLAYERS}`;
@@ -14722,7 +14799,7 @@ hud=function(now,hit,pose=null){
     <input id="mpAddress" spellcheck="false" placeholder="192.168.1.50:8765">
     <label><input id="mpFresh" type="checkbox" style="width:auto"> Join as a new guest</label>
   </div>
-  <label class="label" for="mpRoom">Session code - optional</label>
+  <label class="label" for="mpRoom">Session code — optional</label>
   <input id="mpRoom" maxlength="48" type="password" autocomplete="off">
   <small id="mpHostInfo">Run tidelands_host.py and open its localhost URL to host this world.
     Up to four players including the host. Guests use the same session code, if set.</small>
@@ -18745,13 +18822,13 @@ function coastPlanTreasure(gen,tower){
 }
 
 function coastTreasure(gen,tower){
-  if(gen.version!==COAST_GENERATOR||!tower)return null;
+  if(!isCoastGenerator(gen.version)||!tower)return null;
   // Cache misses too. The existing bounded tower cache owns these plans.
   if(tower.coastTreasure===undefined)tower.coastTreasure=coastPlanTreasure(gen,tower);
   return tower.coastTreasure;
 }
 function coastTreasureAt(w,x,y,z){
-  if(w.gen.version!==COAST_GENERATOR)return null;
+  if(!isCoastGenerator(w.gen.version))return null;
   const t=coastTreasure(w.gen,w.naval?.at((x+.5)*EDGE,(z+.5)*EDGE));
   return t&&t.x===x&&t.y===y&&t.z===z?t:null;
 }
@@ -22515,32 +22592,60 @@ class PGGravity{
 // tidelands-patch: merchant-provisions-v2
 
 // One occupied build cell per fitting, but no solid cube or fluid wall.
+// Palette slot, centre X/Y/Z, and radii X/Y/Z, in world units.
+// X/Z are relative to the cell centre, Y to its floor. The render
+// mesh and picking boxes use these same dimensions.
+const GRAPE_PARTS=Object.freeze([
+  [7, .000,.047,-.024,.044,.047,.045],
+  [8,-.047,.094,-.052,.052,.051,.052],
+  [9, .033,.103,-.088,.051,.052,.051],
+  [7, .053,.087, .018,.049,.048,.047],
+  [8,-.025,.111, .027,.053,.052,.054],
+  [9,-.088,.170,-.080,.054,.052,.055],
+  [7,-.109,.155, .013,.055,.050,.055],
+  [8,-.029,.165, .091,.055,.055,.054],
+  [9, .073,.157, .056,.057,.055,.055],
+  [7, .106,.168,-.034,.053,.057,.054],
+  [9, .040,.178,-.103,.056,.055,.052],
+  [8, .014,.160,-.014,.058,.055,.059],
+  [9,-.060,.225,-.040,.058,.050,.054],
+  [8, .037,.226, .017,.057,.054,.057],
+  [9,-.045,.218, .061,.052,.050,.053],
+  [10,.017,.277, .008,.012,.050,.011],
+  [11,-.026,.291,-.005,.058,.010,.029],
+  [12,-.060,.294,-.025,.039,.009,.021]
+]);
 const PROVISION_BOXES=Object.freeze({
   [B.HARDTACK]:[[.228,0,.080]],
-  [B.GROG]:[[.118,0,.055],[.052,.038,.170],[.107,.145,.235],[.151,.235,.344]]
+  [B.GROG]:[[.118,0,.055],[.052,.038,.170],[.107,.145,.235],[.151,.235,.344]],
+  [B.GRAPES]:GRAPE_PARTS.map(([,x,y,z,rx,ry,rz])=>[rx,y-ry,y+ry,x,z,rz])
 });
 const PROVISION_PAINT=new Float32Array(AV_COLORS*3);
-["#dbad69","#a56a38","#704322","#a97947","#e4bb73","#913f21","#be9560"]
+["#dbad69","#a56a38","#704322","#a97947","#e4bb73","#913f21","#be9560",
+ "#5d337c","#79439a","#a05db4","#675034","#527434","#7b9c48"]
   .forEach((hex,i)=>PROVISION_PAINT.set(avRGB(hex),3*i));
 const PROVISION_ICON={
   [B.HARDTACK]:["........","..1111..",".100001.",".102201.",
     ".100001.",".102201.","..1111..","........"],
   [B.GROG]:["........",".444444.",".355553.","..3333..",
-    "...33...","...33...","..4444..","........"]
+    "...33...","...33...","..4444..","........"],
+  [B.GRAPES]:["....9...","..999...","..786...",".86786..",
+    ".76876..","..786...","..67....","...6...."]
 };
 function provisionPixels(id){
   const out=new Uint8ClampedArray(TILE*TILE*4),art=PROVISION_ICON[id];
   const ink=[[224,179,110],[161,102,53],[104,61,35],
-    [163,114,66],[226,185,114],[150,65,34]];
+    [163,114,66],[226,185,114],[150,65,34],
+    [91,51,125],[136,77,163],[178,108,198],[115,156,66]];
   for(let y=0;y<TILE;y++)for(let x=0;x<TILE;x++){
     const c=art[y][x];
     if(c!==".")out.set([...ink[+c],255],(x+y*TILE)*4);
   }
   return out;
 }
-function provisionBox(x,y,z,r,lo,hi){
-  const X=(x+.5)*EDGE,Y=y*EDGE,Z=(z+.5)*EDGE;
-  return [[X-r,Y+lo,Z-r],[X+r,Y+hi,Z+r]];
+function provisionBox(x,y,z,rx,lo,hi,dx=0,dz=0,rz=rx){
+  const X=(x+.5)*EDGE+dx,Y=y*EDGE,Z=(z+.5)*EDGE+dz;
+  return [[X-rx,Y+lo,Z-rz],[X+rx,Y+hi,Z+rz]];
 }
 function provisionHit(id,ship,o,d,x,y,z,t,end){
   let best=null;
@@ -22560,11 +22665,16 @@ function provisionShotBoxes(id,x,y,z,ladder){
     [ladderBox(x,y,z,ladder)];
 }
 function provisionOutline(id,x,y,z){
-  const spec=PROVISION_BOXES[id],r=Math.max(...spec.map(a=>a[0]));
-  return {p:[(x+.5)*EDGE-r,y*EDGE,(z+.5)*EDGE-r],
-    size:[2*r,Math.max(...spec.map(a=>a[2])),2*r]};
+  const boxes=provisionShotBoxes(id,x,y,z,null);
+  const p=[0,1,2].map(i=>Math.min(...boxes.map(b=>b[0][i])));
+  const hi=[0,1,2].map(i=>Math.max(...boxes.map(b=>b[1][i])));
+  return {p,size:hi.map((n,i)=>n-p[i])};
 }
 function provisionMesh(id,loft,flat,oval){
+  if(id===B.GRAPES){
+    for(const part of GRAPE_PARTS)oval(0,...part,4,8);
+    return;
+  }
   const strip=(a,b,k,inside=false,top=false)=>{
     for(let i=0;i<a.length;i++){
       const j=(i+1)%a.length,f=inside?-1:1;
@@ -22657,7 +22767,7 @@ const nsHatStyle=id=>id<NS_HAT_BASE+NS_HAT_COLORS?1:2;
 const nsHatIndex=id=>(id-NS_HAT_BASE)%NS_HAT_COLORS;
 const nsHatColor=(id,sex)=>AV_OUTFIT[nsHatIndex(id)][sex==="female"?2:1];
 const nsHatName=id=>(nsHatStyle(id)===1?"Pirate Hat":"Merchant Hat")+
-  " - "+AV_OUTFIT[nsHatIndex(id)][0];
+  " — "+AV_OUTFIT[nsHatIndex(id)][0];
 const nsXZ=v=>[v.x,v.z];
 const nsGap=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 const nsBearing=(a,b)=>Math.atan2(b[0]-a[0],a[1]-b[1]);
@@ -23113,7 +23223,7 @@ function nsPlan(nav,v,origin=null,old=null){
       const berth=nsAt(nsAt(edge,off,w+gap),yaw,station);
       const gate=nsAt(berth,yaw,-run);
       if(!nsRoom(nav,v,berth,yaw,chart,true)||
-         !nsBerthSpace(nav.w,v,berth,yaw)||
+         !nsBerthSpace(w,v,berth,yaw)||
          !nsLeg(nav,v,gate,berth,chart,true)||
          !nsBerthExit(nav,v,berth,yaw,off,chart))continue;
 
@@ -23477,7 +23587,8 @@ function nsMerchantFigure(v){
   const yaw=serving?nsBearing([p[0],p[2]],[(dock[0]+.5)*EDGE,(dock[2]+.5)*EDGE]):gunYaw(v);
   return {id:"ns-merchant:"+m.visit,look:m.look,pose:{
     p:[p[0],p[1]+AV_CENTER,p[2]],yaw,lean:0,gait:0,head:0,
-    stroke:0,swim:0,helm:serving?0:1,hat:NS_HAT_BASE+NS_HAT_COLORS+m.look.outfit
+    stroke:0,swim:0,helm:serving?0:1,nsOriginalHat:true,
+    hat:NS_HAT_BASE+NS_HAT_COLORS+m.look.outfit
   }};
 }
 function nsMerchantRay(s,cam,limit){
@@ -23500,9 +23611,12 @@ function nsLine(s,cam,p,reach){
   return (!block||block.t>=len-EPS)&&
     !ray([cam.x,cam.y,cam.z],aim.f,len,(x,y,z)=>!s.w.col(x,z)?{}:null);
 }
-const NS_PROVISION_PRICES=Object.freeze({[B.HARDTACK]:1,[B.GROG]:2});
-const NS_OFFER_IDS=Object.freeze([B.HARDTACK,B.GROG,
-  ...Array.from({length:NS_HAT_COUNT},(_,i)=>NS_HAT_BASE+i)]);
+const NS_PROVISION_PRICES=Object.freeze({[B.HARDTACK]:1,[B.GROG]:2,[B.GRAPES]:2});
+const NS_OFFER_GROUPS=Object.freeze([
+  ["Provisions",[B.GRAPES,B.HARDTACK,B.GROG]],
+  ...["Pirate Hats","Merchant Hats"].map((label,style)=>[label,
+    Array.from({length:NS_HAT_COLORS},(_,i)=>NS_HAT_BASE+style*NS_HAT_COLORS+i)])
+]);
 const nsOfferOK=id=>isProvision(id)||nsHatOK(id);
 const nsOfferPrice=(m,id)=>isProvision(id)?NS_PROVISION_PRICES[id]:
   nsHatOK(id)?m.prices[id-NS_HAT_BASE]:undefined;
@@ -23582,21 +23696,29 @@ function nsRenderShop(force){
   $("workMain").hidden=$("workHelp").hidden=$("nsInventoryLabel").hidden=workItems.hidden=true;
   $("nsShop").hidden=false;
   $("nsGold").textContent=`Your Gold: ${gold} block${gold===1?"":"s"}`;
-  offers.replaceChildren();
-  for(const id of NS_OFFER_IDS){
-    const price=nsOfferPrice(visit,id),label=itemName(id);
-    const b=workButton(`${label} - ${price} Gold`,"offer"+id,()=>{
-      if(work!==a)return;
-      if(!sim.submitUi({kind:"shop",ref:a.ref,item:id}))
-        $("workMsg").textContent="Wait for the last purchase to finish.";
-    });
-    b.disabled=gold<price||!inv.canAdd(id);
-    const name=document.createElement("span"),cost=document.createElement("small");
-    name.textContent=label;cost.textContent=`${price} Gold`;
-    b.append(workIcon(id),name,cost);offers.append(b);
+  const groups=document.createDocumentFragment();
+  for(const [groupLabel,ids] of NS_OFFER_GROUPS){
+    const group=document.createElement("div");
+    group.className="ns-offer-group";
+    group.setAttribute("role","group");group.setAttribute("aria-label",groupLabel);
+    for(const id of ids){
+      const price=nsOfferPrice(visit,id),label=itemName(id);
+      const b=workButton(`${label} — ${price} Gold`,"offer"+id,()=>{
+        if(work!==a)return;
+        if(!sim.submitUi({kind:"shop",ref:a.ref,item:id}))
+          $("workMsg").textContent="Wait for the last purchase to finish.";
+      });
+      b.disabled=gold<price||!inv.canAdd(id);
+      const name=document.createElement("span"),cost=document.createElement("small");
+      name.textContent=label;cost.textContent=`${price} Gold`;
+      b.append(workIcon(id),name,cost);group.append(b);
+    }
+    groups.append(group);
   }
+  offers.replaceChildren(groups);
   if(focused){
-    const b=[...offers.children].find(q=>q.dataset.workFocus===focused);
+    const b=[...offers.querySelectorAll("[data-work-focus]")]
+      .find(q=>q.dataset.workFocus===focused);
     if(b&&!b.disabled)b.focus({preventScroll:true});
     else $("workClose").focus({preventScroll:true});
   }
@@ -23824,7 +23946,38 @@ function nsDepartureRegression(game,check){
 
 function nsRegression(){
   const check=(ok,text)=>saveOK(ok,"Naval/merchant regression: "+text);
-  const w=new World("merchant-regression"),fluid=new Fluid(w),fleet=new Fleet(w);
+  for(const sex of ["male","female"]){
+    const bare=avMesh(sex);
+    const headTop=(()=>{
+      let top=-Infinity;
+      for(let i=0;i<bare.length;i+=8)if(bare[i+6]===1)top=Math.max(top,bare[i+1]);
+      return top;
+    })();
+    for(const style of [1,2]){
+      const original=avMesh("ns"+style+"npc:"+sex),worn=avMesh("ns"+style+":"+sex);
+      check(worn.length>bare.length&&original.length===worn.length&&
+        bare.every((n,i)=>n===worn[i]&&n===original[i]),"hat fit altered the avatar");
+      let roof=-Infinity;
+      for(let i=bare.length;i<worn.length;i+=8){
+        check(worn[i+6]===1&&worn[i]===original[i]&&worn[i+2]===original[i+2]&&
+          Math.abs(original[i+1]-worn[i+1]-AV_WORN_HAT_DROP[style])<1e-6,
+          "hat offset or head attachment");
+        roof=Math.max(roof,worn[i+1]);
+      }
+      check(roof>headTop+.03,"insufficient hat crown clearance");
+    }
+  }
+  const grapesMesh=avMesh("provision:"+B.GRAPES);
+  check(grapesMesh.length>0,"missing Grapes mesh");
+  for(let i=0;i<grapesMesh.length;i+=8)
+    check(Math.abs(grapesMesh[i])<=HALF&&Math.abs(grapesMesh[i+2])<=HALF&&
+      grapesMesh[i+1]>=-EPS&&grapesMesh[i+1]<=.35,"Grapes outside placement or draw bounds");
+  check(NS_OFFER_GROUPS[0][1].join() === [B.GRAPES,B.HARDTACK,B.GROG].join()&&
+    NS_OFFER_GROUPS[1][1].length===NS_HAT_COLORS&&NS_OFFER_GROUPS[2][1].length===NS_HAT_COLORS&&
+    !saveItemOK(B.GRAPES,19)&&saveItemOK(B.GRAPES,SAVE_VERSION),"offer order or save version");
+
+  // This test fabricates v17/v18 snapshots; those use generator 5.
+  const w=new World("merchant-regression",COAST_GENERATOR),fluid=new Fluid(w),fleet=new Fleet(w);
   const base=52, rock=new Array(LEVELS),wet=new Array(LEVELS);
   for(let y=0;y<voxel(SEA);y++){
     const dst=y<base?rock:wet,idx=y>>4,i=(y&15)*256;
@@ -23889,12 +24042,20 @@ function nsRegression(){
   };
   check(nsShopReach(s,ref),"pre-dawn trade on an inbound ship");
   const hatA=NS_HAT_BASE+NS_HAT_COLORS,hatB=NS_HAT_BASE;
-  s.nsShopRef=ref;s.inv.add(B.GOLD,40);
-  const orders=[hatA,hatB,B.HARDTACK,B.HARDTACK,B.GROG];
+  s.nsShopRef=ref;s.inv.add(B.GOLD,1);
+  check(nsOfferPrice(visit,B.GRAPES)===2&&
+    nsBuyWire({ship:"s1",visit:visit.visit,item:B.GRAPES}),"Grapes offer or guest request");
+  nsBuy(s,{kind:"shop",ref,item:B.GRAPES});
+  check(s.inv.counts.get(B.GOLD)===1&&!s.inv.counts.get(B.GRAPES),
+    "underfunded Grapes purchase changed inventory");
+  s.inv.add(B.GOLD,39);
+  const orders=[hatA,hatB,B.HARDTACK,B.HARDTACK,B.GROG,
+    B.GRAPES,B.GRAPES,B.GRAPES,B.GRAPES];
   for(const item of orders)nsBuy(s,{kind:"shop",ref,item});
   check(nsWorn(s.inv)===hatA&&s.inv.counts.get(B.HARDTACK)===2&&
-    s.inv.counts.get(B.GROG)===1&&s.inv.counts.get(B.GOLD)===
-      40-orders.reduce((n,id)=>n+nsOfferPrice(visit,id),0),"atomic purchases or hat order");
+    s.inv.counts.get(B.GROG)===1&&s.inv.counts.get(B.GRAPES)===4&&
+    s.inv.counts.get(B.GOLD)===40-orders.reduce((n,id)=>n+nsOfferPrice(visit,id),0),
+    "atomic purchases or hat order");
   check(s.inv.take(hatA)&&s.inv.add(hatA)&&nsWorn(s.inv)===hatB,
     "hat order after taking the first hat");
   check(nsPrices(nav,visit.visit+1).every((p,i)=>p>=2&&p<=10&&p!==visit.prices[i]),
@@ -23924,12 +24085,30 @@ function nsRegression(){
 
   const bx=81,by=voxel(SEA),bz=11;
   w.load(section(bx),section(bz));
-  check(w.setBlock(bx,by,bz,B.PLANK,true),"provision launch deck");
+  check(w.setBlock(bx,by,bz,B.PLANK,true)&&w.setBlock(bx+1,by,bz,B.PLANK,true),
+    "provision launch deck");
   s.inv.selected=B.GROG;s.place(bx,by+1,bz);
+  s.inv.selected=B.GRAPES;s.place(bx+1,by+1,bz);
   fleet.launch({x:bx,y:by,z:bz});
   const raft=fleet.ships.find(v=>v!==m);
   check(raft?.id(0,1,0)===B.GROG&&!watertight(B.GROG)&&!cubeBody(B.GROG)&&
     raft.hold.wall[holdIndex(raft.hold,0,1,0)]===0,"launched fitting or hull-wall rule");
+  check(raft.id(1,1,0)===B.GRAPES&&!watertight(B.GRAPES)&&!cubeBody(B.GRAPES)&&
+    raft.hold.wall[holdIndex(raft.hold,1,1,0)]===0,"launched Grapes or hull-wall rule");
+  raft.setYaw(.41);raft.moored=true;
+  const pickGrapes=()=>{
+    const [x,y,z]=raft.world(1.5*EDGE,2*EDGE,HALF);
+    return fleet.trace({x,y:y+.40,z,f:[0,-1,0]},null);
+  };
+  const deckHit=pickGrapes(),aboardCount=s.inv.counts.get(B.GRAPES);
+  check(deckHit?.id===B.GRAPES&&deckHit.ship===raft,"Grapes picking on a turned deck");
+  s.editBoat(deckHit,"collect");
+  check(!raft.id(1,1,0)&&s.inv.counts.get(B.GRAPES)===aboardCount+1,
+    "deck collection did not return one bunch");
+  s.inv.selected=B.GRAPES;
+  s.editBoat({x:1,y:0,z:0,id:B.PLANK,nx:0,ny:1,nz:0,ship:raft},"place");
+  check(pickGrapes()?.id===B.GRAPES&&s.inv.counts.get(B.GRAPES)===aboardCount,
+    "placing Grapes on a moored deck");
   const gx=bx+2,gy=by+1;
   check(w.setBlock(gx,by,bz,B.STONE,true),"biscuit support");
   s.inv.selected=B.HARDTACK;s.place(gx,gy,bz);
@@ -23938,14 +24117,28 @@ function nsRegression(){
     "biscuit used a full-cube selection volume");
   check(w.setWet(gx,gy,bz,8)&&pointWet(w,(gx+.5)*EDGE,gy*EDGE+.2,(bz+.5)*EDGE),
     "biscuit blocked water");
+  const fruit=[bx+6,gy,bz],px=(fruit[0]+.5)*EDGE,pz=(bz+.5)*EDGE;
+  check(w.setBlock(fruit[0],by,bz,B.STONE,true),"Grapes ground support");
+  s.inv.selected=B.GRAPES;s.place(...fruit);
+  const above=dx=>({x:px+dx,y:gy*EDGE+1,z:pz,f:[0,-1,0]});
+  check(s.solidTarget(above(0))?.id===B.GRAPES&&
+    s.solidTarget(above(HALF-.01))?.id===B.STONE&&w.setWet(...fruit,8),
+    "Grapes picking used a full cube or the bunch blocked water");
+
   const chest=[bx+4,by,bz];
   check(w.setBlock(...chest,B.CHEST,true),"provision chest");
-  w.blockEdit(...chest).storage[0]={id:B.GROG,count:1};
+  const storage=w.blockEdit(...chest).storage;
+  storage[0]={id:B.GROG,count:1};
+  check(s.inv.take(B.GRAPES),"Grapes chest fixture inventory debit");
+  storage[1]={id:B.GRAPES,count:1};
   const saved=decodeGame(encodeGame(game).text);
-  check(saved.counts.get(B.HARDTACK)===1&&nsWorn({counts:saved.counts})===hatB&&
-    saved.ships.some(q=>q.cells.get("0,1,0")?.id===B.GROG)&&
-    saved.solids.get(key2(section(chest[0]),section(chest[2])))
-      ?.get(pack(...chest))?.storage[0]?.id===B.GROG&&
+  const stored=saved.solids.get(key2(section(chest[0]),section(chest[2])))
+    ?.get(pack(...chest))?.storage;
+  check(saved.counts.get(B.HARDTACK)===1&&saved.counts.get(B.GRAPES)===1&&
+    nsWorn({counts:saved.counts})===hatB&&
+    saved.ships.some(q=>q.cells.get("0,1,0")?.id===B.GROG&&q.cells.get("1,1,0")?.id===B.GRAPES)&&
+    saved.solids.get(key2(section(fruit[0]),section(fruit[2])))?.get(pack(...fruit))?.id===B.GRAPES&&
+    stored?.[0]?.id===B.GROG&&stored?.[1]?.id===B.GRAPES&&stored[1].count===1&&
     saved.commerce.merchant.prices.join()===visit.prices.join(),"fitting/chest/visit save");
   fleet.drop(raft);
 
@@ -24377,9 +24570,9 @@ function coastRegression(){
   // Same halo/overlap result when four detail columns are generated separately
   // or the vegetation is requested as one distant tile. Include negative axes.
   const forest=new Generator("coast-forest-regression");
-  function plants(pine,version,split){
+  function plants(biome,version,split,r=N){
     forest.version=version;
-    forest.profile=()=>({b:pine?TAIGA:WOOD,g:100,w:0,shelter:false});
+    forest.profile=()=>({b:biome,g:100,w:0,shelter:false});
     forest.poiKeepsClear=()=>false;
     const cells=new Map();
     const take=(a,b,size)=>forest.plants(a,b,(x,y,z,id)=>{
@@ -24387,18 +24580,48 @@ function coastRegression(){
       const k=key3(x,y,z);
       if(!cells.has(k))cells.set(k,id);
     },size);
-    if(split)for(const z of [-16,0])for(const x of [-16,0])take(x,z,16);
-    else take(-16,-16,32);
+    if(split){
+      for(let z=r-N;z>=-r;z-=N)for(let x=r-N;x>=-r;x-=N)take(x,z,N);
+    }else take(-r,-r,2*r);
     return cells;
   }
   const equal=(a,b)=>a.size===b.size&&[...a].every(([k,v])=>b.get(k)===v);
-  for(const pine of [false,true]){
-    const modern=plants(pine,COAST_GENERATOR,false);
-    const previous=plants(pine,PREVIOUS_GENERATOR,false);
-    check(modern.size>0&&equal(modern,plants(pine,COAST_GENERATOR,true))&&
-      !equal(modern,previous)&&equal(previous,plants(pine,LEGACY_GENERATOR,false)),
-      (pine?"pine":"oak")+" geometry, legacy path or seam");
+  for(const b of [WOOD,TAIGA]){
+    const modern=plants(b,COAST_GENERATOR,false);
+    const previous=plants(b,PREVIOUS_GENERATOR,false);
+    check(modern.size>0&&equal(modern,plants(b,COAST_GENERATOR,true))&&
+      equal(modern,plants(b,CARDON_GENERATOR,true))&&
+      !equal(modern,previous)&&equal(previous,plants(b,LEGACY_GENERATOR,false)),
+      (b===TAIGA?"pine":"oak")+" geometry, legacy path or seam");
   }
+  for(const b of [DUNES,BADLANDS]){
+    const r=4*N,old=plants(b,COAST_GENERATOR,false,r);
+    const fresh=plants(b,CARDON_GENERATOR,false,r);
+    check(old.size&&fresh.size&&!equal(old,fresh)&&
+      equal(old,plants(b,PREVIOUS_GENERATOR,true,r))&&
+      equal(old,plants(b,LEGACY_GENERATOR,true,r))&&
+      equal(fresh,plants(b,CARDON_GENERATOR,true,r)),
+      BIOMES[b]+" cactus geometry, legacy path or streaming seam");
+  }
+
+  let branches=false;
+  for(let i=-8;i<=8;i++){
+    const x=15+i,y=100,z=-1-i,root=key3(x,y,z);
+    const shape=new Map();
+    coastCactus(forest,x,y,z,(a,b,c,id)=>{
+      check(id===B.CACTUS&&Math.abs(a-x)<=COAST_CACTUS_MARGIN&&
+        Math.abs(c-z)<=COAST_CACTUS_MARGIN&&b>=y&&b<H,"cactus footprint bound");
+      shape.set(key3(a,b,c),[a,b,c]);
+      branches||=b>=y+6&&(a!==x||c!==z);
+    });
+    const todo=[[x,y,z]],seen=new Set([root]);
+    for(let j=0;j<todo.length;j++)for(const [dx,dy,dz] of ADJ){
+      const [a,b,c]=todo[j],k=key3(a+dx,b+dy,c+dz);
+      if(shape.has(k)&&!seen.has(k)){seen.add(k);todo.push(shape.get(k));}
+    }
+    check(shape.has(root)&&seen.size===shape.size,"disconnected cactus branch");
+  }
+  check(branches,"the cactus sample never produced a mature arm");
 
   const make=seed=>{
     const w=new World(seed),f=new Fluid(w),fleet=new Fleet(w),s=new Simulation(w,f,fleet);
@@ -24425,6 +24648,11 @@ function coastRegression(){
   const {g,t,tower}=fixture,w=g.world,s=g.sim;
   const {x,y,z}=t,cx=section(x),cz=section(z),k=key2(cx,cz),p=pack(x,y,z);
   const earlier=JSON.parse(encodeGame(g).text);
+  check(decodeGame(JSON.stringify(earlier)).generatorVersion===CARDON_GENERATOR,
+    "generator 6 save round trip");
+  const v19={...earlier,version:19,world:{...earlier.world,generatorVersion:COAST_GENERATOR}};
+  check(decodeGame(JSON.stringify(v19)).generatorVersion===COAST_GENERATOR,
+    "v19 coastal save load");
   earlier.version=16;
   for(const version of [LEGACY_GENERATOR,PREVIOUS_GENERATOR]){
     earlier.world.generatorVersion=version;
@@ -24433,7 +24661,7 @@ function coastRegression(){
     check(!coastTreasure(w.gen,tower)&&w.gen.structureColumn(cx,cz)?.get(p)!==B.CHEST,
       "treasure leaked into a legacy world");
   }
-  w.gen.version=COAST_GENERATOR;
+  w.gen.version=GENERATOR_VERSION;
 
   for(const [a,b,c,id] of t.marks){
     w.load(section(a),section(c));
@@ -24485,7 +24713,7 @@ function coastRegression(){
 if(new URLSearchParams(location.search).get("coastTest")==="1"){
   status("Running coastal generation and treasure regressions…");
   setTimeout(()=>{
-    try{status("PASS: trees, seams, legacy saves, checkpoint guard, and Gold. "+
+    try{status("PASS: trees, cactus, seams, legacy saves, checkpoint guard, and Gold. "+
       coastRegression()+".");}
     catch(e){console.error(e);status("FAIL: "+e.message);}
   },0);
