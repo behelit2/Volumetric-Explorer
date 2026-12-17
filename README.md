@@ -143,6 +143,8 @@ Red Sand
 
 Terracotta
 
+Gold (Can only be found in buried treasure chests)
+
 
 # Crafting Recipes
 
