@@ -2645,10 +2645,10 @@ const WC_BIRD_ITEMS=Object.freeze([265,267,268,269]);
 
 const WC_ITEMS=new Map([
   [WC_CAT_ITEM,"Pet Bobcat"],
-  [265,"Pet Parrot — Scarlet"],
-  [267,"Pet Parrot — Blue and Gold"],
-  [268,"Pet Parrot — Green"],
-  [269,"Pet Parrot — Tropical"],
+  [265,"Pet Parrot - Scarlet"],
+  [267,"Pet Parrot - Blue and Gold"],
+  [268,"Pet Parrot - Green"],
+  [269,"Pet Parrot - Tropical"],
   [WC_CRAB_ITEM,"Crab"],
   [WC_GULL_ITEM,"Seagull"]
 ]);
@@ -13911,7 +13911,7 @@ const MP={
       banner.textContent=this.pending?"Connecting…":this.role==="host"?
         `${this.nickname} · HOST · ${players.length}/${MP_PLAYERS}`+
           (players.length>1?" · "+players.slice(1).map(a=>a.mpName).join(", "):" · waiting for guests"):
-        this.paused?"HOST PAUSED — keep the host tab visible":
+        this.paused?"HOST PAUSED - keep the host tab visible":
         !this.synced?"Synchronizing host world…":
         now-this.lastPacketAt>1500?"Waiting for the host…":
         `${this.nickname} · GUEST · ${this.peers.length}/${MP_PLAYERS}`;
@@ -14722,7 +14722,7 @@ hud=function(now,hit,pose=null){
     <input id="mpAddress" spellcheck="false" placeholder="192.168.1.50:8765">
     <label><input id="mpFresh" type="checkbox" style="width:auto"> Join as a new guest</label>
   </div>
-  <label class="label" for="mpRoom">Session code — optional</label>
+  <label class="label" for="mpRoom">Session code - optional</label>
   <input id="mpRoom" maxlength="48" type="password" autocomplete="off">
   <small id="mpHostInfo">Run tidelands_host.py and open its localhost URL to host this world.
     Up to four players including the host. Guests use the same session code, if set.</small>
@@ -22657,7 +22657,7 @@ const nsHatStyle=id=>id<NS_HAT_BASE+NS_HAT_COLORS?1:2;
 const nsHatIndex=id=>(id-NS_HAT_BASE)%NS_HAT_COLORS;
 const nsHatColor=(id,sex)=>AV_OUTFIT[nsHatIndex(id)][sex==="female"?2:1];
 const nsHatName=id=>(nsHatStyle(id)===1?"Pirate Hat":"Merchant Hat")+
-  " — "+AV_OUTFIT[nsHatIndex(id)][0];
+  " - "+AV_OUTFIT[nsHatIndex(id)][0];
 const nsXZ=v=>[v.x,v.z];
 const nsGap=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 const nsBearing=(a,b)=>Math.atan2(b[0]-a[0],a[1]-b[1]);
@@ -23585,7 +23585,7 @@ function nsRenderShop(force){
   offers.replaceChildren();
   for(const id of NS_OFFER_IDS){
     const price=nsOfferPrice(visit,id),label=itemName(id);
-    const b=workButton(`${label} — ${price} Gold`,"offer"+id,()=>{
+    const b=workButton(`${label} - ${price} Gold`,"offer"+id,()=>{
       if(work!==a)return;
       if(!sim.submitUi({kind:"shop",ref:a.ref,item:id}))
         $("workMsg").textContent="Wait for the last purchase to finish.";
