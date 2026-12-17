@@ -191,7 +191,7 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
     <div class="eyebrow">By Matthew Taraschke</div>
     <p class="muted">Start at a coastal timber cabin. Follow the path out toward water, build buoyant watercraft, and take the helm!</p>
     <div class="row play-actions" role="group" aria-label="Play and mouse controls">
-      <button id="play" type="button">Play World</button>
+      <button id="play" type="button" disabled>Checking for a checkpoint…</button>
       <label class="label" for="mouseLook">Mouse look</label>
       <select id="mouseLook">
         <option value="lock">Captured mouse</option>
@@ -215,7 +215,6 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
         <button id="generate" type="submit">Generate New World</button></div>
       </form>
       <div class="row" role="group" aria-label="Saved games">
-        <button id="resumeSave" type="button" hidden>Load Local Checkpoint&hellip;</button>
         <button id="importSave" type="button">Import JSON Save&hellip;</button>
         <button id="exportSave" type="button">Export JSON Save&hellip;</button>
         <input id="saveFile" type="file" accept=".json,application/json" hidden>
@@ -457,7 +456,9 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
 
 const $ = id => document.getElementById(id);
 const canvas = $("scene");
-const DEFAULT_SEED = "Timeline", GENERATOR_VERSION = 4, LEGACY_GENERATOR = 3;
+const DEFAULT_SEED = "Timeline", COAST_GENERATOR=5, GENERATOR_VERSION=COAST_GENERATOR,
+  PREVIOUS_GENERATOR=4, LEGACY_GENERATOR=3;
+// tidelands-patch: continue-trees-coastal-gold-v1 sha256=b81529a074925bfb5b2adf587ff7f828b4e4d03bf14481ad3b11c0a1b4fa3f8e
 // tidelands-patch: grounded-pets-water-pump-v1 sha256=58001d440b89c7028d24b2e33df9d145a5c8640990bee80f18b2a78c9d648454
 // tidelands-patch: four-sided-fire-beds-landmarks-stacks-v1 a081a98b5719cf84e8b1708ef70e85051402c45be266885bcef4c4dd52d1a651
 // tidelands-patch: shadows-step-pump-controls-v1 sha256=940c3038fc2adcce62aac836e7d3956484b1ba2413f8c063130a8201d2a304d2
@@ -524,7 +525,7 @@ const B = Object.freeze({
   AIR:0,GRASS:1,DIRT:2,STONE:3,SAND:4,SANDSTONE:5,CLAY:6,GRAVEL:7,
   SNOW:8,BASALT:9,COAL:10,COPPER:11,IRON:12,MAGNETITE:13,OAK:14,
   PLANK:15,LEAF:16,PINE:17,PINE_PLANK:18,NEEDLE:19,CACTUS:20,
-  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29,SMALL_CANNON:30,LARGE_CANNON:31,COPPER_LANTERN:32,GLASS:33,RED_GLASS:34,LADDER:35,DOCK_PLANKS:36,LIGHTHOUSE:37,DOOR:38
+  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29,SMALL_CANNON:30,LARGE_CANNON:31,COPPER_LANTERN:32,GLASS:33,RED_GLASS:34,LADDER:35,DOCK_PLANKS:36,LIGHTHOUSE:37,DOOR:38,GOLD:39
 });
 // Raw logs, milled wood, cabin timber, and helm hardware.
 const HULL_DENSITY = Object.freeze({
@@ -816,6 +817,27 @@ const hbLensTile=tile([105,78,53],(x,y)=>{
 material(B.DOCK_PLANKS,"Dock Planks",hbDockTile);
 material(B.LIGHTHOUSE,"Lighthouse Light",hbLensTile,lanternTop,lanternBase);
 material(B.DOOR,"Door Block",hbDoorTile);
+
+// New tile layers go at the end: tile() seeds its grain by layer number.
+const coastGoldInk=[
+  [86,46,14],[126,73,19],[171,107,27],[215,145,42],
+  [242,185,65],[255,222,119],[255,245,181]
+];
+const coastGoldArt=rows=>tile(coastGoldInk[4],(x,y)=>
+  coastGoldInk[rows[7-y].charCodeAt(x)-48]);
+const coastGoldSide=coastGoldArt([
+  "15555541","56555432","54335321","54543221",
+  "53432221","53333321","32222210","01111100"
+]);
+const coastGoldTop=coastGoldArt([
+  "15555541","54555531","54311321","54165121",
+  "54145121","54311321","53332221","11111110"
+]);
+const coastGoldBase=coastGoldArt([
+  "01111110","12333321","12322321","12322321",
+  "12322321","12322321","12333321","01111110"
+]);
+material(B.GOLD,"Gold",coastGoldSide,coastGoldTop,coastGoldBase);
 
 if(tiles.length>256)throw new Error("The voxel texture palette exceeds its byte format.");
 
@@ -1391,12 +1413,12 @@ class Generator {
     const site=this.poiNear((cx+.5)*SUB,(cz+.5)*SUB,SUB);
     return site?.stamps.get(k)??null;
   }
-  poiKeepsClear(x,z){
-    const site=this.poiNear((x+.5)*EDGE,(z+.5)*EDGE,3);
+  poiKeepsClear(x,z,margin=6){
+    const site=this.poiNear((x+.5)*EDGE,(z+.5)*EDGE,margin*EDGE);
     if(!site||site.kind===0)return false;
     const [u,v]=orient(x-site.x,z-site.z,(4-site.r)&3),spec=POI_SPECS[site.kind];
     // The margin also keeps foliage from neighboring trunks out of roofs.
-    return Math.abs(u)<=spec.x+6&&Math.abs(v)<=spec.z+6;
+    return Math.abs(u)<=spec.x+margin&&Math.abs(v)<=spec.z+margin;
   }
   column(cx,cz) {
     const x0=cx*N,z0=cz*N,s=this.s;
@@ -1467,15 +1489,20 @@ class Generator {
     return col;
   }
   plants(x0,z0,put,size=N) {
-    const s=this.s, spacing=14, margin=6;
+    const modern=this.version===COAST_GENERATOR;
+    const s=this.s, spacing=14, margin=modern?COAST_TREE_MARGIN:6;
+    const crowns=modern?[]:null;
     for(let az=Math.floor((z0-margin)/spacing);az<=Math.floor((z0+size-1+margin)/spacing);az++)
     for(let ax=Math.floor((x0-margin)/spacing);ax<=Math.floor((x0+size-1+margin)/spacing);ax++) {
       const h=hash(ax,4,az,s+10001);
       const x=ax*spacing+(h&255)%spacing,z=az*spacing+((h>>>8)&255)%spacing;
+      if(modern&&(x+margin<x0||x-margin>=x0+size||
+         z+margin<z0||z-margin>=z0+size))continue;
       const p=this.profile((x+.5)*EDGE,(z+.5)*EDGE), y=p.g, roll=(h>>>16)&255;
+      const desert=p.b===DUNES||p.b===BADLANDS;
       if(p.shelter||p.w||p.b===BEACH||p.b===RIVER||
-         noise2(x/46,z/46,s+4001)>.78||this.poiKeepsClear(x,z)) continue;
-      if(p.b===DUNES||p.b===BADLANDS) {
+         noise2(x/46,z/46,s+4001)>.78||this.poiKeepsClear(x,z,desert?6:margin)) continue;
+      if(desert) {
         if(roll<64) for(let j=0;j<4+(h>>>29)%5;j++) for(let v=0;v<2;v++)
           for(let u=0;u<2;u++) put(x+u,y+j,z+v,B.CACTUS);
         continue;
@@ -1483,6 +1510,7 @@ class Generator {
       const pine=p.b===TAIGA||p.b===ALPINE;
       const chance=p.b===WOOD?194:p.b===TAIGA?177:p.b===ALPINE?73:41;
       if(roll>=chance) continue;
+      if(modern){coastTree(this,pine,x,y,z,put,crowns);continue;}
       const trunk=(pine?12:8)+2*((h>>>29)&1);
       for(let j=-1;j<trunk;j++) for(let v=0;v<2;v++) for(let u=0;u<2;u++)
         put(x+u,y+j,z+v,pine?B.PINE:B.OAK);
@@ -1493,6 +1521,121 @@ class Generator {
           if(Math.abs(dx)+Math.abs(dz)>r&&hash(x+dx,y+j,z+dz,s)&3===0) continue;
           put(x+dx,y+trunk-1+j,z+dz,pine?B.NEEDLE:B.LEAF);
         }
+      }
+    }
+    if(crowns)coastFoliage(crowns,x0,z0,size,put);
+  }
+}
+
+// All dimensions here are half-unit cells. The largest crown can reach
+// 2 (stem lean) + 5 (limb) + 4 (foliage) cells from the anchor.
+const COAST_TREE_MARGIN=11;
+const COAST_DIRS=[[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1],[1,-1]];
+
+function coastWoodPath(a,b,id,put){
+  let [x,y,z]=a;
+  const n=Math.max(1,...b.map((v,i)=>Math.abs(v-a[i])));
+  put(x,y,z,id);
+  for(let j=1;j<=n;j++){
+    const [X,Y,Z]=a.map((v,i)=>Math.round(lerp(v,b[i],j/n)));
+    // One axis at a time: a diagonal branch is still face-connected.
+    if(Y!==y){y=Y;put(x,y,z,id);}
+    if(X!==x){x=X;put(x,y,z,id);}
+    if(Z!==z){z=Z;put(x,y,z,id);}
+  }
+}
+
+function coastTree(gen,pine,x,y,z,put,crowns){
+  const salt=hash(x,5309,z,gen.s^0x73e29ad1);
+  const pick=(i,n)=>hash(x,i,z,salt)%n;
+  const h=pine?17+pick(1,7):11+pick(1,7);
+  const log=pine?B.PINE:B.OAK,leaf=pine?B.NEEDLE:B.LEAF;
+  const spin=pick(2,8),foot=2*pick(3,4);
+  const [ux,uz]=COAST_DIRS[foot],[vx,vz]=COAST_DIRS[(foot+2)&7];
+  const [lx,lz]=COAST_DIRS[2*pick(4,4)],spine=[];
+  const again=pine?pick(5,3)===0:pick(5,4)!==0;
+  const bend=Math.floor(h*(pine ? .57 : .46));
+  const thick=3+pick(6,3),pineFoot=pine&&pick(7,3)===0;
+  const tuft=(p,rx,ry,rz,i)=>crowns.push(
+    [p[0],p[1],p[2],rx,ry,rz,leaf,hash(x,i,z,salt)]
+  );
+  let sx=x,sz=z;
+  for(let j=0;j<h;j++){
+    if(j===bend||(again&&j===Math.floor(h*.79))){
+      put(sx,y+j,sz,log);sx+=lx;sz+=lz;
+    }
+    const p=[sx,y+j,sz];spine.push(p);put(...p,log);
+    if(!pine&&j<thick){
+      put(x+ux,y+j,z+uz,log);
+      if(j<2){
+        put(x+vx,y+j,z+vz,log);
+        put(x+ux+vx,y+j,z+uz+vz,log);
+      }
+    }else if(pineFoot&&j<2)put(x+ux,y+j,z+uz,log);
+  }
+
+  if(!pine){
+    for(let d=0;d<8;d+=2){
+      if(pick(10+d,5)===0)continue;
+      const [dx,dz]=COAST_DIRS[d],reach=2+pick(20+d,2);
+      const a=x+dx*reach,b=z+dz*reach;
+      const p=gen.profile((a+.5)*EDGE,(b+.5)*EDGE);
+      if(!p.w&&Math.abs(p.g-y)<=1)
+        coastWoodPath([x,y+1,z],[a,p.g,b],log,put);
+    }
+    const limbs=3+pick(31,2);
+    for(let j=0;j<limbs;j++){
+      const dir=(spin+Math.floor(8*j/limbs)+pick(40+j,2))&7;
+      const [dx,dz]=COAST_DIRS[dir];
+      const reach=Math.min(dx&&dz?4:5,3+pick(50+j,3));
+      const a=spine[h-6+pick(60+j,4)];
+      const b=[a[0]+dx*reach,a[1]+1+pick(70+j,3),a[2]+dz*reach];
+      coastWoodPath(a,b,log,put);
+      tuft(b,2.8+.4*pick(80+j,4),1.75+.25*pick(90+j,4),
+        2.8+.4*pick(100+j,4),110+j);
+    }
+    const top=spine[h-1];
+    tuft([top[0],top[1]+1,top[2]],3.15,2.45,3.25,120);
+  }else{
+    // Island-pine form: offset whorls, visible trunk between tiers, and
+    // longer lower limbs with lighter, smaller tufts near the leader.
+    const tiers=4+pick(31,2);
+    for(let j=0;j<tiers;j++){
+      const a=spine[6+Math.floor(j*(h-8)/(tiers-1))];
+      const limbs=j<2?3:2;
+      const reach=Math.max(1,5-j-pick(40+j,2));
+      tuft(a,1.55,1.3,1.55,50+j);
+      for(let k=0;k<limbs;k++){
+        const i=3*j+k,dir=(spin+3*j+Math.floor(8*k/limbs)+pick(60+i,2))&7;
+        const [dx,dz]=COAST_DIRS[dir];
+        const length=Math.max(1,Math.min(dx&&dz?4:5,reach-pick(80+i,2)));
+        const rise=j<2?pick(100+i,3)-1:pick(100+i,2);
+        const b=[a[0]+dx*length,a[1]+rise,a[2]+dz*length];
+        coastWoodPath(a,b,log,put);
+        tuft(b,dx&&j<2?2.1:1.4,1.25,dz&&j<2?2.1:1.4,120+i);
+      }
+    }
+    const top=spine[h-1];
+    tuft([top[0],top[1]+1,top[2]],1.4,2.15,1.4,150);
+  }
+}
+
+function coastFoliage(crowns,x0,z0,size,put){
+  // All skeletons are emitted first, so an overlapping crown cannot turn
+  // a neighboring trunk into a column of leaves.
+  for(const [cx,cy,cz,rx,ry,rz,id,salt] of crowns){
+    const X=Math.ceil(rx),Y=Math.ceil(ry),Z=Math.ceil(rz);
+    const ax=1/(rx*rx),ay=1/(ry*ry),az=1/(rz*rz);
+    for(let z=Math.max(z0,cz-Z);z<=Math.min(z0+size-1,cz+Z);z++)
+    for(let x=Math.max(x0,cx-X);x<=Math.min(x0+size-1,cx+X);x++){
+      const dx=x-cx,dz=z-cz,base=dx*dx*ax+dz*dz*az;
+      if(base>1)continue;
+      for(let dy=-Y;dy<=Y;dy++){
+        const q=base+dy*dy*ay;
+        const inward=Math.max((2*Math.abs(dx)-1)*ax,
+          (2*Math.abs(dy)-1)*ay,(2*Math.abs(dz)-1)*az,0);
+        if(q<=.83||(q<=1&&q-inward<=.83&&hash(x,cy+dy,z,salt)%5!==0))
+          put(x,cy+dy,z,id);
       }
     }
   }
@@ -3021,7 +3164,7 @@ Simulation.prototype.edit=function(action) {
     if(hit.ship) return this.editBoat(hit,"collect");
     if(isCannon(hit.id))return gunCollect(this,null,hit.x,hit.y,hit.z);
     if(hit.id===B.BED) return this.collectBed(hit);
-    if(hit.id===B.CHEST&&w.blockEdit(hit.x,hit.y,hit.z)?.storage?.some(Boolean))
+    if(hit.id===B.CHEST&&coastChestHasGoods(w,hit.x,hit.y,hit.z))
       return this.say("Empty the chest before collecting it.");
     if(backedLadders(w,hit.x,hit.y,hit.z).length)
       return this.say("Collect the attached ladder before taking its backing block.");
@@ -5432,7 +5575,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=16;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=17;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -5451,7 +5594,7 @@ function chargeSave(budget,n) {
 }
 
 function saveMaterialMax(version){
-  return version<3?B.HELM:version<6?B.BED:version<7?GUN:version<9?B.COPPER_LANTERN:version<16?B.LADDER:B.DOOR;
+  return version<3?B.HELM:version<6?B.BED:version<7?GUN:version<9?B.COPPER_LANTERN:version<16?B.LADDER:version<17?B.DOOR:B.GOLD;
 }
 function saveItemOK(id,version){
   if(!isItem(id))return false;
@@ -5656,11 +5799,12 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
-    (a.version>=4&&w.generatorVersion===GENERATOR_VERSION)),
+    (a.version>=4&&w.generatorVersion===PREVIOUS_GENERATOR)||
+    (a.version>=17&&w.generatorVersion===COAST_GENERATOR)),
     "This save uses an incompatible terrain generator or block size.");
   saveOK(typeof w.seed==="string"&&w.seed.length>0&&w.seed.length<=64&&
     saveNum(w.clock,0,Number.MAX_SAFE_INTEGER),"Invalid seed or world clock.");
@@ -5695,7 +5839,8 @@ function decodeGame(text) {
       (e.id!==B.COPPER_LANTERN||e.placed),"Invalid lantern edit provenance.");
     gunSetSavedPart(edit,e,a.version);
     if(e.id===B.CHEST){
-      saveOK(e.placed,"A chest must be a placed block.");
+      saveOK(e.placed||(a.version>=17&&w.generatorVersion===COAST_GENERATOR&&
+        e.base===B.CHEST),"Invalid Storage Chest provenance.");
       edit.storage=savedChest(e.storage,a.version);chargeSave(budget,CHEST_SLOTS);
     }else saveOK(e.storage===undefined,"Storage can only belong to a chest.");
     if(e.id===B.BED)saveOK(e.placed,"A bed must be a placed block.");
@@ -6284,6 +6429,7 @@ Simulation.prototype.useFixture=function(hit){
   if(hit.id===B.CHEST){
     if(hit.ship&&!hit.ship.moored)return this.say("Moor the boat with L to open its chest.");
     const ref={x:hit.x,y:hit.y,z:hit.z,ship:hit.ship||null};
+    if(!ref.ship)coastRegisterChest(this.w,ref.x,ref.y,ref.z);
     const slots=this.resolveChest(ref);
     if(!slots)return this.say("That chest is out of reach.");
     ref.slots=slots;
@@ -11546,6 +11692,7 @@ let running=false,busy=false,mode="menu",drag=null,acc=0,last=0,readAt=0,wheelAt
 let invShown=-1,noticeShown=-1,noticeUntil=0;
 const CHECKPOINT_MS=30_000;
 let localDB=null,localReady=false,head=null,savingLocal=false,saveAgain=false;
+let coastFrameStarted=false;
 
 const SHADOW_PREF="pirate-tidelands-cast-shadows-v1";
 let shadowsOn=true;
@@ -11588,22 +11735,29 @@ $("mouseLook").onchange=()=>{
   $("lookNote").textContent="";
 };
 function playLabel(){
-  const text=MP.role?"Return to Multiplayer":session?.played?"Return to Game":
-    session?.restored?"Play Loaded World":"Play World";
+  const text=MP.role?"Return to Multiplayer":
+    session?.played?"Return to Game":
+    session?.entry==="checkpoint"||(!session&&head)?"Continue":
+    session?.entry==="new"?"Play New World":
+    session?.restored?"Play Loaded World":
+    busy&&!session?"Checking for a checkpoint…":"Play World";
   if($("play").textContent!==text)$("play").textContent=text;
 }
+
 function enterOnlinePlay(){
   // A socket callback cannot initiate pointer lock: it needs a fresh click.
   setMode("drag");
   $("recapture").hidden=$("mouseLook").value!=="lock"||!canvas.requestPointerLock;
 }
-function controls() {
-  $("distance").disabled=busy||!running;
-  shadowToggle.disabled=busy||!running;
-  for(const k of ["play","mouseLook","generate","exportSave","importSave","resumeSave","avOpen"])
-    $(k).disabled=busy||!running;
+function controls(){
+  const unavailable=busy||!running;
+  $("distance").disabled=shadowToggle.disabled=$("mouseLook").disabled=unavailable;
+  for(const id of ["generate","importSave"])$(id).disabled=unavailable||savingLocal;
+  for(const id of ["exportSave","avOpen"])$(id).disabled=unavailable||!session;
+  $("play").disabled=unavailable||!session||(!MP.role&&!!session.mpReplica);
   playLabel();
 }
+
 function setMode(next) {
   if(chatOpen)closeChat(false,false);
   const old=mode;mode=next;keys.clear();drag=null;wheelAt=0;
@@ -11636,7 +11790,7 @@ function buildSession(seed,saved=null) {
   const g={world:w,fluid:f,fleet:boats,sim:s,stream:st,restored:!!saved,
     settings:{viewDistance:saved?.viewDistance??Number($("distance").value)},
     resumeCurrents:saved?.currents??new Map(),played:false,checkpointAt:Infinity,
-    owner:Date.now().toString(36)+"-"+Math.random().toString(36).slice(2),replaceOwner:undefined};
+    owner:coastLocalToken(),checkpointExpected:undefined,entry:""};
   const priming=saved?.loaded;
   w.onLoad=c=>{
     const k=key2(c.cx,c.cz);
@@ -11726,11 +11880,12 @@ function installSession(g,message) {
   rememberViewPreference(g.settings.viewDistance);
   status(message);
   hud(performance.now(),null);
+  if(running&&!coastFrameStarted){coastFrameStarted=true;requestAnimationFrame(frame);}
 }
-function reset(text,replaceOwner=undefined) {
+function reset(text,expected=null,explicit=false) {
   const seed=String(text).trim().slice(0,64)||DEFAULT_SEED;
   const g=buildSession(seed);
-  g.replaceOwner=replaceOwner;
+  g.checkpointExpected=expected;g.entry=explicit?"new":"";
   installSession(g,renderer.shadowOK?
     "Cabin ready. Six helms on the bench inside; follow the path out toward the water.":
     "Cabin ready. Shadow mapping is unavailable on this GPU; direct lighting is active.");
@@ -11754,41 +11909,55 @@ function confirmReplacement(action,replaceCheckpoint) {
 
 // The slot is optional. The JSON download/upload path does not depend on IndexedDB.
 const ownerOf=row=>typeof row?.owner==="string"?row.owner:null;
-function rememberLocal(row,message="") {
-  head=row?{owner:ownerOf(row),seed:typeof row.seed==="string"?row.seed:"unknown world"}:null;
-  const button=$("resumeSave");
-  button.hidden=!head;button.title=head?`Local checkpoint: ${head.seed}`:"";
-  checkpointNote(message||(head?
-    `Local checkpoint: ${head.seed}. The startup world won't overwrite it.`:
+const coastLocalToken=()=>Date.now().toString(36)+"-"+Math.random().toString(36).slice(2);
+
+// No database/schema change. New rows have a per-write revision; old rows
+// fall back to their timestamp and exact JSON, not just their owner token.
+function coastLocalKey(row){
+  if(row===null)return null;
+  const revision=typeof row?.revision==="string"?row.revision:null;
+  return {owner:ownerOf(row),revision,at:Number.isFinite(row?.at)?row.at:null,
+    oldJSON:revision===null&&typeof row?.json==="string"?row.json:null};
+}
+function coastLocalMatches(a,b){
+  return a===null||b===null?a===b:!!a&&!!b&&
+    a.owner===b.owner&&a.revision===b.revision&&a.at===b.at&&a.oldJSON===b.oldJSON;
+}
+function coastCheckpointText(){
+  if(!head)return "";
+  const d=head.key.at===null?null:new Date(head.key.at);
+  return `Local checkpoint: ${head.seed}`+
+    (d&&Number.isFinite(d.getTime())?" · "+d.toLocaleString():"");
+}
+function rememberLocal(row,message=""){
+  head=row===null?null:{key:coastLocalKey(row),
+    seed:typeof row?.seed==="string"?row.seed:"unknown world"};
+  checkpointNote(message||(head?coastCheckpointText()+".":
     "Local checkpoints are saved on pause and about every 30 seconds of play."));
+  playLabel();
 }
 
-function openLocal() {
+function openLocal(){
   return new Promise((resolve,reject)=>{
     const req=window.indexedDB.open("pirate-tidelands-checkpoint",1);
     let blocked=false;
     req.onupgradeneeded=()=>req.result.createObjectStore("saves");
     req.onblocked=()=>{blocked=true;reject(new Error("Local save storage is busy."));};
     req.onerror=()=>reject(req.error||new Error("Local save storage could not be opened."));
-    req.onsuccess=()=>{
-      if(blocked) req.result.close(); else resolve(req.result);
-    };
+    req.onsuccess=()=>{if(blocked)req.result.close();else resolve(req.result);};
   });
 }
 
-// Read and conditionally replace in a single transaction. An unconfirmed
-// session cannot silently overwrite a checkpoint created in another tab.
-function localSlot(write=null,replaceOwner=undefined) {
+function localSlot(write=null,expected=undefined){
   return new Promise((resolve,reject)=>{
     const tx=localDB.transaction("saves",write?"readwrite":"readonly");
     const store=tx.objectStore("saves"),get=store.get("latest");
     let result=null;
     get.onsuccess=()=>{
       result=get.result??null;
-      const owner=ownerOf(result);
-      if(write&&(!result||owner===write.owner||(replaceOwner!==undefined&&owner===replaceOwner))) {
-        try {store.put(write,"latest");result=write;}
-        catch(e) {reject(e);tx.abort();}
+      if(write&&coastLocalMatches(coastLocalKey(result),expected)){
+        try{store.put(write,"latest");result=write;}
+        catch(e){reject(e);tx.abort();}
       }
     };
     tx.oncomplete=()=>resolve(result);
@@ -11796,103 +11965,105 @@ function localSlot(write=null,replaceOwner=undefined) {
   });
 }
 
-async function initLocal() {
-  try {
+async function initLocal(){
+  try{
     localDB=await openLocal();
     const row=await localSlot();
     localReady=true;rememberLocal(row);
-    if(mode==="menu") void saveLocal();
-  } catch(e) {
+    return row;
+  }catch(e){
     localDB?.close();localDB=null;localReady=false;
     checkpointNote("Local save storage is unavailable here. Export and import JSON files instead.");
+    return null;
   }
 }
 
-async function saveLocal() {
+async function saveLocal(){
   const g=session;
-  if(!running||busy||!g?.played||!localReady) return;
-  if(head&&head.owner!==g.owner&&head.owner!==g.replaceOwner) return;
-  if(savingLocal) {saveAgain=true;return;}
+  if(!running||busy||!g?.played||!localReady)return;
+  if(savingLocal){saveAgain=true;return;}
+  if(!coastLocalMatches(head?.key??null,g.checkpointExpected))return;
   savingLocal=true;
   g.checkpointAt=performance.now()+CHECKPOINT_MS;
-  try {
+  try{
     const {text}=encodeGame(g);
-    const row={owner:g.owner,seed:g.world.seed,at:Date.now(),json:text};
-    const stored=await localSlot(row,g.replaceOwner);
-    if(stored===row) {
-      g.replaceOwner=undefined;
+    const row={owner:g.owner,revision:coastLocalToken(),seed:g.world.seed,at:Date.now(),json:text};
+    const stored=await localSlot(row,g.checkpointExpected);
+    if(stored===row){
+      g.checkpointExpected=coastLocalKey(row);
       rememberLocal(row,`Local checkpoint saved: ${row.seed}.`);
-    } else {
-      rememberLocal(stored,"The existing local checkpoint was kept. You can still export this session.");
+    }else{
+      const note="The local slot changed in another tab. It was kept; export JSON to keep this session.";
+      rememberLocal(stored,note);
+      if(session===g){
+        if(mode==="menu")status(note);else g.sim.say(note);
+      }
     }
-  } catch(e) {
+  }catch(e){
     checkpointNote(`Local checkpoint not saved: ${e?.message||String(e)} JSON export is still available.`);
-  } finally {
+  }finally{
     savingLocal=false;
-    if(saveAgain) {saveAgain=false;void saveLocal();}
+    if(saveAgain){saveAgain=false;void saveLocal();}
   }
 }
 
-async function loadSave(read,fromLocal=false) {
-  if(!running||busy||mode!=="menu") return;
+async function loadSave(read){
+  if(!running||busy||savingLocal||mode!=="menu")return;
   busy=true;controls();status("Reading save…");
-  try {
+  try{
     const row=await read();
-    if(!running) return;
-    if(fromLocal) saveOK(row&&ownerOf(row)!==null,"No usable local checkpoint was found.");
+    if(!running)return;
     const saved=decodeGame(row.json);
-    if(!confirmReplacement(fromLocal?"Restore the local checkpoint":"Import this save",!fromLocal)) {
-      status("Load canceled. The current session was kept.");
-      return;
+    if(!confirmReplacement("Import this save",true)){
+      status("Import canceled. The current session was kept.");return;
     }
     const g=buildSession(saved.seed,saved);
-    if(fromLocal) {g.owner=row.owner;rememberLocal(row);}
-    else g.replaceOwner=head?.owner;
+    g.checkpointExpected=head?.key??null;
     installSession(g,`Loaded ${saved.seed}. Choose Play Loaded World to enter.`);
-  } catch(e) {
-    if(running) failed("Could not load save",e);
-  } finally {
+  }catch(e){
+    if(running)failed("Could not load save",e);
+  }finally{
     busy=false;controls();
   }
 }
 
 $("exportSave").onclick=()=>{
-  if(!running||busy||mode!=="menu") return;
-  try {
+  if(!running||!session||busy||mode!=="menu")return;
+  try{
     const {blob}=encodeGame(session);
     const seed=world.seed.replace(/[^a-z0-9_-]+/gi,"-").slice(0,48)||"world";
     const stamp=new Date().toISOString().slice(0,19).replace(/[:T]/g,"-");
     const link=document.createElement("a"),url=URL.createObjectURL(blob);
     link.href=url;link.download=`tidelands-${seed}-${stamp}.json`;link.hidden=true;
     document.body.append(link);
-    try {link.click();}
-    finally {link.remove();setTimeout(()=>URL.revokeObjectURL(url),10_000);}
+    try{link.click();}
+    finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),10_000);}
     status("JSON save download requested.");
-  } catch(e) {failed("Could not export save",e);}
+  }catch(e){failed("Could not export save",e);}
 };
 $("importSave").onclick=()=>{
-  if(running&&!busy&&mode==="menu") $("saveFile").click();
+  if(running&&!busy&&!savingLocal&&mode==="menu")$("saveFile").click();
 };
 $("saveFile").onchange=()=>{
   const input=$("saveFile"),file=input.files?.[0];
   input.value="";
-  if(file) void loadSave(async()=>{
+  if(file)void loadSave(async()=>{
     saveOK(file.size<=SAVE_BYTES,"The file exceeds the 32 MiB save limit.");
     return {json:await file.text()};
   });
 };
-$("resumeSave").onclick=()=>{if(localReady) void loadSave(()=>localSlot(),true);};
 
 function lockFailed() {
   if(!playLockPending)return;
   playLockPending=false;
   if(running&&!busy&&mode==="menu"){
     setMouseLook("drag");
-    $("lookNote").textContent="Mouse capture was unavailable. Use the Play button again to enter with click-and-drag.";
+    $("lookNote").textContent="Mouse capture was unavailable. Use the main play button again to enter with click-and-drag.";
   }
 }
 $("play").onclick=()=>{
-  if(!running||busy||mode!=="menu"||MP.pending||(MP.role==="guest"&&!MP.synced))return;
+  if(!running||!session||busy||mode!=="menu"||MP.pending||
+     (!MP.role&&session.mpReplica)||(MP.role==="guest"&&!MP.synced))return;
   if($("mouseLook").value==="drag"){setMode("drag");return;}
   if(playLockPending)return;
   playLockPending=true;
@@ -11901,8 +12072,8 @@ $("play").onclick=()=>{
 };
 $("seedForm").onsubmit=e=>{
   e.preventDefault();
-  if(!running||busy||!confirmReplacement("Generate a fresh session",true)) return;
-  try {reset($("seed").value,head?.owner);}
+  if(!running||busy||savingLocal||!confirmReplacement("Generate a fresh session",true)) return;
+  try {reset($("seed").value,head?.key??null,true);}
   catch(err) {failed("Could not generate the world",err);}
 };
 document.addEventListener("pointerlockchange",()=>{
@@ -12486,7 +12657,7 @@ function avPreviewFrame(){
 // tidelands-patch: direct-ip-multiplayer-v2-four-player
 // tidelands-patch: carried-torch-glass-ladder-menu-v1 sha256=b707ccf293e535a852cce7dfaf9cbcd65852e62fa25e71aa9907dd7e9764833b
 // tidelands-patch: compass-and-chat-v1 sha256=31c4b93eaca56538e5428260caec9d8a0d3802144e756322362c9907040bdcc1
-const MP_BUILD="tidelands-four-player-compass-chat-audio-v1",MP_PROTOCOL=3,MP_EMPTY=new Set();
+const MP_BUILD="tidelands-four-player-compass-chat-audio-v1-coast-v1",MP_PROTOCOL=3,MP_EMPTY=new Set();
 const MP_TEXT_MAX=72*1024*1024,MP_PART=16000;
 const MP_KEYS=new Set(["KeyW","KeyA","KeyS","KeyD","KeyC","Space","ShiftLeft","ShiftRight",WP_HELD]);
 const MP_ACTIONS=new Set(["primary","collect","place","water","helm","launch",
@@ -12847,7 +13018,7 @@ const MP={
     }else throw new Error("Unsupported host message.");
   },
   async connect(role,hello){
-    mpAssert(running&&!busy&&!this.role&&!this.pending,"Already connected or busy.");
+    mpAssert(running&&session&&!busy&&!savingLocal&&!this.role&&!this.pending,"Already connected or busy.");
     this.pending=role;this.hello=hello;this.lastError="";
     controls();$("mpMessage").textContent="Connecting…";
     try{
@@ -13329,6 +13500,13 @@ const MP={
       if(edit){
         mpAssert(saveObject(edit)&&edit.id===id,"Mismatched block edit.");
         hbReadMeta(edit,edit,SAVE_VERSION);
+        if(id===B.CHEST){
+          mpAssert((edit.placed===true||(edit.placed===false&&edit.base===B.CHEST&&
+            world.gen.version===COAST_GENERATOR))&&
+            (edit.mpChestRev===undefined||saveInt(edit.mpChestRev,0,Number.MAX_SAFE_INTEGER)),
+            "Invalid Storage Chest block update.");
+          edit.storage=savedChest(edit.storage,SAVE_VERSION);
+        }
       }else mpAssert(id!==B.DOOR&&id!==B.LIGHTHOUSE&&id!==B.DOCK_PLANKS,
         "Missing harbor block edit.");
       if(edit){
@@ -13439,6 +13617,7 @@ const MP={
     for(const c of b.chests){
       const ref=mpResolveRef(c.ref),record=ref&&mpChestRecord(sim,ref);
       if(record?.id!==B.CHEST)continue;
+      mpAssert(saveInt(c.revision,0,Number.MAX_SAFE_INTEGER),"Invalid chest revision.");
       const storage=savedChest(c.storage,SAVE_VERSION);
       for(let i=0;i<CHEST_SLOTS;i++)record.storage[i]=storage[i];
       record.mpChestRev=c.revision;
@@ -13812,7 +13991,8 @@ const MP={
       const prior=this.prior;
       try{
         const saved=decodeGame(prior.text),g=buildSession(saved.seed,saved);
-        g.owner=prior.owner;g.replaceOwner=prior.replaceOwner;g.played=prior.played;
+        g.owner=prior.owner;g.checkpointExpected=prior.checkpointExpected;
+        g.entry=prior.entry;g.played=prior.played;
         g.checkpointAt=mpNow()+CHECKPOINT_MS;
         installSession(g,message+" Your previous local session was restored.");
       }catch(err){console.error(err);session.played=false;}
@@ -14326,17 +14506,19 @@ avWorldFigures=function(s,localPose){
 /* Adapter integration and controls. */
 const mpSaveLocal=saveLocal;
 saveLocal=async function(){
-  if(MP.role==="guest"||session?.mpReplica)return;
+  if(MP.role==="guest"||MP.pending==="guest"||session?.mpReplica)return;
   return mpSaveLocal();
 };
 const mpControls=controls;
 controls=function(){
   mpControls();
   const online=!!MP.role||!!MP.pending;
-  for(const id of ["generate","importSave","resumeSave"])if(online)$(id).disabled=true;
-  $("seed").disabled=online||busy;
+  for(const id of ["generate","importSave"])if(online)$(id).disabled=true;
+  $("seed").disabled=online||busy||!running;
+  $("mpOpen").disabled=busy||!running||!session;
   if(MP.role==="guest"||session?.mpReplica)$("exportSave").disabled=true;
-  for(const id of ["mpHost","mpJoin"])$(id).disabled=online||busy||!running;
+  for(const id of ["mpHost","mpJoin"])
+    $(id).disabled=online||busy||savingLocal||!running||!session;
   $("mpDisconnect").disabled=!online;
   if(MP.pending||(MP.role==="guest"&&!MP.synced))$("play").disabled=true;
   const dialog=$("mpDialog"),join=dialog.dataset.form==="join";
@@ -14500,10 +14682,12 @@ hud=function(now,hit,pose=null){
       distance:distance(),shoulder:sim.shoulder,fresh:$("mpFresh").checked};
   };
   $("mpHost").onclick=()=>{
+    if(!running||!session||busy||savingLocal||MP.role||MP.pending)return;
     try{void MP.connect("host",details());}
     catch(e){$("mpMessage").textContent=e.message;}
   };
   $("mpJoin").onclick=()=>{
+    if(!running||!session||busy||savingLocal||MP.role||MP.pending)return;
     try{
       const hello=details(),raw=$("mpAddress").value.trim();
       mpAssert(raw,"Enter the host address.");
@@ -14518,8 +14702,7 @@ hud=function(now,hit,pose=null){
         url.hash="tidelandsJoin="+encodeURIComponent(JSON.stringify(hello));
         location.href=url.href;return;
       }
-      MP.prior={text:encodeGame(session).text,owner:session.owner,
-        replaceOwner:session.replaceOwner,played:session.played};
+      MP.prior=coastMakePrior();
       void MP.connect("guest",hello);
     }catch(e){$("mpMessage").textContent=e.message;}
   };
@@ -14574,22 +14757,23 @@ setInterval(()=>{
     if(running)controls();
   }catch(e){MP.stop(e.message);}
 },50);
-setTimeout(()=>{
+function coastMakePrior(){
+  return {text:encodeGame(session).text,owner:session.owner,played:session.played,
+    checkpointExpected:session.checkpointExpected,entry:session.entry};
+}
+function coastAutoJoin(){
+  // A join URL must wait for checkpoint discovery, not race it or replace
+  // the locally staged character with the incoming guest's preferences.
   const a=MP.autoJoin;MP.autoJoin=null;
-  if(!a||!running||!avValid(a.look)||!mpNick(a.name))return;
-  $("mpNick").value=mpNick(a.name);$("mpRoom").value=typeof a.room==="string"?a.room:"";
-  sim.look=avCopy(a.look);
-  if(VIEW_DISTANCES.includes(a.distance))session.settings.viewDistance=a.distance;
-  sim.shoulder=!!a.shoulder;
-  MP.prior={text:encodeGame(session).text,owner:session.owner,
-    replaceOwner:session.replaceOwner,played:session.played};
+  if(!a||!running||!session||!avValid(a.look)||!mpNick(a.name))return;
+  const name=mpNick(a.name),room=typeof a.room==="string"?a.room:"";
+  $("mpNick").value=name;$("mpRoom").value=room;
+  MP.prior=coastMakePrior();
   $("mpDialog").showModal();
-  void MP.connect("guest",{name:mpNick(a.name),room:$("mpRoom").value,
-    look:avCopy(sim.look),distance:distance(),shoulder:sim.shoulder,fresh:!!a.fresh});
-},0);
-
-
-
+  void MP.connect("guest",{name,room,look:avCopy(a.look),
+    distance:VIEW_DISTANCES.includes(a.distance)?a.distance:distance(),
+    shoulder:!!a.shoulder,fresh:!!a.fresh});
+}
 
 // tidelands-patch: naval-encounters-and-pet-bobcats-v1
 
@@ -18412,75 +18596,132 @@ class NVSea{
 // GENERATOR EXTENSIONS
 // ======================================================================
 
-const nvStructureOriginal=
-  Generator.prototype.structureColumn;
+const COAST_TREASURE_TRIES=96;
 
-Generator.prototype.structureColumn=function(cx,cz){
+function coastPlanTreasure(gen,tower){
+  const {rx,rz}=tower,region=gen.region(rx,rz);
+  const ox=region.x+region.dx,oz=region.z+region.dz;
+  const salt=hash(rx,7319,rz,gen.s^0x42e9ab65),start=rnd(rx,8,rz,salt);
+  const dry=p=>p.b===BEACH&&p.top===B.SAND&&!p.w&&!p.shelter;
 
-  const old=nvStructureOriginal.call(
-    this,cx,cz
-  );
+  // Independent shoreline sweep in the accepted tower's region. The tower
+  // geometry, protection state, and naval RNG are not changed.
+  for(let j=0;j<COAST_TREASURE_TRIES;j++){
+    const a=TAU*(start+j*.6180339887498949),dx=Math.cos(a),dz=Math.sin(a);
+    let lo=0,hi=REGION;
+    for(let k=0;k<13;k++){
+      const d=(lo+hi)*.5;
+      if(region.raw(ox+dx*d,oz+dz*d).d>0)lo=d;else hi=d;
+    }
+    const shoreX=ox+dx*lo,shoreZ=oz+dz*lo;
+    const sea=gen.profile(shoreX+dx*10,shoreZ+dz*10);
+    if(sea.b!==OCEAN||!sea.w)continue;
 
-  const naval=this.naval;
+    for(const inset of [2.25,3.5,4.75,6,7.5,9,10.75,12.5,14]){
+      const x=voxel(shoreX-dx*inset),z=voxel(shoreZ-dz*inset);
+      const wx=(x+.5)*EDGE,wz=(z+.5)*EDGE;
+      if(Math.abs(wx)>SAVE_COORD-3||Math.abs(wz)>SAVE_COORD-3||
+         nvRegionIndex(wx)!==rx||nvRegionIndex(wz)!==rz||
+         Math.hypot(wx-tower.wx,wz-tower.wz)<32||
+         Math.hypot(wx-gen.camp.x,wz-gen.camp.z)<24)continue;
+      const center=gen.profile(wx,wz);
+      if(!dry(center))continue;
+      const poi=gen.poiNear(wx,wz,4);
+      if(poi&&Math.hypot(wx-(poi.x+.5)*EDGE,wz-(poi.z+.5)*EDGE)<POI_RADIUS+3)
+        continue;
 
-  if(!naval)return old;
+      let clear=true;
+      for(let cz=section(z-2);cz<=section(z+2);cz++)
+      for(let cx=section(x-2);cx<=section(x+2);cx++)
+        if(gen.naval?.avoid.has(key2(cx,cz)))clear=false;
+      if(!clear)continue;
 
-  const site=naval.at(
-    (cx+.5)*SUB,
-    (cz+.5)*SUB
-  );
+      const marks=[];
+      let low=center.g,high=center.g;
+      footprint:for(let v=-2;v<=2;v++)for(let u=-2;u<=2;u++){
+        const X=x+u,Z=z+v;
+        const p=u||v?gen.profile((X+.5)*EDGE,(Z+.5)*EDGE):center;
+        low=Math.min(low,p.g);high=Math.max(high,p.g);
+        if(!dry(p)||high-low>1){clear=false;break footprint;}
+        if(Math.abs(u)===Math.abs(v))marks.push([X,p.g-1,Z,B.SANDSTONE]);
+      }
+      if(!clear)continue;
 
-  if(!site)return old;
-
-  const tower=site.stamps.get(
-    key2(cx,cz)
-  );
-
-  if(!tower)return old;
-
-  if(!old)return tower;
-
-  // Normally no overlap is possible because of the placement
-  // exclusions. Merge non-overlapping entries in a shared column.
-  const merged=new Map(old);
-
-  for(const [i,id] of tower){
-
-    if(!merged.has(i)){
-      merged.set(i,id);
+      const depth=2+(hash(x,18,z,salt)&1);
+      const y=center.g-1-depth,count=2+(hash(x,47,z,salt)&7);
+      const stamps=new Map();
+      for(const [X,Y,Z,id] of [...marks,[x,y,z,B.CHEST]]){
+        const k=key2(section(X),section(Z));
+        let m=stamps.get(k);
+        if(!m)stamps.set(k,m=new Map());
+        m.set(pack(X,Y,Z),id);
+      }
+      return {x,y,z,count,marks,stamps};
     }
   }
+  return null;
+}
 
+function coastTreasure(gen,tower){
+  if(gen.version!==COAST_GENERATOR||!tower)return null;
+  // Cache misses too. The existing bounded tower cache owns these plans.
+  if(tower.coastTreasure===undefined)tower.coastTreasure=coastPlanTreasure(gen,tower);
+  return tower.coastTreasure;
+}
+function coastTreasureAt(w,x,y,z){
+  if(w.gen.version!==COAST_GENERATOR)return null;
+  const t=coastTreasure(w.gen,w.naval?.at((x+.5)*EDGE,(z+.5)*EDGE));
+  return t&&t.x===x&&t.y===y&&t.z===z?t:null;
+}
+
+function coastChestHasGoods(w,x,y,z){
+  const e=w.blockEdit(x,y,z);
+  // An explicit empty array is authoritative; never re-seed it.
+  return e?!!e.storage?.some(Boolean):!!coastTreasureAt(w,x,y,z);
+}
+function coastRegisterChest(w,x,y,z){
+  if(MP.role==="guest"||w.id(x,y,z)!==B.CHEST||w.blockEdit(x,y,z))return;
+  const t=coastTreasureAt(w,x,y,z);
+  if(!t)return;
+  const k=key2(section(x),section(z)),i=pack(x,y,z);
+  let edits=w.edits.get(k);
+  if(!edits)w.edits.set(k,edits=new Map());
+  const storage=emptyChest();
+  storage[0]={id:B.GOLD,count:t.count};
+  // This is a storage override, not player placement or a same-ID voxel
+  // write. It stays a terrain fixture even after somebody opens it.
+  edits.set(i,{base:B.CHEST,id:B.CHEST,placed:false,storage,mpChestRev:0});
+  // The guest must receive the record before a chest-open event or slot delta.
+  if(MP.role==="host"&&w===world)MP.blocks.set(key3(x,y,z),[x,y,z,B.CHEST]);
+}
+
+function coastMergeStamps(a,b){
+  if(!a)return b??null;
+  if(!b)return a;
+  const merged=new Map(a);
+  for(const [i,id] of b)if(!merged.has(i))merged.set(i,id);
   return merged;
+}
+const nvStructureOriginal=Generator.prototype.structureColumn;
+Generator.prototype.structureColumn=function(cx,cz){
+  const old=nvStructureOriginal.call(this,cx,cz);
+  const t=this.naval?.at((cx+.5)*SUB,(cz+.5)*SUB);
+  if(!t)return old;
+  const k=key2(cx,cz);
+  return coastMergeStamps(coastMergeStamps(old,t.stamps.get(k)),
+    coastTreasure(this,t)?.stamps.get(k));
 };
 
-
-const nvPlantOriginal=
-  Generator.prototype.poiKeepsClear;
-
-Generator.prototype.poiKeepsClear=function(x,z){
-
-  if(nvPlantOriginal.call(this,x,z))
-    return true;
-
-  if(!this.naval)return false;
-
-  const t=this.naval.at(
-    (x+.5)*EDGE,
-    (z+.5)*EDGE
-  );
-
+const nvPlantOriginal=Generator.prototype.poiKeepsClear;
+Generator.prototype.poiKeepsClear=function(x,z,margin=6){
+  if(nvPlantOriginal.call(this,x,z,margin))return true;
+  const t=this.naval?.at((x+.5)*EDGE,(z+.5)*EDGE);
   if(!t)return false;
-
-  const [u,v]=orient(
-    x-t.x,z-t.z,
-    (4-t.r)&3
-  );
-
-  return Math.abs(u)<=16&&
-    Math.abs(v)<=14;
+  const [u,v]=orient(x-t.x,z-t.z,(4-t.r)&3);
+  if(Math.abs(u)<=10+margin&&Math.abs(v)<=8+margin)return true;
+  const site=margin>6?coastTreasure(this,t):null;
+  return !!site&&Math.abs(x-site.x)<=margin+2&&Math.abs(z-site.z)<=margin+2;
 };
-
 
 // ======================================================================
 // WORLD AND INTERACTION PROTECTION
@@ -22232,7 +22473,8 @@ function pgRegression(){
     assert(saved.naval.pirate.tier===tier,"tier lost on save/load");
     if(tier===6){
       const legacy=JSON.parse(wire);
-      legacy.version=14;legacy.naval.version=1;
+      legacy.version=14;legacy.world.generatorVersion=PREVIOUS_GENERATOR;
+      legacy.naval.version=1;
       legacy.wildlife.version=1;legacy.wildlife.timers.length=5;
       delete legacy.gravity;delete legacy.naval.pirate.tier;
       assert(decodeGame(JSON.stringify(legacy)).naval.pirate.tier===6,
@@ -22527,13 +22769,176 @@ if(twTestArg!==null){
   return;
 }
 
-try {
-  renderer=new Renderer(canvas);
-  const seed=new URLSearchParams(location.search).get("seed");
-  reset(seed||DEFAULT_SEED);running=true;controls();requestAnimationFrame(frame);
-  tdAudio.request();
-  void initLocal();
-} catch(e) {fatal(e);}
+function coastRegression(){
+  const check=(ok,what)=>saveOK(ok,"Coast regression: "+what);
+  const key=coastLocalKey({owner:"legacy",at:1,json:"original"});
+  check(coastLocalMatches(coastLocalKey({owner:"legacy",at:1,json:"original"}),key)&&
+    !coastLocalMatches(coastLocalKey({owner:"legacy",at:1,json:"changed"}),key)&&
+    !coastLocalMatches(null,key),"checkpoint compare-and-write guard");
+  check(!isHullPart(B.GOLD)&&!RECIPES.some(([id])=>id===B.GOLD)&&
+    !matchCraft([B.GOLD,0,0,0]),"Gold material or recipe");
+
+  // Same halo/overlap result when four detail columns are generated separately
+  // or the vegetation is requested as one distant tile. Include negative axes.
+  const forest=new Generator("coast-forest-regression");
+  function plants(pine,version,split){
+    forest.version=version;
+    forest.profile=()=>({b:pine?TAIGA:WOOD,g:100,w:0,shelter:false});
+    forest.poiKeepsClear=()=>false;
+    const cells=new Map();
+    const take=(a,b,size)=>forest.plants(a,b,(x,y,z,id)=>{
+      if(x<a||x>=a+size||z<b||z>=b+size||y<100||y>=H)return;
+      const k=key3(x,y,z);
+      if(!cells.has(k))cells.set(k,id);
+    },size);
+    if(split)for(const z of [-16,0])for(const x of [-16,0])take(x,z,16);
+    else take(-16,-16,32);
+    return cells;
+  }
+  const equal=(a,b)=>a.size===b.size&&[...a].every(([k,v])=>b.get(k)===v);
+  for(const pine of [false,true]){
+    const modern=plants(pine,COAST_GENERATOR,false);
+    const previous=plants(pine,PREVIOUS_GENERATOR,false);
+    check(modern.size>0&&equal(modern,plants(pine,COAST_GENERATOR,true))&&
+      !equal(modern,previous)&&equal(previous,plants(pine,LEGACY_GENERATOR,false)),
+      (pine?"pine":"oak")+" geometry, legacy path or seam");
+  }
+
+  const make=seed=>{
+    const w=new World(seed),f=new Fluid(w),fleet=new Fleet(w),s=new Simulation(w,f,fleet);
+    w.mpActors=[s];
+    return {world:w,fluid:f,fleet,sim:s,settings:{viewDistance:64},resumeCurrents:new Map()};
+  };
+  let fixture=null,towers=0,sites=0;
+  for(const seed of ["Timeline","coastal"]){
+    const g=make(seed),gen=g.world.gen,nav=g.sim.naval;
+    for(let z=-1;z<=1;z++)for(let x=-1;x<=1;x++){
+      const tower=nav.region(x,z);
+      if(!tower)continue;
+      towers++;
+      const t=coastTreasure(gen,tower);
+      if(!t)continue;
+      sites++;
+      check(t===coastTreasure(gen,tower)&&t.count>=2&&t.count<=9&&
+        t.marks.length===9&&t.marks.every(([a,,b,id])=>
+          Math.abs(a-t.x)===Math.abs(b-t.z)&&id===B.SANDSTONE),"treasure plan");
+      if(!fixture||t.stamps.size>fixture.t.stamps.size)fixture={g,t,tower};
+    }
+  }
+  check(!!fixture,"no suitable treasure beach in the seed sample");
+  const {g,t,tower}=fixture,w=g.world,s=g.sim;
+  const {x,y,z}=t,cx=section(x),cz=section(z),k=key2(cx,cz),p=pack(x,y,z);
+  const earlier=JSON.parse(encodeGame(g).text);
+  earlier.version=16;
+  for(const version of [LEGACY_GENERATOR,PREVIOUS_GENERATOR]){
+    earlier.world.generatorVersion=version;
+    check(decodeGame(JSON.stringify(earlier)).generatorVersion===version,"legacy save load");
+    w.gen.version=version;
+    check(!coastTreasure(w.gen,tower)&&w.gen.structureColumn(cx,cz)?.get(p)!==B.CHEST,
+      "treasure leaked into a legacy world");
+  }
+  w.gen.version=COAST_GENERATOR;
+
+  for(const [a,b,c,id] of t.marks){
+    w.load(section(a),section(c));
+    check(w.id(a,b,c)===id,"sandstone X did not materialize");
+  }
+  check(w.id(x,y,z)===B.CHEST&&!w.blockEdit(x,y,z)&&
+    coastChestHasGoods(w,x,y,z),"natural chest or lazy storage");
+  const wx=(x+.5)*EDGE,wz=(z+.5)*EDGE,top=w.gen.profile(wx,wz).g-1;
+  s.camera=()=>({x:wx,y:(top+1)*EDGE+1.15,z:wz,f:[0,-1,0]});
+  check(s.solidTarget()?.id===B.SANDSTONE,"chest was not buried under the X");
+  for(let j=top;j>y;j--)check(w.setBlock(x,j,z,B.AIR),"cannot remove the cover");
+  s.edit("collect");
+  check(w.id(x,y,z)===B.CHEST&&!w.blockEdit(x,y,z),"unopened loot could be collected");
+
+  let ref=null;
+  s.onChest=q=>{ref=q;};
+  const open=count=>{
+    ref=null;s.edit("helm");
+    check(!!ref&&s.resolveChest(ref)===ref.slots&&
+      (count?ref.slots[0]?.id===B.GOLD&&ref.slots[0].count===count:
+        ref.slots.every(q=>q===null)),"wrong chest contents");
+  };
+  const take=(n,quantity)=>{
+    s.submitUi({kind:"chest",ref,slot:0,before:ref.slots[0],
+      direction:"take",quantity,n});
+    s.runUi();
+  };
+  const reload=()=>{
+    const saved=decodeGame(encodeGame(g).text);
+    w.edits=saved.solids;w.wetEdits=saved.water;
+    w.cols.clear();w.load(cx,cz);
+    return saved;
+  };
+
+  open(t.count);take(1,"one");
+  check(reload().counts.get(B.GOLD)===1,"Gold inventory save");
+  open(t.count-1);take(t.count-1,"stack");
+  reload();open(0);
+  s.edit("collect");reload();
+  check(w.id(x,y,z)===B.AIR,"removed chest regenerated");
+
+  s.inv.selected=B.CHEST;s.place(x,y,z);open(0);
+  s.inv.selected=B.GOLD;s.place(x,y+1,z);
+  const saved=reload();
+  check(w.id(x,y+1,z)===B.GOLD&&saved.counts.get(B.GOLD)===t.count-1,
+    "placed Gold or inventory failed to round-trip");
+  return `${sites}/${towers} sampled tower regions had a valid treasure beach`;
+}
+if(new URLSearchParams(location.search).get("coastTest")==="1"){
+  status("Running coastal generation and treasure regressions…");
+  setTimeout(()=>{
+    try{status("PASS: trees, seams, legacy saves, checkpoint guard, and Gold. "+
+      coastRegression()+".");}
+    catch(e){console.error(e);status("FAIL: "+e.message);}
+  },0);
+  return;
+}
+
+async function coastBoot(){
+  busy=true;
+  try{
+    renderer=new Renderer(canvas);
+    running=true;controls();
+    status("Checking for a local checkpoint…");
+    const query=new URLSearchParams(location.search).get("seed");
+    const seed=String(query??"").trim().slice(0,64)||DEFAULT_SEED;
+    $("seed").value=seed;
+    const row=await initLocal();
+    if(!running)return;
+    if(row===null){
+      reset(seed);
+      if(!localReady)
+        status("Cabin ready. Browser checkpoints are unavailable; use JSON Import and Export.");
+    }else{
+      let loaded=null;
+      try{
+        saveOK(ownerOf(row)!==null,"Invalid local checkpoint record.");
+        const saved=decodeGame(row.json);
+        loaded=buildSession(saved.seed,saved);
+        loaded.entry="checkpoint";
+        loaded.checkpointExpected=coastLocalKey(row);
+      }catch(e){
+        console.warn("Local checkpoint restore:",e);
+        status(`Could not restore the checkpoint: ${e?.message||String(e)} `+
+          "It was kept. In World & Saves, import a JSON save or generate a new world.");
+        checkpointNote("The unreadable local checkpoint was not changed.");
+      }
+      if(loaded){
+        installSession(loaded,coastCheckpointText()+". Continue to resume.");
+        // A URL seed can prefill the explicit new-world form, not bypass Continue.
+        if(query?.trim())$("seed").value=seed;
+      }
+    }
+    tdAudio.request();
+  }catch(e){fatal(e);}
+  finally{busy=false;controls();}
+  if(running&&session){
+    try{coastAutoJoin();}catch(e){failed("Could not join automatically",e);}
+  }
+}
+void coastBoot();
 })();
 </script>
 </body>
