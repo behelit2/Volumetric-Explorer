@@ -30,7 +30,7 @@ When wandering more than 300 meters from spawn, the possibility of pirate attack
 
 # Shipbuilder’s Engineering Reference
 
-Volumetric Explorer has 18 parts that can travel with a ship: 8 watertight parts and 10 non-watertight fittings.
+Volumetric Explorer has 19 parts that can travel with a ship: 8 watertight parts and 11 non-watertight fittings.
 
 Reading the tables: One voxel is a cube 0.5 world units (u) on a side. Mass is in game units, not kilograms. A fully submerged solid voxel can supply 1 unit of lift; a partly submerged voxel supplies a fraction of that. Float reserve is maximum lift minus installed mass. It is not the lift a part supplies on deck: a fitting above water adds its full mass and supplies no lift. The game does not add weight for passengers, chest contents, or water in the hold, and trapped air does not provide extra lift.
 
@@ -84,6 +84,8 @@ Door Block     Arbitrary  0.56  +0.44  Used for constructing horizontal or verti
 Hardtack       1 x 1 x 1  -     -      Decorative food item.
 
 Grog           1 x 1 x 1  -     -      Decorative food item.
+
+Grapes         1 x 1 x 1  -     -      Decorative food item.
 ```
 
 3. Helm, sails, and deck systems
@@ -216,7 +218,7 @@ Seagull (Can be captured and released)
 
 # NPC Merchant Ships 
 
-The NPC Merchant Ship visits valid working 2x2 Dock Plank docks and sells Pirate and Merchant hats in the following colors: Harbour, Navy, Olive, Walnut, Muted rust, Slate. They also sell Hardtack and Grog. They only accept payment in Gold blocks.
+The NPC Merchant Ship visits valid working 2x2 Dock Plank docks and sells Pirate and Merchant hats in the following colors: Harbour, Navy, Olive, Walnut, Muted rust, Slate. They also sell Hardtack, Grapes, and Grog. They only accept payment in Gold blocks.
 
 # Enemies
 
