@@ -115,6 +115,16 @@ body.chat-open #chatLog{overflow-y:auto;pointer-events:auto}
   clip-path:inset(50%);white-space:nowrap}
 body.work-open #chat,body.chat-open #crosshair,body.chat-open #target{visibility:hidden}
 
+#nsShop { margin:.6rem 0 }
+#nsOffers { display:grid; grid-template-columns:repeat(auto-fit,minmax(168px,1fr)); gap:6px }
+#nsOffers button { display:flex; align-items:center; gap:.45rem; text-align:left }
+#nsOffers button canvas { width:23px; height:23px; flex:none; image-rendering:pixelated }
+#nsOffers button span { flex:1 }
+#nsOffers button small { white-space:nowrap; color:var(--accent) }
+#nsSpeech { position:absolute; z-index:2; transform:translate(-50%,-100%);
+  padding:.26rem .55rem; border-radius:5px; white-space:nowrap;
+  background:#101b21e8; border:1px solid var(--line); color:var(--ink) }
+
 /* Playable pirates: menu-only character editor. */
 #avDialog {
   width:min(740px,calc(100vw - 24px)); max-width:none;
@@ -174,6 +184,7 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
 <div id="hud" hidden>
   <div id="topbar"><div class="chip" id="readout"></div><div class="chip" id="hint"></div></div>
   <div id="crosshair"></div><div id="target"></div>
+  <div id="nsSpeech" role="status" hidden>I surrender!</div>
   <div id="bottom">
     <section id="chat" aria-label="Multiplayer chat" hidden>
       <div id="chatLog" aria-label="Recent chat messages"></div>
@@ -306,6 +317,8 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
               from new pirate encounters. Docks and lighthouse lights stay ashore.</li>
             <li>Look toward the bow when placing the helm. Mount it one block above
               the deck and leave standing room behind it. <kbd>F</kbd> takes or leaves the helm.</li>
+            <li>The Merchant waits offshore. If the captain is out of reach from the pier,
+              swim or pull alongside, release your helm, and climb a side ladder to trade.</li>
             <li>At the helm, <kbd>W</kbd>/<kbd>S</kbd> control thrust and reverse;
               <kbd>A</kbd>/<kbd>D</kbd> steer.</li>
             <li>Place the cannon breech while looking in the direction it should face.
@@ -377,7 +390,7 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
     <div class="workhead"><h2 id="workTitle">Crafting</h2>
       <button id="workClose" type="button">Close</button></div>
     <p id="workInstructions" class="muted"></p>
-    <div class="row">
+    <div id="workMain" class="row">
       <div id="workGrid" role="group" aria-label="Crafting inputs"></div>
       <div id="workActions">
         <div id="workOutput" aria-live="polite"></div>
@@ -397,8 +410,12 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
         </div>
       </div>
     </div>
+    <section id="nsShop" aria-label="Merchant shop" hidden>
+      <p id="nsGold" class="muted"></p>
+      <div id="nsOffers" role="group" aria-label="Provisions and hats for sale"></div>
+    </section>
     <section id="workHelp" hidden></section>
-    <div class="label">Inventory</div>
+    <div id="nsInventoryLabel" class="label">Inventory</div>
     <div id="workItems" role="group" aria-label="Available inventory"></div>
     <output id="workMsg" aria-live="polite"></output>
   </section>
@@ -525,7 +542,7 @@ const B = Object.freeze({
   AIR:0,GRASS:1,DIRT:2,STONE:3,SAND:4,SANDSTONE:5,CLAY:6,GRAVEL:7,
   SNOW:8,BASALT:9,COAL:10,COPPER:11,IRON:12,MAGNETITE:13,OAK:14,
   PLANK:15,LEAF:16,PINE:17,PINE_PLANK:18,NEEDLE:19,CACTUS:20,
-  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29,SMALL_CANNON:30,LARGE_CANNON:31,COPPER_LANTERN:32,GLASS:33,RED_GLASS:34,LADDER:35,DOCK_PLANKS:36,LIGHTHOUSE:37,DOOR:38,GOLD:39
+  MOSS:21,RED_SAND:22,TERRA:23,BEAM:24,HELM:25,SAIL:26,CHEST:27,CAMPFIRE:28,BED:29,SMALL_CANNON:30,LARGE_CANNON:31,COPPER_LANTERN:32,GLASS:33,RED_GLASS:34,LADDER:35,DOCK_PLANKS:36,LIGHTHOUSE:37,DOOR:38,GOLD:39,HARDTACK:40,GROG:41
 });
 // Raw logs, milled wood, cabin timber, and helm hardware.
 const HULL_DENSITY = Object.freeze({
@@ -545,10 +562,13 @@ const HULL_DENSITY = Object.freeze({
   [B.RED_GLASS]: 1.06,
   [B.LADDER]: .10,
   [B.DOOR]: .56,
+  [B.HARDTACK]: .035,
+  [B.GROG]: .055,
 });
 const isHullPart = id => (HULL_DENSITY[id] ?? 0) > 0;
 // Occupancy, physical volume, and opacity are different properties.
-const cubeBody=id=>!!id&&id!==B.LADDER;
+const isProvision=id=>id===B.HARDTACK||id===B.GROG;
+const cubeBody=id=>!!id&&id!==B.LADDER&&!isProvision(id);
 const glassBlock=id=>id===B.GLASS||id===B.RED_GLASS;
 const opaqueCube=id=>cubeBody(id)&&!glassBlock(id)&&id!==B.DOOR;
 const cubeFace=(id,neighbor)=>glassBlock(id)?!cubeBody(neighbor):!opaqueCube(neighbor);
@@ -838,6 +858,8 @@ const coastGoldBase=coastGoldArt([
   "12322321","12322321","12333321","01111110"
 ]);
 material(B.GOLD,"Gold",coastGoldSide,coastGoldTop,coastGoldBase);
+material(B.HARDTACK,"Hardtack",oakEnd);
+material(B.GROG,"Grog",lanternTop);
 
 if(tiles.length>256)throw new Error("The voxel texture palette exceeds its byte format.");
 
@@ -1993,6 +2015,7 @@ function ladderBox(x,y,z,face){
 function pickGridBlock(grid,ship,o,d,x,y,z,t,end){
   const id=grid.id(x,y,z);
   if(!id||(id===B.DOOR&&hbMotionAt(grid,x,y,z)))return null;
+  if(isProvision(id))return provisionHit(id,ship,o,d,x,y,z,t,end);
   if(id!==B.LADDER)return {id,ship};
   const face=fixtureRecord(grid,x,y,z)?.ladder;
   if(!LADDER_FACES.includes(face))return null;
@@ -2029,7 +2052,7 @@ function placementBow(yaw,ship=null) {
 // tidelands-patch: large-hulls-3200-128x64x128-v1
 const MAX_HULL = 3_200;
 const MAX_PLAYER_SHIPS = 12;
-const MAX_SHIPS = MAX_PLAYER_SHIPS + 1;
+const MAX_SHIPS = MAX_PLAYER_SHIPS + 2;
 
 // Maximum occupied dimensions in cells: X, Y, Z.
 // With EDGE=.5, this is a 64 x 32 x 64 world-unit box.
@@ -2059,6 +2082,7 @@ class Ship {
   refresh(preparedHold=null) {
     this.rev++;
     this.list=[...this.cells.values()];
+    this.provisions=this.list.filter(q=>isProvision(q.id));
     this.reloadUntil??=new Float64Array(6);
     this.lamps=this.list.filter(q=>q.id===B.COPPER_LANTERN);
     // Additional helms do not change the bow while the primary remains.
@@ -2143,7 +2167,7 @@ class Fleet {
     if(w.blockEdit(hit.x,hit.y,hit.z)?.twFixed)
       return "Fixed wreckage. Collect and re-place its blocks to build a ship.";
     if(this.ships.length>=MAX_SHIPS||
-       this.ships.filter(v=>!v.nvPirate).length>=MAX_PLAYER_SHIPS)
+       this.ships.filter(v=>!v.nvPirate&&!v.nsMerchant).length>=MAX_PLAYER_SHIPS)
       return "Fleet limit reached. Dismantle a moored raft first.";
     const hbOpenFoot=hbLaunchFoot(w);
     const todo=[[hit.x,hit.y,hit.z]],seen=new Set([key3(hit.x,hit.y,hit.z)]);
@@ -2204,6 +2228,7 @@ class Fleet {
     return "Launched. An unpiloted raft drifts with the current.";
   }
   blocked(v,actors,passengers) {
+    v.nsBlocker=null;
     if(!v.wreck)for(const a of actors){
       const p=a.p,local=passengers.get(a);
       if(local){
@@ -2216,8 +2241,9 @@ class Fleet {
     }
     for(const q of v.shell){
       const [x,y,z]=v.world((q.x+.5)*EDGE,q.y*EDGE,(q.z+.5)*EDGE);
-      if(this.w.square(x,y,z,HALF,EDGE,v.c,v.s)||
-         this.overlap(x,y,z,HALF,EDGE,v.c,v.s,v))return true;
+      if(this.w.square(x,y,z,HALF,EDGE,v.c,v.s))return true;
+      const other=this.overlap(x,y,z,HALF,EDGE,v.c,v.s,v);
+      if(other){v.nsBlocker=other;return true;}
     }
     return false;
   }
@@ -2225,7 +2251,9 @@ class Fleet {
     const actors=mpActors(this.w,sim);
     for(const v of this.ships){
       const pilot=v.wreck?null:actors.find(a=>a.p.driver===v);
-      const npc=!v.wreck&&!!v.nvPirate;
+      const npc=!v.wreck&&!!(v.nvPirate||v.nsMerchant);
+      const service=npc&&!!v.nsMerchant&&nsServiceHeld(v,actors,this.w.clock);
+      if(service)nsStopHorizontal(v);
 
       if(npc&&!v.nvReady)continue;
 
@@ -2282,6 +2310,7 @@ class Fleet {
         if(Math.abs(delta)<1e-7)return false;
         v[axis]=old+delta;
         if(!this.blocked(v,actors,passengers))return false;
+        if(axis!=="y"&&v.nsBlocker)nsNotePin(this.w,v,v.nsBlocker);
         let lo=0,hi=1;
         for(let i=0;i<5;i++){
           const m=(lo+hi)*.5;
@@ -2291,11 +2320,14 @@ class Fleet {
         v[axis]=old+delta*lo;v[vel]=0;
         return true;
       };
-      if(!v.moored){
+      if(!v.moored&&!service&&v.nvPirate?.nsState!=="surrender"){
         move("x","vx");move("z","vz");
         if(Math.abs(v.turn)>1e-5){
           v.setYaw(oldYaw+v.turn*dt);
-          if(this.blocked(v,actors,passengers)){v.setYaw(oldYaw);v.turn=0;}
+          if(this.blocked(v,actors,passengers)){
+            if(v.nsBlocker)nsNotePin(this.w,v,v.nsBlocker);
+            v.setYaw(oldYaw);v.turn=0;
+          }
         }
       }else v.vx=v.vz=v.turn=0;
       const falling=v.vy<0;
@@ -2342,6 +2374,7 @@ class Inventory {
     if(!Number.isSafeInteger(n)||n<=0||(this.counts.get(id)||0)<n) return false;
     this.counts.set(id,this.counts.get(id)-n);
     if(!this.counts.get(id)&&this.selected===id) this.next(1);
+    if(nsHatOK(id)&&!this.counts.get(id))this.counts.delete(id);
     this.rev++;
     return true;
   }
@@ -2459,6 +2492,8 @@ class Simulation {
     if(id===B.LADDER)return this.placeLadder(h);
     if(!isHullPart(id)) return this.say("Select a hull part or ship fitting.");
     const x=h.x+h.nx,y=h.y+h.ny,z=h.z+h.nz, coords=[x,y,z];
+    if(isProvision(id)&&(h.ny!==1||!cubeBody(v.id(x,y-1,z))))
+      return this.say("Set provisions on the top of a solid block.");
     if(v.id(x,y,z)||v.cells.size>=MAX_HULL||
       coords.some((a,i)=>Math.max(a,v.max[i])-Math.min(a,v.min[i])>=HULL_BOX[i]))
       return this.say("No room there, or the hull is at its size limit.");
@@ -2499,13 +2534,15 @@ class Simulation {
     if(!blocks[id]||id===B.AIR||id===B.LADDER)return;
     if(isCannon(id))return gunPlace(this,null,x,y,z);
     if(id===B.BED)return this.placeBed(x,y,z);
+    if(isProvision(id)&&!cubeBody(this.w.id(x,y-1,z)))
+      return this.say("Set provisions on the top of a solid block.");
     const wx=(x+.5)*EDGE,wy=y*EDGE,wz=(z+.5)*EDGE;
     if(y<0||y>=H||this.w.id(x,y,z)||!this.w.col(x,z)||
       this.playerOverlaps(wx,wy,wz)||this.fleet.overlap(wx,wy,wz,HALF,EDGE))
       return this.say("That space is occupied.");
     if(id===B.CAMPFIRE&&(!cubeBody(this.w.id(x,y-1,z))||this.w.wet(x,y,z)))
       return this.say("Place it on dry ground with a solid block underneath.");
-    if(!this.fluid.displace(x,y,z)) return this.say("There’s nowhere for the trapped water to go.");
+    if(!isProvision(id)&&!this.fluid.displace(x,y,z)) return this.say("There’s nowhere for the trapped water to go.");
     const bow=id===B.HELM?placementBow(this.yaw):id===B.DOOR?hbDoorHint(this,null,x,z):null;
     if(this.w.setBlock(x,y,z,id,true,bow)&&this.inv.take(id))tdaEmit(this,TDA_PLACE);
   }
@@ -2544,7 +2581,7 @@ class Simulation {
   step(dt,keys) {
     this.settleStepView(dt);
     const p=this.p;
-    if(!this.rest?.night)this.phase=(this.phase+dt/540)%1;
+    if(!this.rest?.night)nsSetPhase(this,this.phase+dt/540);
     this.w.clock+=dt;
     this.turn((+keys.has("ArrowRight")-+keys.has("ArrowLeft"))*1.65*dt,
               (+keys.has("ArrowUp")-+keys.has("ArrowDown"))*1.35*dt);
@@ -2566,7 +2603,7 @@ class Simulation {
       }
       if(action==="spaceUp"){this.ordnance.release();continue;}
       if(action==="jump") jump=true;
-      else if(action==="time") this.phase=(this.phase+2/24)%1;
+      else if(action==="time") nsSetPhase(this,this.phase+2/24);
       else if(action==="next"){wpResetActor(this);this.inv.next(1);}
       else if(action==="prev"){wpResetActor(this);this.inv.next(-1);}
       else this.edit(action);
@@ -2625,7 +2662,8 @@ function wcShoulder(inv){
 }
 
 const FISH_COLORS=[[255,112,31],[26,210,183],[42,102,244]];
-const ITEM_TYPE_COUNT=blocks.length-1+4+FISH_NAMES.length+WC_ITEMS.size;
+const NS_HAT_BASE=272, NS_HAT_COLORS=6, NS_HAT_COUNT=2*NS_HAT_COLORS;
+const ITEM_TYPE_COUNT=blocks.length-1+4+FISH_NAMES.length+WC_ITEMS.size+NS_HAT_COUNT;
 const VIEW_DISTANCES=Object.freeze([48,64,96,160]);
 const VIEW_PREF="pirate-tidelands-view-distance-v1";
 
@@ -2640,9 +2678,10 @@ function isFishItem(id) {
 function isItem(id) {
   return Number.isSafeInteger(id)&&
     ((id>0&&id<blocks.length)||id===WATER_ITEM||id===TORCH_ITEM||
-      id===COMPASS_ITEM||id===WATER_PUMP_ITEM||isFishItem(id)||WC_ITEMS.has(id));
+      id===COMPASS_ITEM||id===WATER_PUMP_ITEM||isFishItem(id)||WC_ITEMS.has(id)||nsHatOK(id));
 }
 function itemName(id) {
+  if(nsHatOK(id))return nsHatName(id);
   if(WC_ITEMS.has(id))return WC_ITEMS.get(id);
   if(id===COMPASS_ITEM)return "Compass";
   if(id===WATER_PUMP_ITEM)return "Water Pump";
@@ -2655,16 +2694,20 @@ function itemCount(id,n) {
   return (whole?String(whole):"")+fraction||"0";
 }
 const itemIconCache=new Map();
-function itemPixels(id) {
-  if(itemIconCache.has(id)) return itemIconCache.get(id);
+function itemPixels(id,sex="male") {
+  const key=nsHatOK(id)?id+":"+sex:id;
+  if(itemIconCache.has(key)) return itemIconCache.get(key);
   let out;
-  if(id>0&&id<blocks.length) {
+  if(isProvision(id)) {
+    out=provisionPixels(id);
+  } else if(id>0&&id<blocks.length) {
     out=new Uint8ClampedArray(tiles[blocks[id].faces[4]]);
   } else {
     out=new Uint8ClampedArray(TILE*TILE*4);
     for(let y=0;y<TILE;y++) for(let x=0;x<TILE;x++) {
       let rgb=null;
-      if(id===WATER_PUMP_ITEM)rgb=wpPixel(x,y);
+      if(nsHatOK(id))rgb=nsPixel(id,x,y,sex);
+      else if(id===WATER_PUMP_ITEM)rgb=wpPixel(x,y);
       else if(id>=262){
         rgb=wcPixel(id,x,y);
       }else if(id===COMPASS_ITEM) {
@@ -2697,7 +2740,7 @@ function itemPixels(id) {
       }
     }
   }
-  itemIconCache.set(id,out);
+  itemIconCache.set(key,out);
   return out;
 }
 function readViewPreference() {
@@ -3181,6 +3224,7 @@ Simulation.prototype.edit=function(action) {
     return this.say("Collect an item before placing one.");
 
   if(inv.selected===COMPASS_ITEM)return this.say("The Compass is held, not placed. Look down to read it.");
+  if(nsHatOK(inv.selected))return this.say("Hats are worn from inventory, not placed.");
   if(inv.selected===TORCH_ITEM)return this.say("Select the torch to hold it. It cannot be placed.");
   if(inv.selected===B.LADDER){
     if(action==="water")return this.say("Mount ladders on a vertical block face.");
@@ -3198,6 +3242,8 @@ Simulation.prototype.edit=function(action) {
   if(inv.selected===WATER_ITEM) return this.placeWater(cam,solid);
   if(isFishItem(inv.selected)) return this.releaseFish(cam,solid);
   if(WC_ITEMS.has(inv.selected))return this.wild.place(this,solid);
+  if(isProvision(inv.selected)&&(!solid||solid.ny!==1||!cubeBody(solid.id)))
+    return this.say("Set provisions on the top of a solid block.");
 
   if(!solid&&canWaterline) {
     const a=this.wetTarget(cam,REACH);
@@ -3351,7 +3397,7 @@ class Mesher {
     const ao=[0,0,0,0], tops=[0,0,0,0];
     for(let y=0;y<N;y++) for(let z=0;z<N;z++) for(let x=0;x<N;x++) {
       const p=x+1+(z+1)*PZ+(y+1)*PY,id=pad[p];
-      if(id!==B.DOOR&&id&&(mask&1)) {
+      if(id!==B.DOOR&&id&&!isProvision(id)&&(mask&1)) {
         const wx=c.cx*N+x,wy=sy*N+y,wz=c.cz*N+z;
         const edit=(id===B.HELM||id===B.BED||id===B.LADDER||isCannon(id))?world.blockEdit(wx,wy,wz):null;
         const tint=240+hash(wx,wy,wz,911)%16;
@@ -3518,7 +3564,7 @@ class Mesher {
       if(!changed[i]) continue;
       for(let y=0;y<H;y++) {
         const id=at(i,y);
-        if(!id||id===B.DOOR) continue;
+        if(!id||id===B.DOOR||isProvision(id)) continue;
         const edit=(id===B.HELM||id===B.BED||id===B.LADDER||isCannon(id))?world.blockEdit(x0+x,y,z0+z):null;
         const tint=240+hash(x0+x,y,z0+z,911)%16;
         if(id===B.LADDER){ladderQuads(emit,x,y,z,edit?.ladder,tint);continue;}
@@ -3556,7 +3602,7 @@ class Mesher {
     };
     for(const b of v.list){
       const a=b.x-x,j=b.y-y,k=b.z-z;
-      if(b.id===B.DOOR&&!v.twId)continue;
+      if(isProvision(b.id)||(b.id===B.DOOR&&!v.twId))continue;
       if(b.id===B.LADDER){ladderQuads(emit,a,j,k,b.ladder,249);continue;}
       const faces=fixtureFaces(b.id,b);
       for(let f=0;f<6;f++){
@@ -5169,6 +5215,7 @@ class Renderer {
     view(this.v,cam.r,cam.u,cam.f.map(x=>-x),eye);
     perspective(this.p,tan,aspect,.055,Math.hypot(distance+18,H*EDGE)+12);
     mul(this.vp,this.p,this.v);planes(this.fr,this.vp);
+    drawProvisions(this,sim,actors,cam,ox,oz,distance);
 
     const sr=SUN_SHADOW_RADIUS,shadow=castShadows&&this.shadowOK&&sun.shadow>.001;
     if(shadow) {
@@ -5575,7 +5622,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=17;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=19;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -5594,10 +5641,11 @@ function chargeSave(budget,n) {
 }
 
 function saveMaterialMax(version){
-  return version<3?B.HELM:version<6?B.BED:version<7?GUN:version<9?B.COPPER_LANTERN:version<16?B.LADDER:version<17?B.DOOR:B.GOLD;
+  return version<3?B.HELM:version<6?B.BED:version<7?GUN:version<9?B.COPPER_LANTERN:version<16?B.LADDER:version<17?B.DOOR:version<19?B.GOLD:B.GROG;
 }
 function saveItemOK(id,version){
   if(!isItem(id))return false;
+  if(nsHatOK(id))return version>=18;
   if(id===WATER_PUMP_ITEM)return version>=13;
   if(id===WC_GULL_ITEM)return version>=16;
   if(id>=262)return version>=11;
@@ -5690,6 +5738,7 @@ function encodeGame(game) {
     wildlife:s.wild.snapshot(link,budget),
     ordnance:{version:3,balls:s.ordnance.balls.map(b=>b.slice())},
     naval:s.naval.snapshot(budget),
+    commerce:nsSave(s,ids,budget),
     debris:s.debris.snapshot(budget),
     gravity:s.gravity.snapshot(budget),
     world:{...w.editSnapshot(),clock:w.clock},
@@ -5799,7 +5848,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
@@ -5880,14 +5929,15 @@ function decodeGame(text) {
   });
 
   saveOK(Array.isArray(a.ships)&&a.ships.length<=
-    (a.version<14?MAX_PLAYER_SHIPS:MAX_SHIPS),"Invalid fleet size.");
+    (a.version<14?MAX_PLAYER_SHIPS:a.version<18?MAX_PLAYER_SHIPS+1:MAX_SHIPS),"Invalid fleet size.");
   const ships=a.ships.map(v=>readSavedShip(v,a.version,budget));
   enhancements.wildlife=wcReadSave(a,budget,ships);
   enhancements.naval=nvReadSave(a,budget,ships);
   enhancements.debris=twReadSave(a,budget);
   enhancements.gravity=pgReadGravity(a,budget);
-  if(ships.length>MAX_PLAYER_SHIPS)
-    saveOK(!!enhancements.naval?.pirate,"The additional fleet slot is for a pirate encounter.");
+  enhancements.commerce=nsReadSave(a,ships,enhancements.naval,budget);
+  const npcCount=Number(!!enhancements.naval?.pirate)+Number(!!enhancements.commerce?.merchant);
+  saveOK(ships.length-npcCount<=MAX_PLAYER_SHIPS,"Invalid number of player ships.");
   const shipLink=v=>v===null||saveInt(v,0,ships.length-1);
   saveOK([p.x,p.z].every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
     saveNum(p.y,-EDGE,H*EDGE+96)&&saveNum(p.vy,-24,8)&&saveNum(p.yaw,-TAU,TAU)&&
@@ -5909,7 +5959,7 @@ function decodeGame(text) {
   for(const row of inv.counts) {
     saveOK(Array.isArray(row)&&row.length===2,"Invalid inventory entry.");
     const [id,n]=row;
-    saveOK(saveItemOK(id,a.version)&&saveInt(n,0,Number.MAX_SAFE_INTEGER)&&!counts.has(id),
+    saveOK(saveItemOK(id,a.version)&&saveInt(n,0,Number.MAX_SAFE_INTEGER)&&(!nsHatOK(id)||n>0)&&!counts.has(id),
       "Invalid or duplicate inventory entry.");
     counts.set(id,n);
   }
@@ -5942,7 +5992,7 @@ function decodeGame(text) {
 // An exterior head flood is not the terrain Fluid solver. It never clears
 // World.wet under a moving ship. Sills and ownership use only hull topology.
 const BOAT_SPEED=5.6,SAIL_SPEED=BOAT_SPEED*1.5;
-const watertight=id=>isHullPart(id)&&id!==B.SAIL&&id!==B.CHEST&&
+const watertight=id=>isHullPart(id)&&!isProvision(id)&&id!==B.SAIL&&id!==B.CHEST&&
   id!==B.BED&&id!==B.COPPER_LANTERN&&id!==B.LADDER&&!isCannon(id);
 const CHEST_SLOTS=9;
 const emptyChest=()=>Array(CHEST_SLOTS).fill(null);
@@ -6335,7 +6385,10 @@ function exchange(inv,spent,gain){
     if(!isItem(id)||!Number.isSafeInteger(total))return false;
     after.set(id,total);
   }
-  for(const [id,n] of after)inv.counts.set(id,n);
+  for(const [id,n] of after){
+    if(nsHatOK(id)&&!n)inv.counts.delete(id);
+    else inv.counts.set(id,n);
+  }
   if(!(inv.counts.get(inv.selected)>0))
     inv.selected=[...inv.counts].find(([,n])=>n>0)?.[0]??0;
   inv.rev++;
@@ -6465,6 +6518,7 @@ Simulation.prototype.submitUi=function(cmd){
 };
 Simulation.prototype.runUi=function(){
   for(const cmd of this.uiActions.splice(0)){
+    if(cmd.kind==="shop"){nsBuy(this,cmd);continue;}
     if(cmd.kind==="craft"){
       const r=matchCraft(cmd.grid);
       if(!r){this.say("No matching recipe.");continue;}
@@ -6833,7 +6887,7 @@ class FireLights {
 
 // Playable pirates. Coordinates below are WORLD units, not half-unit voxels.
 // In bind pose: +Y is up, -Z is the face, and the soles are at Y=0.
-const AV_CENTER=.87, AV_BONES=6, AV_COLORS=13;
+const AV_CENTER=.87, AV_BONES=6, AV_COLORS=16;
 const PC_BONES=15;
 const AV_PREF="pirate-tidelands-character-v1";
 const AV_HAIR=[
@@ -6901,6 +6955,8 @@ const AV_DRESS_LEG=[[0.16,0.071,0.075],[0.31,0.07,0.07],[0.39,0.065,0.062],[0.44
 const AV_DRESS_SKIRT=[[0.425,0.249,0.19],[0.451,0.246,0.186],[0.485,0.239,0.176],[0.61,0.216,0.156],[0.685,0.198,0.142],[0.72,0.185,0.132],[0.765,0.153,0.108],[0.807,0.148,0.103]];
 
 function avMesh(sex){
+  const hat=/^ns([12]):/.exec(sex);
+  if(hat)sex=sex.slice(hat[0].length);
   const nvHatted=sex.startsWith("nv:");
 
   if(nvHatted)sex=sex.slice(3);
@@ -6961,6 +7017,10 @@ function avMesh(sex){
 
   if(sex===PC_OPEN||sex===PC_CLOSED){
     wcGeometry(WC_CAT,loft,oval,box,true,sex===PC_CLOSED);
+    return new Float32Array(out);
+  }
+  if(sex.startsWith("provision:")){
+    provisionMesh(Number(sex.slice(10)),loft,flat,oval);
     return new Float32Array(out);
   }
   if(sex==="water-pump"){
@@ -7052,8 +7112,11 @@ function avMesh(sex){
     oval(1,1,.081,1.608,-.132,.093,.044,.055);
   }
 
-  if(nvHatted&&!mer){
-    nvTricorn(loft,flat);
+  if(nvHatted&&!mer)nvTricorn(loft,flat);
+  if(hat&&!mer){
+    const paint=fn=>(bone,k,...rest)=>fn(bone,k===9?13:k===8?14:15,...rest);
+    if(hat[1]==="1")nvTricorn(paint(loft),paint(flat));
+    else nsMerchantCap(loft,box);
   }
 
   return new Float32Array(out);
@@ -7106,6 +7169,7 @@ function avRoot(f,ox,oz){
   return avPivot(avMatrix(f.p[0]-ox,f.p[1],f.p[2]-oz,f.yaw,f.lean),0,AV_CENTER,0);
 }
 function avArm(f,side){
+  if(f.surrender)return [2.76,side*.62];
   const w=f.gait*side,climb=f.climb||0;
   const pitch=lerp(-w*.64+f.helm*.88+f.swim*(.72+side*f.stroke*.57),
     1.64+side*(f.climbGait||0)*.59,climb);
@@ -7146,6 +7210,7 @@ function avFigure(s){
   const f=avBaseFigure(s),q=s.climb,a=s.av;
   f.climb=0;f.climbGait=0;f.torch=0;
   f.parrot=wcShoulder(s.inv);
+  f.hat=nsWorn(s.inv);
   f.waterPump=wpEquipped(s)?(s.wpActiveUntil>s.w.clock?2:1):0;
   f.compass=!s.rest&&s.inv?.selected===COMPASS_ITEM&&s.inv.counts.get(COMPASS_ITEM)>0;
   if(q&&!s.rest&&!s.p.driver){
@@ -7170,7 +7235,7 @@ layout(location=0) in vec3 aP;
 layout(location=1) in vec3 aN;
 layout(location=2) in vec2 aTag;
 uniform mat4 uVP,uBones[${PC_BONES}];
-uniform vec3 uPaint[13];
+uniform vec3 uPaint[${AV_COLORS}];
 out vec3 vP,vN,vC;
 void main(){
   mat4 m=uBones[int(aTag.x+.5)];
@@ -7444,12 +7509,12 @@ class AvatarDraw{
         dressed?clamp(swing,-AV_DRESS_MAX_SWING,AV_DRESS_MAX_SWING):swing);
       joint(arm,.215*side,1.153,0,...avArm(f,side));
     }
-    const key=[look.sex,look.hair,look.skin,look.outfit].join("/");
-    if(key!==this.paintKey){this.paintKey=key;this.colors=avPaint(look);}
+    const hat=nsHatOK(f.hat)?f.hat:0;
+    const key=[look.sex,look.hair,look.skin,look.outfit,hat].join("/");
+    if(key!==this.paintKey){this.paintKey=key;this.colors=nsPaint(look,hat);}
     return {
-      mesh:this.mesh(
-        f.nvCaptain?"nv:"+look.sex:look.sex
-      ),
+      mesh:this.mesh(hat?"ns"+nsHatStyle(hat)+":"+look.sex:
+        f.nvCaptain?"nv:"+look.sex:look.sex),
       bones,colors:this.colors,
       torch:f.torch?torchMount(f,ox,oz,bones.subarray(48,64)):null,
       compass:f.compass?compassMount(f,ox,oz,bones.subarray(48,64)):null};
@@ -7489,7 +7554,7 @@ class AvatarDraw{
     g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,r.shadowTex);g.uniform1i(u.uShadow,1);
     this.issue(p,a,r.vp,true,bodyOnly);
   }
-  portrait(c,w,h,look,yaw,gait){
+  portrait(c,w,h,look,yaw,gait,hat=0){
     // Use the SAME context, geometry, joint transforms and colors. Copy this
     // small synchronous pass to the dialog before the ordinary world draw.
     const g=this.g,r=this.r,ctx=c.getContext("2d");if(!ctx)return;
@@ -7499,7 +7564,7 @@ class AvatarDraw{
     const v=mat(),p=mat(),vp=mat();
     view(v,right,up,f.map(n=>-n),eye);perspective(p,.354,w/h,.05,32);mul(vp,p,v);
     const a=this.packet(look,{p:[0,AV_CENTER,0],yaw,lean:0,
-      gait,head:0,swim:0,stroke:0,helm:0},0,0);
+      gait,head:0,swim:0,stroke:0,helm:0,hat},0,0);
     g.bindFramebuffer(g.FRAMEBUFFER,null);
     g.viewport(0,0,w,h);g.enable(g.SCISSOR_TEST);g.scissor(0,0,w,h);
     try{
@@ -7663,7 +7728,7 @@ function avRestTick(s,dt){
   if(r.wantUp){r.leaving=true;return;}
   if(r.night){
     r.time=Math.min(4,r.time+dt);
-    s.phase=(r.start+r.advance*ease(r.time/4))%1;
+    nsSetPhase(s,r.start+r.advance*ease(r.time/4));
     if(r.time>=4){s.phase=6.5/24;r.finished=r.leaving=true;}
   }
 }
@@ -7804,6 +7869,7 @@ function gunCell(s,v,x,y,z){
   return fixtureRecord(v||s.w,x,y,z);
 }
 function fixtureOutline(s,v,hit){
+  if(isProvision(hit.id))return provisionOutline(hit.id,hit.x,hit.y,hit.z);
   const grid=v||s.w;
   let cells;
   if(hit.id===B.LADDER){
@@ -8269,17 +8335,12 @@ class CannonSystem{
       gunSweepPadded(la,lb,radius,(x,y,z)=>{
         const id=v.id(x,y,z);
         if(!id)return;
-        const [lo,hi]=ladderBox(x,y,z,id===B.LADDER?fixtureRecord(v,x,y,z)?.ladder:null);
-        const t=gunSphereHit(la,lb,lo,hi,radius);
-        if(t!==null&&t<=best)
-          note(
-            t,false,
-            gunWorldAt(
-              v,gunContact(la,lb,t,lo,hi),
-              old,t*timeFrac
-            ),
-            v
-          );
+        const ladder=id===B.LADDER?fixtureRecord(v,x,y,z)?.ladder:null;
+        for(const [lo,hi] of provisionShotBoxes(id,x,y,z,ladder)){
+          const t=gunSphereHit(la,lb,lo,hi,radius);
+          if(t!==null&&t<=best)
+            note(t,false,gunWorldAt(v,gunContact(la,lb,t,lo,hi),old,t*timeFrac),v);
+        }
       });
 
       // Retain the existing fractional-liquid / hull-mask semantics.
@@ -8304,9 +8365,11 @@ class CannonSystem{
       if(y>=H)return;
       const occupied=y<0||get(this.column(x,z).b,pack(x,y,z));
       if(!occupied)return;
-      const [lo,hi]=ladderBox(x,y,z,occupied===B.LADDER?s.w.blockEdit(x,y,z)?.ladder:null);
-      const t=gunSphereHit(a,b,lo,hi,radius);
-      if(t!==null&&t<=best)note(t,false,gunContact(a,b,t,lo,hi));
+      const ladder=occupied===B.LADDER?s.w.blockEdit(x,y,z)?.ladder:null;
+      for(const [lo,hi] of provisionShotBoxes(occupied,x,y,z,ladder)){
+        const t=gunSphereHit(a,b,lo,hi,radius);
+        if(t!==null&&t<=best)note(t,false,gunContact(a,b,t,lo,hi));
+      }
     });
 
     gunSweep(a,b,(x,y,z,t,e)=>{
@@ -11839,6 +11902,7 @@ function buildSession(seed,saved=null) {
     }
     if(saved){
       s.naval.restore(saved);
+      nsRestore(s,saved.commerce);
       if(saved.debris)s.debris.restore(saved.debris);
       s.gravity.restore(saved.gravity);
     }
@@ -12277,7 +12341,7 @@ function closeWork(relock=true){
 function workIcon(id){
   const c=document.createElement("canvas");c.width=c.height=TILE;c.setAttribute("aria-hidden","true");
   const ctx=c.getContext("2d");
-  if(ctx)ctx.putImageData(new ImageData(itemPixels(id),TILE,TILE),0,0);
+  if(ctx)ctx.putImageData(new ImageData(itemPixels(id,sim?.look?.sex),TILE,TILE),0,0);
   return c;
 }
 function workButton(label,focus,action){
@@ -12306,6 +12370,9 @@ function fillCraftHelp(){
 fillCraftHelp();
 function renderWork(force=false){
   if(!work)return;
+  if(work.kind==="shop")return nsRenderShop(force);
+  $("nsShop").hidden=true;
+  $("workMain").hidden=$("nsInventoryLabel").hidden=workItems.hidden=false;
   const a=work,inv=sim.inv,craft=a.kind==="craft";
   const slots=craft?a.grid:sim.resolveChest(a.ref);
   if(!slots){
@@ -12372,7 +12439,7 @@ function renderWork(force=false){
   const scroll=workItems.scrollTop;
   workItems.replaceChildren();
   for(const [id,n] of inv.counts){
-    if(n<=0||(craft&&id>=blocks.length))continue;
+    if(n<=0||(craft&&(id>=blocks.length||isProvision(id))))continue;
     const b=workButton(itemName(id)+" × "+itemCount(id,n),"item"+id,()=>{
       if(craft){
         const i=a.cursor>=0&&!a.grid[a.cursor]?a.cursor:a.grid.indexOf(0);
@@ -12528,6 +12595,8 @@ function hotbar(){
     inv.selected===WC_CRAB_ITEM?" · Right click on sand":
     WC_BIRD_ITEMS.includes(inv.selected)?" · Right click to perch":
     inv.selected===WATER_PUMP_ITEM?" · Hold left click to pump nearby water":
+    nsHatOK(inv.selected)?(nsWorn(inv)===inv.selected?" · Worn":" · Stored"):
+    isProvision(inv.selected)?" · Place on a solid top":
     isHullPart(inv.selected)?" · Hull part":""}`;
   const start=stock.length>9?clamp(sel-4,0,stock.length-9):0;
   for(const [id,n] of stock.slice(start,start+9)){
@@ -12535,7 +12604,7 @@ function hotbar(){
     s.className="slot"+(id===inv.selected?" active":"");s.title=itemName(id);
     icon.width=icon.height=TILE;
     const ctx=icon.getContext("2d");
-    if(ctx)ctx.putImageData(new ImageData(itemPixels(id),TILE,TILE),0,0);
+    if(ctx)ctx.putImageData(new ImageData(itemPixels(id,sim?.look?.sex),TILE,TILE),0,0);
     count.className="count";count.textContent=itemCount(id,n);s.append(icon,count);el.append(s);
   }
 }
@@ -12620,7 +12689,7 @@ $("avSex").onchange=()=>{
 $("avCancel").onclick=()=>avDialog.close();
 $("avApply").onclick=()=>{
   if(!avValid(avDraft)||!running||busy)return;
-  sim.look=avCopy(avDraft);
+  sim.look=avCopy(avDraft);invShown=-1;
   try{localStorage.setItem(AV_PREF,JSON.stringify(sim.look));}catch(_){}
   avDialog.close();status("Character applied. Press V in play to switch views.");
   void saveLocal();
@@ -12650,14 +12719,14 @@ function avPreviewFrame(){
   const w=clamp(Math.round(avPortrait.clientWidth*scale),1,canvas.width);
   const h=clamp(Math.round(avPortrait.clientHeight*scale),1,canvas.height);
   if(!avDirty&&avPortrait.width===w&&avPortrait.height===h)return;
-  renderer.avatarDraw.portrait(avPortrait,w,h,avDraft,avAngle,[0,.86,-.86][avPoseIndex]);
+  renderer.avatarDraw.portrait(avPortrait,w,h,avDraft,avAngle,[0,.86,-.86][avPoseIndex],nsWorn(sim.inv));
   avDirty=false;
 }
 
 // tidelands-patch: direct-ip-multiplayer-v2-four-player
 // tidelands-patch: carried-torch-glass-ladder-menu-v1 sha256=b707ccf293e535a852cce7dfaf9cbcd65852e62fa25e71aa9907dd7e9764833b
 // tidelands-patch: compass-and-chat-v1 sha256=31c4b93eaca56538e5428260caec9d8a0d3802144e756322362c9907040bdcc1
-const MP_BUILD="tidelands-four-player-compass-chat-audio-v1-coast-v1",MP_PROTOCOL=3,MP_EMPTY=new Set();
+const MP_BUILD="tidelands-four-player-compass-chat-audio-v1-coast-v1-merchant-v2",MP_PROTOCOL=3,MP_EMPTY=new Set();
 const MP_TEXT_MAX=72*1024*1024,MP_PART=16000;
 const MP_KEYS=new Set(["KeyW","KeyA","KeyS","KeyD","KeyC","Space","ShiftLeft","ShiftRight",WP_HELD]);
 const MP_ACTIONS=new Set(["primary","collect","place","water","helm","launch",
@@ -12790,7 +12859,7 @@ function mpValidatePlayer(q,ids,version=SAVE_VERSION){
   const stock=new Map();
   for(const row of inv.counts){
     saveOK(Array.isArray(row)&&row.length===2&&saveItemOK(row[0],version)&&
-      saveInt(row[1],0,Number.MAX_SAFE_INTEGER)&&!stock.has(row[0]),
+      saveInt(row[1],0,Number.MAX_SAFE_INTEGER)&&(!nsHatOK(row[0])||row[1]>0)&&!stock.has(row[0]),
       "Invalid multiplayer inventory entry.");
     stock.set(...row);
   }
@@ -12829,7 +12898,7 @@ function mpValidateFigure(q,ids){
     saveNum(p.climb,0,1)&&saveNum(p.climbGait,-1,1)&&saveInt(p.torch,0,2)&&
     saveBool(p.compass)&&!(p.compass&&p.torch)&&
     saveInt(p.waterPump,0,2)&&!(p.waterPump&&(p.torch||p.compass))&&
-    saveInt(p.parrot,0,4)&&
+    saveInt(p.parrot,0,4)&&(p.hat===0||nsHatOK(p.hat))&&
     (p.parent===undefined||(ids.has(p.parent)&&vec(p.local)&&Number.isFinite(p.relativeYaw))),
     "Invalid player pose.");
 }
@@ -13169,7 +13238,7 @@ const MP={
     l.sounds.length=0;
     const a=l.actor;
     if(!a)return;
-    a.mpConnected=false;a.mpUi.length=a.uiActions.length=0;
+    a.mpConnected=false;a.nsShopRef=null;a.mpUi.length=a.uiActions.length=0;
     if(a.rest)avCancelRest(a);
     if(a.p.driver)gunLeave(a,true);
     a.p.rider=null;a.climb=null;
@@ -13266,7 +13335,8 @@ const MP={
     mpAssert(saveBool(b.enabled)&&saveBool(b.cut)&&saveInt(b.head,l.seen,Number.MAX_SAFE_INTEGER)&&
       Array.isArray(b.steps)&&b.steps.length<=MP_MAX_BATCH&&
       Array.isArray(b.ui)&&b.ui.length<=16&&b.ui.every(c=>saveObject(c)&&
-        (c.kind==="craft"||c.kind==="chest"))&&avValid(b.look)&&saveBool(b.shoulder),
+        (c.kind==="craft"||c.kind==="chest"||(c.kind==="shop"&&nsBuyWire(c))))&&
+      avValid(b.look)&&saveBool(b.shoulder)&&VIEW_DISTANCES.includes(b.distance),
       "Invalid input packet.");
     let at=l.seen,n=b.ui.length;
     for(const row of b.steps){
@@ -13281,7 +13351,7 @@ const MP={
     l.budget=Math.min(64,l.budget+(now-l.budgetAt)*.064);l.budgetAt=now;
     mpAssert(n<=l.budget,"Too many gameplay commands.");
     l.budget-=n;l.packet=b.seq;l.seen=b.head;l.lastInput=now;
-    a.look=avCopy(b.look);a.shoulder=b.shoulder;
+    a.look=avCopy(b.look);a.shoulder=b.shoulder;a.mpSettings.distance=b.distance;
     if(document.hidden||!b.enabled||b.cut)this.clearMoves(l);
     else if(b.steps.length){
       l.lastMove=now;
@@ -13356,6 +13426,9 @@ const MP={
     for(const cmd of sim.uiActions.splice(0)){
       if(this.paused||document.hidden||now-this.lastPacketAt>=1500)continue;
       if(cmd.kind==="craft")ui.push({kind:"craft",grid:cmd.grid.slice()});
+      else if(cmd.kind==="shop"&&cmd.ref?.ship)ui.push({
+        kind:"shop",ship:mpID(cmd.ref.ship),visit:cmd.ref.visit,item:cmd.item
+      });
       else if(cmd.kind==="chest")ui.push({
         kind:"chest",ref:mpRef(cmd.ref),slot:cmd.slot,item:cmd.item,n:cmd.n,
         quantity:cmd.quantity,direction:cmd.direction,revision:mpChestRevision(sim,cmd.ref)
@@ -13365,7 +13438,7 @@ const MP={
     this.unsent=[];this.cut=false;this.sendingMoves=live;
     this.send({kind:"input",epoch:this.epoch,sync:this.sync,seq:++this.inputSeq,
       head:this.moveHead,steps,cut,enabled:live,ui,
-      look:avCopy(this.localLook||sim.look),shoulder:sim.shoulder});
+      look:avCopy(this.localLook||sim.look),shoulder:sim.shoulder,distance:distance()});
   },
   replayMovement(){
     if(!this.canMove()||!mpCanPredict(sim)||
@@ -13429,6 +13502,8 @@ const MP={
         pirateTier:v.nvPirate&&!v.wreck?pgRaidTier(v):null,
         captain:v.nvPirate&&!v.wreck?
           avCopy(v.nvPirate.look):null,
+        raidState:v.nvPirate&&!v.wreck?(v.nvPirate.nsState??"combat"):null,
+        merchant:nsPackOffer(v),
         reload:[...v.reloadUntil],hold:this.holdDelta(v,full)};
       if(topology&&!baseline)d.cells=mpClone([...v.cells.values()]);
       this.knownShips.set(v.mpId,v.rev);
@@ -13591,8 +13666,13 @@ const MP={
         "Invalid pirate vessel appearance."
       );
 
+      mpAssert(d.captain===null?d.raidState===null:nsRaidOK(d.raidState),
+        "Invalid pirate encounter phase.");
       v.nvPirate=d.captain?
-        {look:avCopy(d.captain),tier:d.pirateTier}:null;
+        {look:avCopy(d.captain),tier:d.pirateTier,nsState:d.raidState}:null;
+      v.nsMerchant=nsReadOffer(d.merchant);
+      mpAssert(!v.nsMerchant||nsMerchantRecordOK(v.nsMerchant,v,v.cells,v.nvPirate),
+        "Invalid merchant vessel update.");
       if(d.hold){
         const h=v.hold,q=d.hold;
         mpAssert(Array.isArray(q.fill)&&Array.isArray(q.raw)&&
@@ -13610,10 +13690,13 @@ const MP={
       }
       next.push(v);ids.set(d.id,v);old.delete(d.id);
     }
+    mpAssert(nsFleetOK(next),"Invalid NPC fleet capacity.");
     for(const v of old.values()){
       renderer.drop(v.mesh);renderer.drop(v.glassMesh);renderer.drop(v.liquidMesh);
     }
     fleet.ships=next;
+    if(work?.kind==="shop"&&!next.includes(work.ref?.ship))
+      nsCloseTrade(work.ref?.ship,"The merchant ship is no longer available.");
     for(const c of b.chests){
       const ref=mpResolveRef(c.ref),record=ref&&mpChestRecord(sim,ref);
       if(record?.id!==B.CHEST)continue;
@@ -13708,7 +13791,10 @@ const MP={
       hadRest!==!!sim.rest||oldView!==sim.mpViewSerial);
     if(!initial)tdAudio.receive(b.sounds,b.clock);
     for(const event of b.events){
-      if(event.kind==="chest"){
+      if(event.kind==="shop"&&nsVisitID(event.visit)){
+        const ref={ship:ids.get(event.ship),visit:event.visit};
+        if(nsShopReach(sim,ref))openWork("shop",ref);
+      }else if(event.kind==="chest"){
         const ref=mpResolveRef(event.ref);
         if(ref&&sim.resolveChest(ref)){
           ref.slots=sim.resolveChest(ref);openWork("chest",ref);
@@ -13724,7 +13810,7 @@ const MP={
       if(tick)consumed.push([l,tick]);
     }
     world.clock+=dt;
-    if(!this.sleeping)sim.phase=(sim.phase+dt/540)%1;
+    if(!this.sleeping)nsSetPhase(sim,sim.phase+dt/540);
     const jumps=new Map();
     for(const a of actors)jumps.set(a,mpInputStep(a,dt,mpKeys(a)));
     session.fluid.focus(sim.p);
@@ -13752,7 +13838,7 @@ const MP={
     }
     const r=this.sleeping;
     r.time=Math.min(4,r.time+dt);
-    sim.phase=(r.start+r.advance*ease(r.time/4))%1;
+    nsSetPhase(sim,r.start+r.advance*ease(r.time/4));
     if(r.time>=4){
       sim.phase=6.5/24;
       for(const a of actors){a.rest.finished=true;a.rest.leaving=true;}
@@ -13770,10 +13856,10 @@ const MP={
         for(let dz=-4;dz<=4;dz++)for(let dx=-4;dx<=4;dx++)take(cx+dx,cz+dz);
       }
       for(const v of session.fleet.ships){
-        if(!v.wreck&&!v.nvPirate&&!actors.some(a=>a.p.driver===v||
+        if(!v.wreck&&!v.nvPirate&&!v.nsMerchant&&!actors.some(a=>a.p.driver===v||
           Math.hypot(v.x-a.p.x,v.z-a.p.z)<36+v.radius))continue;
         const r=v.radius+EDGE*2+
-          (v.nvPirate?4:0);
+          (v.nvPirate||v.nsMerchant?4:0);
         for(let z=Math.floor((v.z-r)/SUB);z<=Math.floor((v.z+r)/SUB);z++)
           for(let x=Math.floor((v.x-r)/SUB);x<=Math.floor((v.x+r)/SUB);x++)take(x,z);
       }
@@ -13905,6 +13991,7 @@ const MP={
       }
       this.selfPose=own.pose;
       this.selfPose.parrot=wcShoulder(sim.inv);
+      this.selfPose.hat=nsWorn(sim.inv);
       const pred=this.canMove(now)?this.pred:null;
       if(pred&&!sim.p.driver&&!sim.p.rider&&!sim.rest){
         let [dx,dy,dz]=this.correctionAt(now);
@@ -13922,6 +14009,7 @@ const MP={
         this.selfPose.compass=own.pose.compass;
         this.selfPose.waterPump=own.pose.waterPump;
         this.selfPose.parrot=wcShoulder(sim.inv);
+        this.selfPose.hat=nsWorn(sim.inv);
         // mpFigure(pred) already includes the step spring. Add only
         // the reconciliation offset used by the display eye.
         this.selfPose.p[0]+=dx;this.selfPose.p[1]+=dy;this.selfPose.p[2]+=dz;
@@ -14016,6 +14104,10 @@ function mpRemoteUI(s){
       if(!Array.isArray(cmd.grid)||cmd.grid.length!==4||
         !cmd.grid.every(n=>saveInt(n,0,blocks.length-1)))continue;
       s.uiActions.push({kind:"craft",grid:cmd.grid.slice()});
+    }else if(cmd.kind==="shop"&&nsBuyWire(cmd)){
+      const ship=s.fleet.ships.find(v=>v.mpId===cmd.ship);
+      if(ship)s.uiActions.push({kind:"shop",ref:{ship,visit:cmd.visit},item:cmd.item});
+      else s.say("That merchant has left.");
     }else if(cmd.kind==="chest"){
       const ref=mpResolveRef(cmd.ref),slots=ref&&s.resolveChest(ref);
       if(!slots||!saveInt(cmd.slot,0,CHEST_SLOTS-1)||
@@ -14371,13 +14463,13 @@ Fluid.prototype.focus=function(p){
     [section(voxel(x)),section(voxel(z))]);
   for(const a of mpActors(this.w))add(a.p.x,a.p.z);
   for(const v of this.w.fleet?.ships||[])
-    if(v.wreck||v.nvPirate)add(v.x,v.z);
+    if(v.wreck||v.nvPirate||v.nsMerchant)add(v.x,v.z);
   this.mpCenters=centers.size?[...centers.values()]:[[this.cx,this.cz]];
 };
 Fleet.prototype.waterTick=function(p){
   const actors=mpActors(this.w);
   for(const v of this.ships)
-    if((v.wreck||v.nvPirate||
+    if((v.wreck||v.nvPirate||v.nsMerchant||
        actors.some(a=>Math.hypot(v.x-a.p.x,v.z-a.p.z)<36+v.radius))&&
        this.w.col(voxel(v.x),voxel(v.z)))updateHold(this.w,v);
 };
@@ -17130,6 +17222,7 @@ function nvCaptainFigure(v){
       compass:false,
       parrot:0,
 
+      surrender:ai.nsState==="surrender",
       nvCaptain:true
     }
   };
@@ -17294,6 +17387,7 @@ class NVSea{
     this.lastRegion=null;
 
     this.encounter=null;
+    this.nsCal={day:0,last:null,booked:null,serial:0,prices:null};
     this.raidDebug={gate:"initial",spawned:0,lastEnd:"none",rejects:Object.create(null)};
   }
 
@@ -17803,7 +17897,7 @@ class NVSea{
 
     for(const v of boats){
 
-      if(v.wreck||v.nvPirate||!v.cells.size)
+      if(v.wreck||v.nvPirate||v.nsMerchant||!v.cells.size)
         continue;
 
       const d=Math.hypot(
@@ -17976,7 +18070,7 @@ class NVSea{
     const actors=this.actors();
 
     const boats=this.s.fleet.ships.filter(
-      v=>!v.wreck&&!v.nvPirate
+      v=>!v.wreck&&!v.nvPirate&&!v.nsMerchant
     );
 
     if(!boats.length)return;
@@ -18029,7 +18123,7 @@ class NVSea{
 
       const v=p.driver||p.rider;
 
-      if(!v||v.wreck||v.nvPirate||
+      if(!v||v.wreck||v.nvPirate||v.nsMerchant||
          !this.s.fleet.ships.includes(v))
         continue;
 
@@ -18218,7 +18312,8 @@ class NVSea{
 
       this.tell(
         v.x,v.z,
-        "Pirate helm destroyed · Enemy vessel sinking",
+        reason==="surrendered"?"Pirate surrendered · Enemy vessel sinking":
+          "Pirate helm destroyed · Enemy vessel sinking",
         150
       );
     }
@@ -18372,59 +18467,44 @@ class NVSea{
     const ai=v.nvPirate,fleet=this.s.fleet;
     if(!ai)return;
     if(!fleet.ships.includes(v)){
-      this.endEncounter(v,false,"missing hostile hull");
-      return;
+      this.endEncounter(v,false,"missing hostile hull");return;
     }
     if(v.wreck||!v.primaryHelm){
-      this.s.debris.wreck(v,"helm destroyed",true);
-      return;
+      this.s.debris.wreck(v,"helm destroyed",true);return;
     }
+    if(ai.nsState==="surrender"){
+      v.nvReady=this.shipColumns(v,false);
+      v.nvThrottle=v.nvSteer=0;return;
+    }
+    if(nsPinBoarder(this,v)){nsSurrender(this,v);return;}
+    if(ai.nsState==="retreat"){nsRetreat(this,v);return;}
 
-    const actors=this.actors(),eligible=this.eligibleVessels();
-    const gap=q=>Math.hypot(q.x-v.x,q.z-v.z);
+    const eligible=this.eligibleVessels(),gap=q=>Math.hypot(q.x-v.x,q.z-v.z);
     let target=ai.target;
+    const sunk=!!target&&(target.wreck||!fleet.ships.includes(target));
     if(!eligible.includes(target)||gap(target)>NAV_CFG.PIRATE_DISENGAGE){
-      target=eligible.filter(q=>gap(q)<=NAV_CFG.PIRATE_DISENGAGE)
+      target=sunk?null:eligible.filter(q=>gap(q)<=NAV_CFG.PIRATE_DISENGAGE)
         .sort((a,b)=>gap(a)-gap(b))[0]??null;
       ai.target=target;
     }
-
     const mount=v.cells.get(v.primaryHelm);
     const armed=v.batteries[0].length+v.batteries[1].length>0&&
       !!mount&&cubeBody(v.id(mount.x,mount.y-1,mount.z));
-    const engaged=!!target&&armed;
-    ai.lost=engaged?0:ai.lost+dt;
+    ai.lost=target&&armed?0:ai.lost+dt;
+    v.nvReady=this.shipColumns(v,false);
 
-    // A stuck ship gets a watchdog, not an expiration for a working fight.
-    // A real volley or meaningful movement resets this inactivity clock.
     ai.progress??=[v.x,v.z];ai.still??=0;
     if(Math.hypot(v.x-ai.progress[0],v.z-ai.progress[1])>2.5||
-       v.reloadUntil.some(t=>t>this.w.clock-.5)){
+       v.reloadUntil.some(t=>t>0&&t>this.w.clock-.5)){
       ai.progress=[v.x,v.z];ai.still=0;
-    }else ai.still+=dt;
-
-    // Check both timers before the streaming-readiness early return.
-    if(ai.lost+EPS>=NAV_CFG.PIRATE_REMOVE_DELAY||ai.still>=75){
-      const reason=!armed?"disabled battery or station":
-        !target?"lost occupied target":"hostile ship stalled";
-      this.s.debris.wreck(v,reason,false);
-      return;
+    }else if(v.nvReady)ai.still+=dt;
+    if(sunk||!armed||ai.lost+EPS>=NAV_CFG.PIRATE_REMOVE_DELAY||ai.still>=75){
+      ai.nsState="retreat";ai.target=null;nsRetreat(this,v);return;
     }
 
-    v.nvReady=this.shipColumns(v,false);
-    if(!v.nvReady){v.nvThrottle=v.nvSteer=0;return;}
+    if(!v.nvReady||!target){v.nvThrottle=v.nvSteer=0;return;}
     ai.wait=Math.max(0,ai.wait-dt);
     ai.evade=Math.max(0,(ai.evade||0)-dt);
-
-    if(!engaged){
-      let away=v.yaw,nearest=Infinity;
-      for(const {p} of actors){
-        const dx=v.x-p.x,dz=v.z-p.z,d=Math.hypot(dx,dz);
-        if(d<nearest){nearest=d;away=Math.atan2(dx,-dz);}
-      }
-      this.steer(v,this.safeHeading(v,away)?away:this.chooseEscape(v,away),.84);
-      return;
-    }
 
     const dx=target.x-v.x;
     const dz=target.z-v.z;
@@ -18575,6 +18655,7 @@ class NVSea{
 
     this.acc+=dt;
 
+    nsRaidDeadline(this);
     while(this.acc+EPS>=
           NAV_CFG.THINK_INTERVAL){
 
@@ -18587,6 +18668,7 @@ class NVSea{
       this.encounters(
         NAV_CFG.THINK_INTERVAL
       );
+      nsMerchantTick(this);
     }
   }
 }
@@ -19301,7 +19383,7 @@ function wpEquipped(s){
 }
 
 function wpAiming(s){
-  return wpEquipped(s)&&s.solidTarget()?.id!==B.DOOR&&(keys.has(WP_HELD)||
+  return wpEquipped(s)&&s.solidTarget()?.id!==B.DOOR&&s.target()?.kind!=="merchant"&&(keys.has(WP_HELD)||
     !(keys.has("ShiftLeft")||keys.has("ShiftRight")));
 }
 
@@ -19318,7 +19400,7 @@ function wpCancelPlay(){
 }
 
 function wpPress(){
-  if(!wpEquipped(sim)||sim.solidTarget()?.id===B.DOOR)return false;
+  if(!wpEquipped(sim)||sim.solidTarget()?.id===B.DOOR||sim.target()?.kind==="merchant")return false;
   if(busy||document.hidden||(MP.role==="guest"&&!MP.canMove()))return true;
   if(!keys.has(WP_HELD)){
     keys.add(WP_HELD);
@@ -19530,6 +19612,7 @@ function wpStep(s,control){
   const cam=s.camera(),h=wpIntake(s,cam);
   if(!h)return;
   if(h.ship?.nvPirate&&!h.ship.wreck){wpNotice(s,NV_PIRATE_MESSAGE);return;}
+  if(h.ship?.nsMerchant){wpNotice(s,NS_MERCHANT_MESSAGE);return;}
 
   const room=Number.MAX_SAFE_INTEGER-(s.inv.counts.get(WATER_ITEM)||0);
   if(room<1){wpNotice(s,"The Water stack is full.");return;}
@@ -20099,6 +20182,7 @@ function frame(now){
       avReticle(sim,aim,cam,hit);
       if(mode!=="menu")hud(now,hit,localPose);
       MP.drawNames(cam,figures);
+      nsSpeech(cam,figures,d);
     }finally{MP.endRender();}
     MP.afterFrame(now);
     requestAnimationFrame(frame);
@@ -20639,10 +20723,11 @@ const hbBaseDoor=()=>[3,DEFAULT_BOW,0];
 
 function hbTerrain(w){
   if(w.hbTerrain)return w.hbTerrain;
-  const h={docks:new Map(),doors:new Map(),qualifies:new Map()};
+  const h={docks:new Map(),doors:new Map(),provisions:new Map(),qualifies:new Map()};
   for(const [k,patch] of w.edits)for(const [i,q] of patch){
     if(!q.placed)continue;
-    const m=q.id===B.DOCK_PLANKS?h.docks:q.id===B.DOOR?h.doors:null;
+    const m=q.id===B.DOCK_PLANKS?h.docks:q.id===B.DOOR?h.doors:
+      isProvision(q.id)?h.provisions:null;
     if(m){let a=m.get(k);if(!a)m.set(k,a=new Set());a.add(i);}
   }
   return w.hbTerrain=h;
@@ -20667,9 +20752,14 @@ function hbTrack(w,x,y,z,old,id){
     change(h.docks,B.DOCK_PLANKS);h.qualifies.clear();
   }
   change(h.doors,B.DOOR);
+  if(isProvision(id))change(h.provisions,id);
+  else if(isProvision(old))change(h.provisions,old);
 }
 function hbDockRefuge(w,v){
-  if(!v||v.wreck||v.nvPirate)return false;
+  if(!v||v.wreck||v.nvPirate||v.nsMerchant)return false;
+  return hbFindDock(w,v);
+}
+function hbFindDock(w,v,visit=null){
   const h=hbTerrain(w),r=WC_MER_REFUGE_RADIUS,rr=r*r;
   const plank=(x,y,z)=>h.docks.get(key2(section(x),section(z)))?.has(pack(x,y,z));
   const good=(x,y,z)=>{
@@ -20697,7 +20787,8 @@ function hbDockRefuge(w,v){
       const [x,y,z]=unpack({cx,cz},i);
       const dx=Math.max(x*EDGE-v.x,0,v.x-(x+1)*EDGE);
       const dz=Math.max(z*EDGE-v.z,0,v.z-(z+1)*EDGE);
-      if(dx*dx+dz*dz<=rr&&good(x,y,z))return true;
+      const dd=dx*dx+dz*dz;
+      if(dd<=rr&&good(x,y,z)&&(!visit||visit(x,y,z,dd)))return true;
     }
   }
   return false;
@@ -22419,6 +22510,1511 @@ class PGGravity{
       for(const i of set)this.enqueue(...unpack({cx,cz},i));
     }
   }
+}
+
+// tidelands-patch: merchant-provisions-v2
+
+// One occupied build cell per fitting, but no solid cube or fluid wall.
+const PROVISION_BOXES=Object.freeze({
+  [B.HARDTACK]:[[.228,0,.080]],
+  [B.GROG]:[[.118,0,.055],[.052,.038,.170],[.107,.145,.235],[.151,.235,.344]]
+});
+const PROVISION_PAINT=new Float32Array(AV_COLORS*3);
+["#dbad69","#a56a38","#704322","#a97947","#e4bb73","#913f21","#be9560"]
+  .forEach((hex,i)=>PROVISION_PAINT.set(avRGB(hex),3*i));
+const PROVISION_ICON={
+  [B.HARDTACK]:["........","..1111..",".100001.",".102201.",
+    ".100001.",".102201.","..1111..","........"],
+  [B.GROG]:["........",".444444.",".355553.","..3333..",
+    "...33...","...33...","..4444..","........"]
+};
+function provisionPixels(id){
+  const out=new Uint8ClampedArray(TILE*TILE*4),art=PROVISION_ICON[id];
+  const ink=[[224,179,110],[161,102,53],[104,61,35],
+    [163,114,66],[226,185,114],[150,65,34]];
+  for(let y=0;y<TILE;y++)for(let x=0;x<TILE;x++){
+    const c=art[y][x];
+    if(c!==".")out.set([...ink[+c],255],(x+y*TILE)*4);
+  }
+  return out;
+}
+function provisionBox(x,y,z,r,lo,hi){
+  const X=(x+.5)*EDGE,Y=y*EDGE,Z=(z+.5)*EDGE;
+  return [[X-r,Y+lo,Z-r],[X+r,Y+hi,Z+r]];
+}
+function provisionHit(id,ship,o,d,x,y,z,t,end){
+  let best=null;
+  for(const dims of PROVISION_BOXES[id]){
+    const b=boxRay(o,d,...provisionBox(x,y,z,...dims));
+    if(!b)continue;
+    for(const [at,n] of [[b.near,b.en],[b.far,b.ex]]){
+      if(at>=0&&at>=t-EPS&&at<=end+EPS&&(!best||at<best.t))
+        best={id,ship,t:at,nx:n[0],ny:n[1],nz:n[2]};
+    }
+  }
+  return best;
+}
+function provisionShotBoxes(id,x,y,z,ladder){
+  return isProvision(id)?
+    PROVISION_BOXES[id].map(q=>provisionBox(x,y,z,...q)):
+    [ladderBox(x,y,z,ladder)];
+}
+function provisionOutline(id,x,y,z){
+  const spec=PROVISION_BOXES[id],r=Math.max(...spec.map(a=>a[0]));
+  return {p:[(x+.5)*EDGE-r,y*EDGE,(z+.5)*EDGE-r],
+    size:[2*r,Math.max(...spec.map(a=>a[2])),2*r]};
+}
+function provisionMesh(id,loft,flat,oval){
+  const strip=(a,b,k,inside=false,top=false)=>{
+    for(let i=0;i<a.length;i++){
+      const j=(i+1)%a.length,f=inside?-1:1;
+      flat(0,k,a[i],a[j],b[j],b[i],
+        top?[0,1,0]:[f*(a[i][0]+a[j][0]),0,f*(a[i][2]+a[j][2])]);
+    }
+  };
+  const cap=(a,k,up)=>{
+    const center=[0,a[0][1],0];
+    for(let i=0;i<a.length;i++)
+      flat(0,k,a[i],a[(i+1)%a.length],center,center,[0,up,0]);
+  };
+  if(id===B.HARDTACK){
+    const oct=[[-.81,-1],[.81,-1],[1,-.81],[1,.81],
+      [.81,1],[-.81,1],[-1,.81],[-1,-.81]];
+    const ring=(r,y)=>oct.map(([x,z])=>[r*x,y,r*z]);
+    const [a,b,c,d]=[ring(.208,0),ring(.227,.013),ring(.227,.062),ring(.210,.077)];
+    cap(a,1,-1);strip(a,b,1);strip(b,c,1);strip(c,d,0);cap(d,0,1);
+    for(const x of [-.110,0,.110])for(const z of [-.104,0,.104])
+      oval(0,2,x+.007*Math.sin(z*21),.077,z,.011,.0014,.010,3,7);
+    return;
+  }
+  loft(0,3,[[0,.105,.105],[.014,.117,.117],[.037,.093,.093],
+    [.053,.044,.044]],10);
+  loft(0,4,[[.041,.035,.035],[.126,.029,.029],[.164,.053,.053]],10);
+  const ring=(r,y)=>Array.from({length:10},(_,i)=>{
+    const a=TAU*i/10;return [r*Math.cos(a),y,r*Math.sin(a)];
+  });
+  const [a,b,c,d,e,f,g]=[
+    ring(.052,.149),ring(.096,.196),ring(.140,.296),ring(.150,.336),
+    ring(.149,.343),ring(.124,.343),ring(.115,.321)
+  ];
+  cap(a,3,-1);strip(a,b,6);strip(b,c,6);strip(c,d,3);strip(d,e,4);
+  strip(e,f,4,false,true);strip(f,g,3,true);cap(g,5,1);
+}
+function drawProvisions(r,s,actors,cam,ox,oz,distance){
+  const w=s.w,range=distance+EDGE,r2=range*range;
+  const add=(id,x,y,z,v,key)=>{
+    const a=[(x+.5)*EDGE,y*EDGE,(z+.5)*EDGE];
+    const [wx,wy,wz]=v?v.world(...a):a;
+    if((wx-cam.x)**2+(wz-cam.z)**2>r2)return;
+    const X=wx-ox,Z=wz-oz;
+    if(!visible(r.fr,X-.33,wy-.002,Z-.33,X+.33,wy+.35,Z+.33))return;
+    // All vertices use bone 0. Use the model renderer's lighting and
+    // shadow passes, without allocating a skeleton for each fitting.
+    const packet={id:key,mesh:r.avatarDraw.mesh("provision:"+id),
+      bones:avMatrix(X,wy,Z,v?.yaw??0),colors:PROVISION_PAINT};
+    packet.bounds=avWorldBounds(packet);
+    actors.push(packet);
+  };
+  const columns=hbTerrain(w).provisions;
+  if(columns.size)
+    for(let cz=Math.floor((cam.z-range)/SUB);cz<=Math.floor((cam.z+range)/SUB);cz++)
+    for(let cx=Math.floor((cam.x-range)/SUB);cx<=Math.floor((cam.x+range)/SUB);cx++){
+      const k=key2(cx,cz),row=columns.get(k);
+      if(!row)continue;
+      const edits=w.edits.get(k);
+      for(const i of row){
+        const q=edits?.get(i);
+        if(isProvision(q?.id))
+          add(q.id,...unpack({cx,cz},i),null,"provision:w:"+k+":"+i);
+      }
+    }
+  const drawShip=v=>{
+    if(Math.hypot(v.x-cam.x,v.z-cam.z)>range+v.radius)return;
+    const items=v.provisions??=v.list.filter(q=>isProvision(q.id));
+    if(!items.length)return;
+    const ids=r.provisionVessels??=new WeakMap();
+    let label=ids.get(v);
+    if(label===undefined){
+      label=r.provisionSerial=(r.provisionSerial??0)+1;ids.set(v,label);
+    }
+    for(const q of items)
+      add(q.id,q.x,q.y,q.z,v,"provision:s:"+label+":"+key3(q.x,q.y,q.z));
+  };
+  for(const v of s.fleet.ships)drawShip(v);
+  for(const v of s.debris.bodies.values())drawShip(v);
+}
+
+// tidelands-patch: naval-retreat-and-merchant-v1 sha256=7a4007a9a86ef12e06f07272315233c9010d6553b97fe10580deadf86ed8ad66
+
+// NPC ships use ordinary fleet physics. Only the authority plans voyages or
+// settles purchases. The render replicas receive poses and public offers.
+const NS_DAWN=6/24, NS_DUSK=18/24, NS_DAY_SECONDS=540;
+const NS_SURRENDER=10, NS_PIN_TIME=.60, NS_CROSS_TIME=3.0, NS_CAMERA_PAD=3.3;
+const NS_MERCHANT_MESSAGE="Friendly merchant vessel. Click the Merchant to trade.";
+const nsRaidOK=k=>k==="combat"||k==="retreat"||k==="surrender";
+function nsHatOK(id){return Number.isSafeInteger(id)&&id>=NS_HAT_BASE&&id<NS_HAT_BASE+NS_HAT_COUNT;}
+const nsHatStyle=id=>id<NS_HAT_BASE+NS_HAT_COLORS?1:2;
+const nsHatIndex=id=>(id-NS_HAT_BASE)%NS_HAT_COLORS;
+const nsHatColor=(id,sex)=>AV_OUTFIT[nsHatIndex(id)][sex==="female"?2:1];
+const nsHatName=id=>(nsHatStyle(id)===1?"Pirate Hat":"Merchant Hat")+
+  " — "+AV_OUTFIT[nsHatIndex(id)][0];
+const nsXZ=v=>[v.x,v.z];
+const nsGap=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+const nsBearing=(a,b)=>Math.atan2(b[0]-a[0],a[1]-b[1]);
+const nsAt=(p,h,d)=>[p[0]+Math.sin(h)*d,p[1]-Math.cos(h)*d];
+const nsVisitID=n=>saveInt(n,1,Number.MAX_SAFE_INTEGER-1);
+
+function nsWorn(inv){
+  if(inv)for(const [id,n] of inv.counts)if(n>0&&nsHatOK(id))return id;
+  return 0;
+}
+function nsPaint(look,hat){
+  const paint=new Float32Array(AV_COLORS*3);
+  paint.set(avPaint(look));
+  if(hat){
+    const cloth=avRGB(nsHatColor(hat,look.sex));
+    paint.set(cloth,39);
+    paint.set(avRGB("#d7ad63"),42);
+    paint.set(cloth.map(k=>k*.65),45);
+  }
+  return paint;
+}
+function nsPixel(id,x,y,sex){
+  const art=nsHatStyle(id)===1?
+    ["........",".0....0.",".00..00.","00000000",".111111.","..2222..","........","........"]:
+    ["........","..000...","..0000..","..0100..",".111111.","22222222","........","........"];
+  const ch=art[y][x];
+  if(ch===".")return null;
+  const tint=ch==="1"?avRGB("#d7ad63"):avRGB(nsHatColor(id,sex));
+  return tint.map(n=>Math.round(n*255*(ch==="2"?.65:1)));
+}
+function nsMerchantCap(loft,box){
+  // A short rounded crown, flat overhanging brim, and front buckle.
+  loft(1,15,[[1.641,.312,.280],[1.668,.317,.287],[1.686,.301,.269]],20);
+  loft(1,13,[[1.671,.247,.223],[1.746,.245,.226],
+    [1.803,.221,.205],[1.829,.176,.163]],20);
+  loft(1,14,[[1.684,.250,.227],[1.707,.251,.229]],20);
+  box(1,14,0,1.704,-.229,.055,.035,.011);
+}
+
+// Count calendar days at the forward phase changes, not from World.clock.
+// The latter is deliberately still the real simulation clock for physics.
+function nsSetPhase(s,value){
+  const next=value%1;
+  if(next+EPS<s.phase)s.naval.nsCal.day++;
+  s.phase=next;
+}
+function nsView(a){
+  const n=a.mpRemote?a.mpSettings?.distance:
+    session?.sim===a?session.settings.viewDistance:a.nsViewDistance;
+  return VIEW_DISTANCES.includes(n)?n:64;
+}
+function nsOutside(nav,v){
+  return nav.actors().every(a=>a.p.driver!==v&&a.p.rider!==v&&a.climb?.ship!==v&&
+    Math.hypot(a.p.x-v.x,a.p.z-v.z)>nsView(a)+v.radius+NS_CAMERA_PAD);
+}
+function nsEndRange(nav,v){
+  let best=null,near=Infinity;
+  for(const a of nav.actors()){
+    const d=Math.hypot(a.p.x-v.x,a.p.z-v.z);
+    const edge=d-nsView(a);
+    if(d>.05&&edge<near){near=edge;best=a.p;}
+  }
+  return best?Math.atan2(v.x-best.x,best.z-v.z):v.yaw;
+}
+
+// This is fed only by a failed horizontal/yaw step that identified an actual
+// hull collision. Water, terrain, player bodies and radius-only proximity
+// never create a pin. Keep the evidence briefly while a crew member jumps.
+function nsNotePin(w,a,b){
+  const hostile=a.nvPirate?a:b?.nvPirate?b:null;
+  const player=hostile===a?b:a;
+  if(!hostile||!player||player.wreck||player.nvPirate||player.nsMerchant||
+     hostile.nvPirate.nsState==="surrender")return;
+  const crew=mpActors(w,w.naval.s).filter(s=>s.p.driver===player||s.p.rider===player);
+  if(!crew.length)return;
+  const now=w.clock,pins=hostile.nsPins??=new Map();
+  let pin=pins.get(player);
+  if(!pin||now-pin.last>.27||Math.hypot(hostile.x-pin.x,hostile.z-pin.z)>1.25){
+    const old=pin;
+    pin={x:hostile.x,z:hostile.z,from:now,last:now,held:old?.held??-Infinity,
+      crew:old?.crew??new Set()};
+    pins.set(player,pin);
+  }
+  pin.last=now;
+  if(now-pin.from>=NS_PIN_TIME&&
+     Math.hypot(hostile.vx-player.vx,hostile.vz-player.vz)<1.35){
+    pin.held=now;
+    pin.crew=new Set(crew);
+    pin.heldAt=[hostile.x,hostile.z];
+  }
+}
+function nsPinBoarder(nav,v){
+  const pins=v.nsPins;
+  if(!pins?.size)return null;
+  const now=nav.w.clock;
+  for(const [source,q] of pins){
+    if((now-q.last>NS_CROSS_TIME&&now-q.held>NS_CROSS_TIME)||
+       !nav.s.fleet.ships.includes(source)||source.wreck){
+      pins.delete(source);continue;
+    }
+    if(now-q.held>NS_CROSS_TIME||!q.heldAt||nsGap(nsXZ(v),q.heldAt)>1.6||
+       Math.hypot(source.x-v.x,source.z-v.z)>source.radius+v.radius+1.2)continue;
+    for(const a of nav.actors()){
+      const p=a.p;
+      if(q.crew.has(a)&&p.rider===v&&!p.driver&&!a.climb&&!p.swim&&p.ground&&
+         v.overlap(p.x,p.y-.055,p.z,RADIUS,.053))return a;
+    }
+  }
+  return null;
+}
+function nsSurrender(nav,v){
+  const a=v.nvPirate;
+  a.nsState="surrender";a.nsEnd=nav.w.clock+NS_SURRENDER;a.target=null;
+  v.nvThrottle=v.nvSteer=v.vx=v.vz=v.turn=0;
+  nav.tell(v.x,v.z,'Pirate captain: “I surrender!”',16);
+}
+function nsRaidDeadline(nav){
+  const v=nav.encounter,a=v?.nvPirate;
+  if(!a||a.nsState!=="surrender"||nav.w.clock+EPS<a.nsEnd)return;
+  nav.s.debris.wreck(v,v.primaryHelm?"surrendered":"helm destroyed",true);
+}
+function nsRetreat(nav,v){
+  if(nsOutside(nav,v)){
+    // Clear the encounter first: Fleet.drop's legacy pirate hook must not
+    // report this as a helm kill or start a second cooldown.
+    nav.endEncounter(v,false,"sailed out of view");
+    nav.s.fleet.drop(v);
+    nav.s.wild.repairShips();
+    return;
+  }
+  v.nvReady=nav.shipColumns(v,false);
+  if(!v.nvReady){v.nvThrottle=v.nvSteer=0;return;}
+  const now=nav.w.clock,a=v.nvPirate;
+  if(!a.nsCourse||now>=a.nsCourse.until){
+    const away=nsEndRange(nav,v);
+    const offsets=[0,.43,-.43,.84,-.84,1.30,-1.30,1.84,-1.84,2.44,-2.44,Math.PI];
+    const holds=a.nsCourse?.yaw;
+    const cand=offsets.map(d=>nvClampAngle(away+d));
+    if(holds!==undefined&&Math.abs(nvClampAngle(holds-away))<1.35)
+      cand.splice(1,0,holds);
+    const h=cand.find(y=>nav.safeHeading(v,y));
+    // If boxed in, use the ordinary collision solver while backing and
+    // turning out. Retry instead of expiring a still-visible vessel.
+    a.nsCourse=h===undefined?
+      {yaw:nav.chooseEscape(v,away),thrust:-.46,until:now+1.3}:
+      {yaw:h,thrust:.92,until:now+1.1};
+  }
+  nav.steer(v,a.nsCourse.yaw,a.nsCourse.thrust);
+}
+
+function nsMerchantHull(x,z,yaw){
+  const cells=new Map(),length=22,mid=4,helmRow=13;
+  const put=(a,b,c,id,meta=null)=>{
+    const k=key3(a,b,c);
+    saveOK(!cells.has(k),"Merchant blueprint overlap at "+k);
+    cells.set(k,{x:a,y:b,z:c,id,...(meta||{})});
+  };
+  const width=j=>j<4?j:j===length-2?3:j===length-1?2:4;
+  for(let j=0;j<length;j++){
+    const w=width(j);
+    for(let u=-w;u<=w;u++){
+      const edge=Math.abs(u)===w||j===0||j===length-1||
+        (j>0&&Math.abs(u)>width(j-1))||
+        (j+1<length&&Math.abs(u)>width(j+1));
+      put(mid+u,0,j,u?B.PINE_PLANK:B.BEAM);
+      if(edge||!u)put(mid+u,1,j,edge?B.PINE_PLANK:B.BEAM);
+      put(mid+u,2,j,edge?B.PINE_PLANK:B.PLANK);
+      if(edge&&j!==0&&(j<11||j>16))
+        put(mid+u,3,j,j%3===0?B.BEAM:B.PINE_PLANK);
+    }
+  }
+  const rig=(row,top,half,height)=>{
+    for(let y=3;y<=top;y++)put(mid,y,row,B.BEAM);
+    for(let u=-half;u<=half;u++){
+      put(mid+u,top,row-1,B.BEAM);
+      for(let y=top-height;y<top;y++){
+        if(y===top-1&&Math.abs(u)===half)continue;
+        put(mid+u,y,row-1,B.SAIL);
+      }
+    }
+  };
+  rig(5,12,2,5);rig(9,15,3,6);
+  put(mid,16,9,B.BEAM);
+  for(let u=1;u<=2;u++)put(mid+u,16,9,B.RED_GLASS);
+  // The center aisle and both boarding openings are clear of cargo.
+  for(const side of [-1,1]){
+    for(let y=0;y<=2;y++)
+      put(mid+side*5,y,14,B.LADDER,{ladder:side>0?0:1});
+    put(mid+side*2,3,8,B.BEAM);
+    put(mid+side*2,3,10,B.BEAM);
+    if(side<0)put(mid+side*2,4,10,B.PINE_PLANK);
+    put(mid+side*2,3,16,B.COPPER_LANTERN);
+  }
+  for(let j=17;j<=20;j++)for(let u=-2;u<=2;u++){
+    put(mid+u,7,j,B.PINE_PLANK);
+    if(j===20||Math.abs(u)===2)for(let y=3;y<7;y++)
+      put(mid+u,y,j,y===5&&(j===18||j===19)?B.GLASS:y===3?B.BEAM:B.PLANK);
+  }
+  put(mid,3,helmRow,B.BEAM);
+  put(mid,4,helmRow,B.HELM,{bow:DEFAULT_BOW});
+  const v=new Ship(x,SEA-1,z,cells,9*HALF,length*HALF);
+  v.setYaw(yaw);
+  const layers=new Uint16Array(v.max[1]+1);
+  for(const q of v.list)if(cubeBody(q.id))layers[q.y]++;
+  let mass=v.mass,draft=null;
+  for(let j=0;j<layers.length;j++){
+    const count=layers[j];
+    if(count&&mass<=count){draft=(j+mass/count)*EDGE;break;}
+    mass-=count;
+  }
+  saveOK(draft!==null&&draft<3*EDGE-.20&&v.primaryHelm&&
+    v.sailArea>=40&&v.batteries.every(b=>!b.length)&&
+    cells.size<=MAX_HULL&&v.max.every((n,i)=>n-v.min[i]<HULL_BOX[i])&&
+    gunComponents(cells).length===1,"Invalid merchant hull.");
+  v.y=SEA-draft;
+  return v;
+}
+
+function nsDockEdge(w,d){
+  const [x,y,z,nx,nz]=d;
+  const neighbor=hbTerrain(w).docks.get(key2(section(x+nx),section(z+nz)));
+  return !neighbor?.has(pack(x+nx,y,z+nz));
+}
+function nsDockStillWorks(w,d){
+  const [x,y,z]=d;
+  const q=w.blockEdit(x,y,z);
+  return q?.placed===true&&q.id===B.DOCK_PLANKS&&nsDockEdge(w,d)&&
+    hbFindDock(w,{x:(x+.5)*EDGE,z:(z+.5)*EDGE},(a,b,c)=>a===x&&b===y&&c===z);
+}
+function nsDockChoices(nav,old){
+  const found=new Map(),w=nav.w;
+  for(const a of nav.actors()){
+    hbFindDock(w,a.p,(x,y,z,d2)=>{
+      const top=(y+1)*EDGE;
+      if(top<SEA-.01||top>SEA+2.1||Math.abs(a.p.y-top)>8)return false;
+      for(const [nx,nz] of SIDES){
+        const d=[x,y,z,nx,nz],key=d.join(",");
+        if(!nsDockEdge(w,d))continue;
+        if(!found.has(key)||d2<found.get(key).d2)found.set(key,{d,d2,a});
+      }
+      return false;
+    });
+  }
+  if(old&&nsDockStillWorks(w,old)&&!found.has(old.join(",")))
+    found.set(old.join(","),{d:old,d2:0,a:nav.s});
+  return [...found.values()].sort((a,b)=>a.d2-b.d2||
+    a.d[0]-b.d[0]||a.d[2]-b.d[2]||a.d[1]-b.d[1]||
+    a.d[3]-b.d[3]||a.d[4]-b.d[4]);
+}
+
+// Bounded read-only chart for the waterline and mast envelope. At distance
+// the chart reads generator heights, structure stamps and saved edits; it
+// never loads a whole route into the physics or rendering column cache.
+// Actual movement still uses World.square and Fleet.blocked at 60 Hz.
+function nsChart(nav,v,limit=3600){
+  const w=nav.w,memo=new Map(),stamps=new Map(),
+    low=voxel(Math.min(SEA-.86,v.y+v.min[1]*EDGE-.16)),
+    high=voxel(Math.max(SEA+3.7,v.y+(v.max[1]+1)*EDGE+.15)),
+    surface=voxel(SEA-.025);
+  return (wx,wz)=>{
+    if(Math.abs(wx)>SAVE_COORD-2||Math.abs(wz)>SAVE_COORD-2)return false;
+    const x=voxel(wx),z=voxel(wz),k=key2(x,z);
+    if(memo.has(k))return memo.get(k);
+    if(limit--<=0)return false;
+    const c=w.col(x,z);
+    let result=true;
+    if(c){
+      for(let y=low;y<=high;y++)if(cubeBody(get(c.b,pack(x,y,z)))){
+        result=false;break;
+      }
+      result&&=get(c.w,pack(x,low,z))>=6&&get(c.w,pack(x,surface,z))>=6;
+    }else{
+      const p=w.gen.profile((x+.5)*EDGE,(z+.5)*EDGE);
+      const sx=section(x),sz=section(z),key=key2(sx,sz);
+      if(!stamps.has(key))stamps.set(key,w.gen.structureColumn(sx,sz));
+      const stamp=stamps.get(key),edits=w.edits.get(key),wet=w.wetEdits.get(key);
+      for(let y=low;y<=high;y++){
+        const i=pack(x,y,z);
+        const id=edits?.get(i)?.id??stamp?.get(i)??(y<p.g?B.STONE:0);
+        if(cubeBody(id)){result=false;break;}
+      }
+      const level=y=>wet?.get(pack(x,y,z))??(y<p.g?0:clamp(p.w-y*8,0,8));
+      result&&=level(low)>=6&&level(surface)>=6;
+    }
+    memo.set(k,result);
+    return result;
+  };
+}
+// Cached conservative horizontal half-extents. Ladders on the side are
+// thin wall attachments, not another half-unit strip of solid hull.
+function nsEnvelope(v){
+  if(v.nsEnvelope?.rev===v.rev&&v.nsEnvelope)return v.nsEnvelope;
+  let w=HALF,l=HALF;
+  for(const q of v.list)if(cubeBody(q.id)){
+    w=Math.max(w,Math.abs((q.x+.5)*EDGE-v.px)+HALF);
+    l=Math.max(l,Math.abs((q.z+.5)*EDGE-v.pz)+HALF);
+  }
+  return v.nsEnvelope={rev:v.rev,w,l};
+}
+function nsShipClear(nav,v,p,yaw){
+  const {w,l}=nsEnvelope(v),c=Math.cos(yaw),s=Math.sin(yaw),pad=.40;
+  for(const o of nav.s.fleet.ships){
+    if(o===v||o.y+(o.max[1]+1)*EDGE<=v.y+v.min[1]*EDGE)continue;
+    const reach=v.radius+o.radius+pad;
+    const {w:b,l:d}=nsEnvelope(o);
+    const C=Math.abs(c*o.c+s*o.s),S=Math.abs(s*o.c-c*o.s);
+    for(const time of [0,.65]){
+      const x=o.x+o.vx*time-p[0],z=o.z+o.vz*time-p[1];
+      if(Math.hypot(x,z)>reach)continue;
+      if(Math.abs(c*x+s*z)<w+C*b+S*d+pad&&
+         Math.abs(-s*x+c*z)<l+S*b+C*d+pad&&
+         Math.abs(o.c*x+o.s*z)<b+C*w+S*l+pad&&
+         Math.abs(-o.s*x+o.c*z)<d+S*w+C*l+pad)return false;
+    }
+  }
+  return true;
+}
+function nsRoom(nav,v,p,yaw,chart,exact=false){
+  if(!nsShipClear(nav,v,p,yaw))return false;
+  const c=Math.cos(yaw),s=Math.sin(yaw),{w,l}=nsEnvelope(v);
+  if(!exact){
+    for(const u of [-w-.10,0,w+.10])for(const f of [-l-.10,0,l+.10])
+      if(!chart(p[0]+c*u-s*f,p[1]+s*u+c*f))return false;
+    return true;
+  }
+  const margin=.10+HALF*(Math.abs(c)+Math.abs(s));
+  const X=Math.abs(c)*(w+margin)+Math.abs(s)*(l+margin);
+  const Z=Math.abs(s)*(w+margin)+Math.abs(c)*(l+margin);
+  for(let z=voxel(p[1]-Z);z<=voxel(p[1]+Z);z++)
+  for(let x=voxel(p[0]-X);x<=voxel(p[0]+X);x++){
+    const dx=(x+.5)*EDGE-p[0],dz=(z+.5)*EDGE-p[1];
+    if(Math.abs(c*dx+s*dz)<=w+margin&&Math.abs(-s*dx+c*dz)<=l+margin&&
+       !chart((x+.5)*EDGE,(z+.5)*EDGE))return false;
+  }
+  return true;
+}
+function nsLeg(nav,v,a,b,chart,exact=false){
+  const span=nsGap(a,b),yaw=nsBearing(a,b);
+  const n=Math.max(1,Math.ceil(span/(exact?.50:2)));
+  for(let j=0;j<=n;j++){
+    const p=[lerp(a[0],b[0],j/n),lerp(a[1],b[1],j/n)];
+    if(!nsRoom(nav,v,p,yaw,chart,exact))return false;
+  }
+  return true;
+}
+function nsTurnRoom(nav,v,p,a,b,chart){
+  const delta=nvClampAngle(b-a),count=Math.max(1,Math.ceil(Math.abs(delta)/.14));
+  for(let i=0;i<=count;i++)
+    if(!nsRoom(nav,v,p,a+delta*i/count,chart,true))return false;
+  return true;
+}
+function nsDockFace(d){
+  const [x,,z,nx,nz]=d;
+  return [(x+.5+.5*nx)*EDGE,(z+.5+.5*nz)*EDGE];
+}
+function nsHullGap(v,d,p,yaw){
+  const [x,z]=nsDockFace(d),nx=d[3],nz=d[4],{w,l}=nsEnvelope(v);
+  const c=Math.cos(yaw),s=Math.sin(yaw);
+  return (p[0]-x)*nx+(p[1]-z)*nz-
+    w*Math.abs(c*nx+s*nz)-l*Math.abs(-s*nx+c*nz);
+}
+
+function nsEntry(nav,v,gate,yaw,watcher){
+  const u=[Math.sin(yaw),-Math.cos(yaw)];
+  let edge=0;
+  for(const a of nav.actors()){
+    const dx=a.p.x-gate[0],dz=a.p.z-gate[1],along=dx*u[0]+dz*u[1];
+    const d2=Math.max(0,dx*dx+dz*dz-along*along);
+    const r=nsView(a)+v.radius+NS_CAMERA_PAD;
+    if(d2<r*r)edge=Math.max(edge,along+Math.sqrt(r*r-d2)+.65);
+  }
+  const p=nsAt(gate,yaw,Math.max(4,edge));
+  // Try a different approach instead of starting several view ranges out
+  // merely because another player is far away along the first bearing.
+  return Math.hypot(p[0]-watcher.p.x,p[1]-watcher.p.z)<=
+    nsView(watcher)+v.radius+68?p:null;
+}
+// tidelands-patch: merchant-offshore-egress-v3
+const NS_BERTH_MIN=5,NS_BERTH_MAX=8;
+
+// A single selected dock face is not enough: a finger on the other side
+// could otherwise end up right against the hull. Measure conservatively
+// from the rotated hull envelope to nearby Dock Planks at berth height.
+function nsBerthSpace(world,v,p,yaw){
+  const {w,l}=nsEnvelope(v),c=Math.cos(yaw),s=Math.sin(yaw);
+  const r=Math.hypot(w,l)+NS_BERTH_MIN+EDGE;
+  const pad=HALF*(Math.abs(c)+Math.abs(s));
+  const low=voxel(v.y+v.min[1]*EDGE-EDGE),high=voxel(SEA+2.5);
+  const docks=hbTerrain(world).docks;
+  for(let cz=Math.floor((p[1]-r)/SUB);cz<=Math.floor((p[1]+r)/SUB);cz++)
+  for(let cx=Math.floor((p[0]-r)/SUB);cx<=Math.floor((p[0]+r)/SUB);cx++){
+    const row=docks.get(key2(cx,cz));
+    if(!row)continue;
+    for(const i of row){
+      const [x,y,z]=unpack({cx,cz},i);
+      if(y<low||y>high)continue;
+      const dx=(x+.5)*EDGE-p[0],dz=(z+.5)*EDGE-p[1];
+      const a=Math.max(0,Math.abs(c*dx+s*dz)-w-pad);
+      const b=Math.max(0,Math.abs(-s*dx+c*dz)-l-pad);
+      if(a*a+b*b<(NS_BERTH_MIN-EPS)**2)return false;
+    }
+  }
+  return true;
+}
+
+function nsLaneClear(clear,p,yaw,gear,span,stride=.50){
+  const steps=Math.ceil(span/stride);
+  if(!clear(p,yaw))return false;
+  for(let j=1;j<=steps;j++)
+    if(!clear(nsAt(p,yaw,gear*span*j/steps),yaw))return false;
+  return true;
+}
+function nsTransitClear(nav,v,p,yaw,gear,span,chart){
+  return nsLaneClear((q,h)=>nsRoom(nav,v,q,h,chart,true),p,yaw,gear,span);
+}
+function nsExitLane(p,yaw,gear,span,tight=false){
+  return {yaw:nvClampAngle(yaw),gear,goal:nsAt(p,yaw,gear*span),tight,
+    align:null,best:Infinity,checkAt:0};
+}
+function nsExitHeading(lane){
+  return nvClampAngle(lane.yaw+(lane.gear<0?Math.PI:0));
+}
+
+// Check a straight run to a turning point and a short seaward leg beyond
+// it. Try bow-first first. Reverse keeps the same hull yaw as forward.
+function nsBerthExit(nav,v,p,yaw,off,chart,reject=()=>false){
+  const run=Math.max(9,v.radius+2.75);
+  for(const gear of [1,-1])for(const span of [run,run+5]){
+    const lane=nsExitLane(p,yaw,gear,span),q=lane.goal;
+    if(reject(lane)||!nsTransitClear(nav,v,p,yaw,gear,span,chart)||
+       !nsTurnRoom(nav,v,q,yaw,off,chart)||
+       !nsTransitClear(nav,v,q,off,1,5,chart))continue;
+    return lane;
+  }
+  // A roomy outer berth may also support a checked turn straight out.
+  const direct=nsExitLane(p,off,1,run);
+  return !reject(direct)&&nsTransitClear(nav,v,p,off,1,run,chart)&&
+    nsTurnRoom(nav,v,p,yaw,off,chart)?direct:null;
+}
+
+function nsPlan(nav,v,origin=null,old=null){
+  const choices=nsDockChoices(nav,old);
+  if(!choices.length)return null;
+  const chart=nsChart(nav,v,14000),{w,l}=nsEnvelope(v);
+  const feet=nsCaptainFeet(v);
+  const station=feet?v.local(...feet)[2]-v.pz:0;
+  const at=(nav.nsDockCursor??0)%choices.length;
+  for(let i=0;i<Math.min(4,choices.length);i++){
+    const {d,a}=choices[(at+i)%choices.length],off=Math.atan2(d[3],-d[4]);
+    const edge=nsDockFace(d),run=Math.max(8.4,v.radius+3.1);
+    for(const gap of [6,6.5,7])for(const sign of [1,-1]){
+      const yaw=off+sign*Math.PI*.5;
+      const berth=nsAt(nsAt(edge,off,w+gap),yaw,station);
+      const gate=nsAt(berth,yaw,-run);
+      if(!nsRoom(nav,v,berth,yaw,chart,true)||
+         !nsBerthSpace(nav.w,v,berth,yaw)||
+         !nsLeg(nav,v,gate,berth,chart,true)||
+         !nsBerthExit(nav,v,berth,yaw,off,chart))continue;
+
+      // Turn past the end of a short dock, or come in diagonally
+      // on a shallower bearing when the waterfront runs much longer.
+      for(const [back,wide] of [[0,Math.max(8.2,v.radius+2)],
+                               [Math.max(12,l*2.8),2.2],
+                               [Math.max(18,l*3.8),2.9]]){
+        const outer=nsAt(nsAt(gate,yaw,-back),off,wide);
+        const approach=nsBearing(outer,gate);
+        if(!nsTurnRoom(nav,v,gate,approach,yaw,chart)||
+           !nsLeg(nav,v,outer,gate,chart,true))continue;
+        const starts=origin?[origin]:[0,.42,-.42,.84,-.84,1.20,-1.20]
+          .map(turn=>nsEntry(nav,v,outer,off+turn,a));
+        for(const start of starts){
+          if(!start||nsGap(start,outer)<.5)continue;
+          const inbound=nsBearing(start,outer);
+          if(!nsRoom(nav,v,start,inbound,chart,true)||
+             !nsTurnRoom(nav,v,outer,inbound,approach,chart)||
+             !nsLeg(nav,v,start,outer,chart))continue;
+          return {dock:d,route:[start,outer,gate,berth]};
+        }
+      }
+    }
+  }
+  nav.nsDockCursor=(at+4)%choices.length;
+  return null;
+}
+function nsBrake(nav,v){
+  const along=v.vx*Math.sin(v.yaw)-v.vz*Math.cos(v.yaw);
+  nav.steer(v,v.yaw,clamp(-along*.58,-.65,.65));
+}
+function nsDrive(nav,v,goal,astern=false){
+  const p=nsXZ(v),d=nsGap(p,goal),h=nsBearing(p,goal);
+  const speed=Math.hypot(v.vx,v.vz);
+  if(d<.10){nsBrake(nav,v);return true;}
+  const rev=astern&&Math.abs(nvClampAngle(h-v.yaw))>2.50;
+  const yaw=nvClampAngle(h+(rev?Math.PI:0)),err=nvClampAngle(yaw-v.yaw);
+  const chart=nsChart(nav,v,2400);
+  const lead=nsAt(p,h,Math.min(d,.55+speed*.61+speed*speed/8));
+  const drift=[p[0]+v.vx*.48,p[1]+v.vz*.48];
+  const turn=v.yaw+clamp(err,-.26,.26);
+  if(!nsRoom(nav,v,p,turn,chart,true)||
+     (speed>.22&&!nsRoom(nav,v,drift,turn,chart,true))||
+     (Math.abs(err)<.42&&!nsRoom(nav,v,lead,yaw,chart,true))){
+    nsBrake(nav,v);return false;
+  }
+  const rate=Math.min(rev?2.05:3.25,Math.max(0,(d-.08)*1.45))*
+    (1-smooth(.17,.58,Math.abs(err)))*(rev?-1:1);
+  const along=v.vx*Math.sin(v.yaw)-v.vz*Math.cos(v.yaw);
+  const feed=1.48*rate/(6.7*(1+(rev?0:pgSailBonus(v.sailArea))));
+  nav.steer(v,yaw,clamp(feed+(rate-along)*.55,-.65,1));
+  return true;
+}
+function nsStopHorizontal(v){
+  v.vx=v.vz=v.turn=v.nvSteer=v.nvThrottle=0;
+}
+function nsServiceHeld(v,actors,now){
+  if(actors.some(a=>{
+    const p=a.p;
+    return a.climb?.ship===v||
+      (p.rider===v&&p.ground&&!p.swim&&v.overlap(p.x,p.y-.055,p.z,RADIUS,.053));
+  }))v.nsBoardUntil=now+.85;
+  return now<(v.nsBoardUntil??0)||now<(v.nsHailUntil??0);
+}
+function nsServed(nav,m){
+  const c=nav.nsCal;
+  if(c.last===null||c.last<m.day){
+    c.last=m.day;c.prices=m.prices.slice();
+  }
+}
+function nsPark(nav,v,m,p,goal,speed){
+  if(nsGap(p,goal)>.92)return false;
+  const yaw=nsBearing(m.route[2],goal),err=Math.abs(nvClampAngle(yaw-v.yaw));
+  const chart=nsChart(nav,v,2200);
+  const inBand=h=>{
+    const gap=nsHullGap(v,m.dock,p,h);
+    return gap>=NS_BERTH_MIN-EPS&&gap<=NS_BERTH_MAX+EPS;
+  };
+  if(!inBand(yaw)||!nsRoom(nav,v,p,yaw,chart,true))return false;
+  if(speed>.37){nsBrake(nav,v);return true;}
+  if(err>.13||!inBand(v.yaw)){
+    if(!nsTurnRoom(nav,v,p,v.yaw,yaw,chart))return false;
+    nav.steer(v,yaw,0);return true;
+  }
+  if(!nsRoom(nav,v,p,v.yaw,chart,true)||!nsBerthSpace(nav.w,v,p,v.yaw))return false;
+  if(nav.w.clock<(m.exitCheckAt??0)){nsBrake(nav,v);return true;}
+  if(!nsBerthExit(nav,v,p,v.yaw,Math.atan2(m.dock[3],-m.dock[4]),chart)){
+    m.exitCheckAt=nav.w.clock+.65;return false;
+  }
+  nsStopHorizontal(v);v.moored=true;m.state="berthed";
+  nsServed(nav,m);
+  return true;
+}
+
+function nsPrices(nav,serial){
+  const old=nav.nsCal.prices;
+  return Array.from({length:NS_HAT_COUNT},(_,i)=>{
+    const roll=hash(i+1,serial,nav.nsCal.day,nav.w.gen.s^0x28c789ab);
+    const p=2+roll%(old?8:9);
+    return old&&p>=old[i]?p+1:p; // Skip this item's previous price.
+  });
+}
+function nsMerchantLook(nav,id){
+  const n=hash(id,71,nav.nsCal.day,nav.w.gen.s^0x229cf263);
+  return {sex:n&1?"female":"male",hair:(n>>>3)%AV_HAIR.length,
+    skin:(n>>>10)%AV_SKIN.length,outfit:(n>>>19)%AV_OUTFIT.length};
+}
+function nsLeave(v){
+  const m=v.nsMerchant;
+  m.state="out";m.leg=-1;
+  m.progressAt=undefined;m.egress=null;
+  v.moored=false;v.nvThrottle=v.nvSteer=0;
+}
+
+// For a tight legacy berth, a padded chart can reject the starting pose
+// even when the actual hull has room to move. Probe the existing collision
+// solver at trial poses. Nothing is advanced, journaled, or sent to guests.
+function nsExitProbe(nav,v){
+  const fleet=nav.s.fleet,actors=nav.actors(),passengers=new Map();
+  for(const a of actors){
+    const p=a.p;
+    if(p.driver===v&&p.seat)passengers.set(a,p.seat.slice());
+    else if(p.rider===v)passengers.set(a,v.local(p.x,p.y,p.z));
+  }
+  return (q,yaw)=>{
+    const x=v.x,z=v.z,h=v.yaw,blocker=v.nsBlocker;
+    try{
+      [v.x,v.z]=q;v.setYaw(yaw);
+      return !fleet.blocked(v,actors,passengers);
+    }finally{
+      v.x=x;v.z=z;v.setYaw(h);v.nsBlocker=blocker;
+    }
+  };
+}
+function nsTightManeuver(clear,v,p,yaw,gear,span){
+  const delta=nvClampAngle(yaw-v.yaw);
+  const steps=Math.max(1,Math.ceil(Math.abs(delta)*v.radius/.23));
+  if(steps>24)return false;
+  for(let j=0;j<=steps;j++)
+    if(!clear(p,v.yaw+delta*j/steps))return false;
+  return span<=0||nsLaneClear(clear,p,yaw,gear,span,.22);
+}
+
+function nsFindExit(nav,v,m,e,p,now){
+  const face=nsDockFace(m.dock),off=Math.atan2(m.dock[3],-m.dock[4]);
+  const near=nsGap(p,face)<24;
+  const seaward=(p[0]-face[0])*m.dock[3]+(p[1]-face[1])*m.dock[4];
+  const preferred=near&&seaward<16?off:nsEndRange(nav,v);
+  const reject=lane=>e.bad.some(b=>b.until>now&&b.tight===lane.tight&&
+    nsGap(b.p,p)<2&&Math.abs(nvClampAngle(b.h-nsExitHeading(lane)))<.26)||
+    e.trail.some(q=>nsGap(q,p)>.70&&nsGap(q,lane.goal)<(lane.tight?.60:1.2));
+
+  // Use the same checks as berth selection, but against the live harbor
+  // and from the actual pose. Player construction does not reserve a berth.
+  const chart=nsChart(nav,v,9000);
+  if(e.first&&near){
+    const lane=nsBerthExit(nav,v,p,v.yaw,off,chart,reject);
+    if(lane)return lane;
+  }
+  for(const a of [0,.42,-.42,.86,-.86,1.28,-1.28,1.88,-1.88,2.48,-2.48,Math.PI]){
+    const h=preferred+a;
+    const gears=Math.abs(nvClampAngle(h-v.yaw))>1.90?[-1,1]:[1];
+    for(const gear of gears){
+      const yaw=h+(gear<0?Math.PI:0);
+      for(const span of [near?9:18,6]){
+        const lane=nsExitLane(p,yaw,gear,span);
+        if(reject(lane)||!nsTransitClear(nav,v,p,yaw,gear,span,chart)||
+           !nsTurnRoom(nav,v,p,v.yaw,yaw,chart))continue;
+        return lane;
+      }
+    }
+  }
+
+  // Short, slow recovery legs. Favor progress seaward, with the old gate
+  // as a tiebreaker when backing along a pier. No unchecked sideways moves.
+  const gate=m.route[2],d=nsGap(p,gate);
+  const hint=d>.5&&d<28?nsBearing(p,gate):preferred;
+  const lanes=[];
+  for(const turn of [0,.24,-.24,.46,-.46,.72,-.72])for(const gear of [1,-1]){
+    const lane=nsExitLane(p,v.yaw+turn,gear,1.15,true);
+    if(reject(lane))continue;
+    const h=nsExitHeading(lane);
+    lane.rank=Math.cos(h-preferred)+.28*Math.cos(h-hint)-.48*Math.abs(turn);
+    lanes.push(lane);
+  }
+  lanes.sort((a,b)=>b.rank-a.rank);
+  const probe=nsExitProbe(nav,v);
+  let budget=110;
+  const clear=(q,h)=>budget-- >0&&probe(q,h);
+  for(const lane of lanes){
+    if(budget<=0)break;
+    if(nsTightManeuver(clear,v,p,lane.yaw,lane.gear,1.15))return lane;
+  }
+  return null;
+}
+
+function nsExitLookahead(nav,v,lane,p,error,left,speed){
+  const chart=lane.tight?null:nsChart(nav,v,2500);
+  const clear=lane.tight?nsExitProbe(nav,v):
+    (q,h)=>nsRoom(nav,v,q,h,chart,true);
+  const turn=v.yaw+clamp(error,-.20,.20);
+  if(lane.tight?!nsTightManeuver(clear,v,p,turn,lane.gear,0):!clear(p,turn))
+    return false;
+  const drift=[p[0]+v.vx*.43,p[1]+v.vz*.43];
+  if(speed>.22&&!clear(drift,turn))return false;
+  if(lane.align)return true;
+  const span=Math.min(Math.max(0,left)+.12,.25+speed*.54+speed*speed/9,
+    lane.tight?1.1:3.2);
+  return nsLaneClear(clear,p,v.yaw,lane.gear,span,lane.tight?.22:.50);
+}
+
+function nsExit(nav,v,m){
+  if(nsOutside(nav,v)){
+    nav.s.fleet.drop(v);nav.s.wild.repairShips();return;
+  }
+  if(!v.nvReady){
+    v.nvThrottle=v.nvSteer=0;m.progressAt=undefined;return;
+  }
+  const p=nsXZ(v),now=nav.w.clock,speed=Math.hypot(v.vx,v.vz);
+  if(nav.actors().some(a=>a.p.driver===v||a.p.rider===v||a.climb?.ship===v)&&
+     nsGap(p,nsDockFace(m.dock))>28){
+    nsBrake(nav,v);m.progressAt=undefined;return;
+  }
+
+  // Runtime only. Old saves and guest offer packets keep their format.
+  const e=m.egress??={first:true,run:null,next:0,bad:[],trail:[p]};
+  if(!e.run){
+    nsBrake(nav,v);
+    if(now<e.next)return;
+    // Brake before replanning, but do not wait forever on a cross-current.
+    if(speed>.44&&now<(e.brakeUntil??=now+1.1))return;
+    e.brakeUntil=undefined;
+    e.bad=e.bad.filter(b=>b.until>now);
+    e.run=nsFindExit(nav,v,m,e,p,now);
+    if(!e.run){e.next=now+1.15;return;}
+    m.progressAt=undefined;
+  }
+
+  const lane=e.run,fx=Math.sin(lane.yaw),fz=-Math.cos(lane.yaw);
+  const error=nvClampAngle(lane.yaw-v.yaw);
+  const left=lane.gear*((lane.goal[0]-p[0])*fx+(lane.goal[1]-p[1])*fz);
+  const reset=align=>{
+    lane.align=align;lane.best=Infinity;lane.checkAt=0;m.progressAt=undefined;
+  };
+  if(lane.align===null||(!lane.align&&Math.abs(error)>.24))
+    reset(Math.abs(error)>.08);
+  if(lane.align&&Math.abs(error)<.075&&Math.abs(v.turn)<.12)
+    reset(false);
+
+  if(!lane.align&&left<=.38&&speed<.44){
+    if(!lane.tight)e.first=false;
+    e.trail.push(p);
+    if(e.trail.length>8)e.trail.shift();
+    e.run=null;m.progressAt=undefined;nsBrake(nav,v);return;
+  }
+
+  const progress=lane.align?Math.abs(error):left;
+  const step=lane.align?.035:lane.tight?.12:.24;
+  if(m.progressAt===undefined||progress<lane.best-step){
+    lane.best=progress;m.progressAt=now;
+  }
+  const fail=()=>{
+    e.bad.push({h:nsExitHeading(lane),p,tight:lane.tight,until:now+7});
+    if(e.bad.length>6)e.bad.shift();
+    e.run=null;e.next=now+.85;m.progressAt=undefined;nsBrake(nav,v);
+  };
+  if(now-m.progressAt>4.5){fail();return;}
+  if(now>=lane.checkAt){
+    lane.checkAt=now+.25;
+    if(!nsExitLookahead(nav,v,lane,p,error,left,speed)){fail();return;}
+  }
+  if(lane.align){nav.steer(v,lane.yaw,0);return;}
+
+  // Stable gear and hull heading for the whole leg; Fleet.step owns all
+  // translation, yaw, buoyancy, rider motion, and collision response.
+  const max=lane.tight?.78:lane.gear<0?1.95:3.25;
+  const rate=lane.gear*Math.min(max,Math.max(0,(left-.08)*1.45))*
+    (1-smooth(.12,.34,Math.abs(error)));
+  const along=v.vx*Math.sin(v.yaw)-v.vz*Math.cos(v.yaw);
+  const feed=1.48*rate/(6.7*(1+(rate>0?pgSailBonus(v.sailArea):0)));
+  nav.steer(v,lane.yaw,clamp(feed+(rate-along)*.55,-.65,1));
+}
+function nsMerchantTick(nav){
+  const s=nav.s,w=nav.w,fleet=s.fleet,cal=nav.nsCal,now=w.clock;
+  const v=fleet.ships.find(q=>q.nsMerchant);
+  if(v){
+    const m=v.nsMerchant;
+    if(v.wreck)return;
+    if(!v.primaryHelm){s.debris.wreck(v,"helm destroyed",true);return;}
+    v.nvReady=nav.shipColumns(v,false);
+    if(m.state!=="out"&&(cal.day!==m.day||s.phase>=NS_DUSK))nsLeave(v);
+    if(m.state!=="out"&&now>=(m.dockAt??0)){
+      m.dockAt=now+1;
+      if(!nsDockStillWorks(w,m.dock))nsLeave(v);
+    }
+    if(nsServiceHeld(v,nav.actors(),now)){
+      nsStopHorizontal(v);m.progressAt=undefined;return;
+    }
+    if(m.state==="out"){nsExit(nav,v,m);return;}
+    if(!v.nvReady||m.state==="berthed"){v.nvThrottle=v.nvSteer=0;return;}
+
+    const p=nsXZ(v),berth=m.route[3],yaw=nsBearing(m.route[2],berth);
+    // A saved inbound course from the old build can still aim at a
+    // close-in berth. Do not finish that approach under the new rules.
+    if(nsHullGap(v,m.dock,berth,yaw)<NS_BERTH_MIN-EPS){
+      const plan=nsPlan(nav,v,p,m.dock);
+      if(plan)Object.assign(m,plan,{leg:1,progress:p,progressAt:now,retryAt:now+3});
+      else nsLeave(v);
+      nsBrake(nav,v);return;
+    }
+    const goal=m.route[m.leg],last=m.leg===3,speed=Math.hypot(v.vx,v.vz);
+    if(!last&&nsGap(p,goal)<.66&&speed<.83){
+      m.leg++;m.progressAt=undefined;nsBrake(nav,v);return;
+    }
+    if(last&&nsPark(nav,v,m,p,goal,speed))return;
+    if(!m.progress||nsGap(m.progress,p)>.70||m.progressAt===undefined){
+      m.progress=p;m.progressAt=now;
+    }
+    if(now-m.progressAt>5&&now>=(m.retryAt??0)){
+      m.retryAt=now+3;
+      const route=nsPlan(nav,v,p,m.dock);
+      if(route){Object.assign(m,route,{leg:1,progress:p,progressAt:now});return;}
+      if(now-m.progressAt>25){nsLeave(v);nsBrake(nav,v);return;}
+    }
+    nsDrive(nav,v,goal);return;
+  }
+
+  if(fleet.ships.length>=MAX_SHIPS||cal.booked===cal.day||
+     (cal.last!==null&&cal.day-cal.last<3)||s.phase>=NS_DAWN||
+     now<(nav.nsPlanAt??0)||cal.serial>=Number.MAX_SAFE_INTEGER-2)return;
+  const dawn=(NS_DAWN-s.phase)*NS_DAY_SECONDS;
+  const view=Math.max(48,...nav.actors().map(nsView));
+  if(dawn>(view+100)/3.15+24)return;
+  nav.nsPlanAt=now+2;
+  const boat=nsMerchantHull(0,0,0),plan=nsPlan(nav,boat);
+  if(!plan)return;
+  const trip=plan.route.slice(1).reduce((n,p,i)=>n+nsGap(plan.route[i],p),0);
+  const eta=trip/3.13+17;
+  if(dawn>eta){nav.nsPlanAt=now+clamp((dawn-eta)*.75,.25,3);return;}
+  const id=++cal.serial;
+  boat.nsMerchant={...plan,visit:id,day:cal.day,state:"in",leg:1,
+    look:nsMerchantLook(nav,id),prices:nsPrices(nav,id)};
+  cal.booked=cal.day;
+  [boat.x,boat.z]=plan.route[0];
+  boat.setYaw(nsBearing(plan.route[0],plan.route[1]));
+  boat.nvReady=false;boat.nvThrottle=boat.nvSteer=0;
+  fleet.ships.push(boat);
+}
+
+function nsCaptainFeet(v){
+  const h=v.cells.get(v.primaryHelm);
+  if(!h||h.id!==B.HELM)return null;
+  const [dx,,dz]=ADJ[v.bow];
+  return v.world((h.x+.5)*EDGE-dx*.55,(h.y-1)*EDGE+3*EPS,(h.z+.5)*EDGE-dz*.55);
+}
+function nsMerchantFigure(v){
+  const m=v.nsMerchant,p=m&&nsCaptainFeet(v);
+  if(!p||v.wreck)return null;
+  const dock=m.dock,serving=m.state==="berthed";
+  const yaw=serving?nsBearing([p[0],p[2]],[(dock[0]+.5)*EDGE,(dock[2]+.5)*EDGE]):gunYaw(v);
+  return {id:"ns-merchant:"+m.visit,look:m.look,pose:{
+    p:[p[0],p[1]+AV_CENTER,p[2]],yaw,lean:0,gait:0,head:0,
+    stroke:0,swim:0,helm:serving?0:1,hat:NS_HAT_BASE+NS_HAT_COLORS+m.look.outfit
+  }};
+}
+function nsMerchantRay(s,cam,limit){
+  for(const v of s.fleet.ships){
+    if(!v.nsMerchant||Math.hypot(cam.x-v.x,cam.z-v.z)>limit+v.radius)continue;
+    const fig=nsMerchantFigure(v);if(!fig)continue;
+    const pos={x:fig.pose.p[0],y:fig.pose.p[1]-AV_CENTER,z:fig.pose.p[2],yaw:fig.pose.yaw};
+    const chest=wcTestBox(cam,pos,.54,1.32,.34,.016,limit);
+    const head=wcTestBox(cam,pos,.64,.54,.57,1.31,chest?.t??limit);
+    const h=head||chest;
+    if(h)return {kind:"merchant",ship:v,t:h.t,wcBox:h.box};
+  }
+  return null;
+}
+function nsLine(s,cam,p,reach){
+  const d=[p[0]-cam.x,p[1]-cam.y,p[2]-cam.z],len=Math.hypot(...d);
+  if(len<=.02||len>reach)return false;
+  const aim={...cam,f:d.map(x=>x/len)};
+  const block=s.solidTarget(aim);
+  return (!block||block.t>=len-EPS)&&
+    !ray([cam.x,cam.y,cam.z],aim.f,len,(x,y,z)=>!s.w.col(x,z)?{}:null);
+}
+const NS_PROVISION_PRICES=Object.freeze({[B.HARDTACK]:1,[B.GROG]:2});
+const NS_OFFER_IDS=Object.freeze([B.HARDTACK,B.GROG,
+  ...Array.from({length:NS_HAT_COUNT},(_,i)=>NS_HAT_BASE+i)]);
+const nsOfferOK=id=>isProvision(id)||nsHatOK(id);
+const nsOfferPrice=(m,id)=>isProvision(id)?NS_PROVISION_PRICES[id]:
+  nsHatOK(id)?m.prices[id-NS_HAT_BASE]:undefined;
+
+function nsShopReach(s,ref){
+  const v=ref?.ship,m=v?.nsMerchant;
+  if(!m||m.visit!==ref.visit||v.wreck||!s.fleet.ships.includes(v)||
+     s.p.driver||s.rest)return false;
+  const p=nsCaptainFeet(v);if(!p)return false;
+  const c=s.camera();
+  return [1.15,1.51].some(y=>nsLine(s,c,[p[0],p[1]+y,p[2]],REACH));
+}
+function nsOpenTrade(s,v){
+  const ref={ship:v,visit:v.nsMerchant?.visit};
+  if(!nsShopReach(s,ref))return s.say(s.p.driver?"Release the helm before trading.":
+    "Move within reach and keep the Merchant in sight.");
+  if(s.mpRemote){
+    const l=[...MP.links.values()].find(l=>l.actor===s&&l.ready);
+    if(!l||l.events.length>=24)return;
+    l.events.push({kind:"shop",ship:mpID(v),visit:ref.visit});
+  }else if(s===sim){
+    if(work||chatOpen||mode==="menu")return;
+    openWork("shop",ref);
+    if(work?.ref!==ref)return;
+  }
+  s.nsShopRef=ref;
+  // A bounded courtesy stop. The ship doesn't wait indefinitely for a
+  // client to report that it closed a dialogue or lost its connection.
+  v.nsHailUntil=s.w.clock+8;
+}
+const nsBuyWire=c=>mpShipID(c.ship)&&nsVisitID(c.visit)&&nsOfferOK(c.item);
+function nsBuy(s,cmd){
+  if(MP.role==="guest")return;
+  const ref=cmd.ref,item=cmd.item;
+  if(!ref?.ship||s.nsShopRef?.ship!==ref.ship||s.nsShopRef?.visit!==ref.visit||
+     !nsShopReach(s,ref)||!nsOfferOK(item))
+    return s.say("That merchant visit is no longer available.");
+  const m=ref.ship.nsMerchant,price=nsOfferPrice(m,item);
+  if(!saveInt(price,isProvision(item)?1:2,10))return s.say("That offer is unavailable.");
+  if((s.inv.counts.get(B.GOLD)||0)<price)
+    return s.say(`You need ${price} Gold block${price===1?"":"s"}.`);
+  if(!exchange(s.inv,[[B.GOLD,price]],[[item,1]]))
+    return s.say("Purchase failed. The inventory stack is full.");
+  nsServed(s.naval,m);
+  s.say(`Bought ${itemName(item)} for ${price} Gold block${price===1?"":"s"}.`);
+}
+function nsCloseTrade(v,message){
+  if(work?.kind!=="shop"||work.ref?.ship!==v)return;
+  closeWork(false);
+  sim.say(message);
+}
+// Cannon impacts use the unchanged fleet damage/fracture/debris path.
+// In particular, neither a berth nor a service stop shields the helm.
+const nsDropTradeBase=Fleet.prototype.drop;
+Fleet.prototype.drop=function(v){
+  const merchant=!!v.nsMerchant&&this.ships.includes(v);
+  nsDropTradeBase.call(this,v);
+  if(!merchant)return;
+  for(const a of mpActors(this.w,this.w.naval?.s))
+    if(a.nsShopRef?.ship===v)a.nsShopRef=null;
+  if(sim?.fleet===this)
+    nsCloseTrade(v,v.wreck?"The merchant ship is sinking.":"The Merchant has left.");
+};
+function nsRenderShop(force){
+  const a=work,inv=sim.inv;
+  if((MP.role==="guest"&&(!MP.synced||MP.paused))||!nsShopReach(sim,a.ref)){
+    nsCloseTrade(a.ref?.ship,"The merchant is no longer available.");return;
+  }
+  if(a.seen!==sim.noticeVersion){a.seen=sim.noticeVersion;$("workMsg").textContent=sim.notice;}
+  if(!force&&a.rev===inv.rev)return;
+  a.rev=inv.rev;
+  const focused=document.activeElement?.dataset?.workFocus,offers=$("nsOffers"),
+    gold=inv.counts.get(B.GOLD)||0,visit=a.ref.ship.nsMerchant;
+  $("workTitle").textContent="Merchant Shop";
+  $("workInstructions").textContent=
+    "Set provisions on a solid surface or a moored deck. The first hat you carry is worn automatically.";
+  $("workMain").hidden=$("workHelp").hidden=$("nsInventoryLabel").hidden=workItems.hidden=true;
+  $("nsShop").hidden=false;
+  $("nsGold").textContent=`Your Gold: ${gold} block${gold===1?"":"s"}`;
+  offers.replaceChildren();
+  for(const id of NS_OFFER_IDS){
+    const price=nsOfferPrice(visit,id),label=itemName(id);
+    const b=workButton(`${label} — ${price} Gold`,"offer"+id,()=>{
+      if(work!==a)return;
+      if(!sim.submitUi({kind:"shop",ref:a.ref,item:id}))
+        $("workMsg").textContent="Wait for the last purchase to finish.";
+    });
+    b.disabled=gold<price||!inv.canAdd(id);
+    const name=document.createElement("span"),cost=document.createElement("small");
+    name.textContent=label;cost.textContent=`${price} Gold`;
+    b.append(workIcon(id),name,cost);offers.append(b);
+  }
+  if(focused){
+    const b=[...offers.children].find(q=>q.dataset.workFocus===focused);
+    if(b&&!b.disabled)b.focus({preventScroll:true});
+    else $("workClose").focus({preventScroll:true});
+  }
+}
+
+function nsSpeech(cam,figures,distance){
+  const el=$("nsSpeech");el.hidden=true;
+  if(mode==="menu"||work)return;
+  const f=figures.find(q=>q.pose.surrender);
+  if(!f)return;
+  const p=f.pose.p,head=[p[0],p[1]+.67,p[2]];
+  if(!nsLine(sim,cam,head,Math.min(REACH,distance-1)))return;
+  const delta=[p[0]-cam.x,p[1]+1.18-cam.y,p[2]-cam.z];
+  const z=dot(delta,cam.f);if(z<.15)return;
+  const tan=Math.tan(68*Math.PI/360);
+  const x=50+50*dot(delta,cam.r)/(z*tan*canvas.width/canvas.height);
+  const y=50-50*dot(delta,cam.u)/(z*tan);
+  if(x<3||x>97||y<4||y>98)return;
+  el.style.left=x+"%";el.style.top=y+"%";el.hidden=false;
+}
+
+const nsTargetOriginal=Simulation.prototype.target;
+Simulation.prototype.target=function(cam=this.camera()){
+  const hit=nsTargetOriginal.call(this,cam);
+  return nsMerchantRay(this,cam,hit?.t??REACH)||hit;
+};
+const nsEditOriginal=Simulation.prototype.edit;
+Simulation.prototype.edit=function(action){
+  if(action==="primary"||action==="collect"){
+    const hit=this.target();
+    if(hit?.kind==="merchant"){
+      if(action==="primary"&&MP.role!=="guest")return nsOpenTrade(this,hit.ship);
+      return;
+    }
+  }
+  return nsEditOriginal.call(this,action);
+};
+const nsBoardOriginal=Simulation.prototype.board;
+Simulation.prototype.board=function(hit){
+  if(!this.p.driver&&hit?.ship?.nsMerchant)return this.say(NS_MERCHANT_MESSAGE);
+  return nsBoardOriginal.call(this,hit);
+};
+const nsMoorOriginal=Simulation.prototype.launchOrMoor;
+Simulation.prototype.launchOrMoor=function(hit){
+  if((this.p.driver||hit?.ship)?.nsMerchant)return this.say(NS_MERCHANT_MESSAGE);
+  return nsMoorOriginal.call(this,hit);
+};
+const nsEditBoatOriginal=Simulation.prototype.editBoat;
+Simulation.prototype.editBoat=function(hit,action){
+  if(hit.ship?.nsMerchant)return this.say(NS_MERCHANT_MESSAGE);
+  return nsEditBoatOriginal.call(this,hit,action);
+};
+const nsFiguresOriginal=avWorldFigures;
+avWorldFigures=function(s,localPose){
+  const list=nsFiguresOriginal(s,localPose);
+  for(const v of s.fleet.ships)if(v.nsMerchant){
+    const f=nsMerchantFigure(v);if(f)list.push(f);
+  }
+  return list;
+};
+const nsHudOriginal=hud;
+hud=function(now,hit,pose=null){
+  if(hit?.kind==="merchant"){
+    nsHudOriginal(now,null,pose);
+    $("target").textContent=sim.p.driver?
+      "Merchant · Release the helm to trade":"Merchant · Click to trade";
+    return;
+  }
+  nsHudOriginal(now,hit,pose);
+  if(hit?.ship?.nvPirate?.nsState==="surrender"&&!hit.water)
+    $("target").textContent="Pirate captain surrendered";
+};
+
+const nsPricesOK=p=>Array.isArray(p)&&p.length===NS_HAT_COUNT&&p.every(n=>saveInt(n,2,10));
+const nsDayOK=n=>saveInt(n,0,Number.MAX_SAFE_INTEGER-1);
+const nsDockOK=d=>Array.isArray(d)&&d.length===5&&
+  saveInt(d[0],-SAVE_COORD/EDGE,SAVE_COORD/EDGE)&&saveInt(d[2],-SAVE_COORD/EDGE,SAVE_COORD/EDGE)&&
+  saveInt(d[1],0,H-1)&&SIDES.some(([x,z])=>d[3]===x&&d[4]===z);
+
+function nsPackOffer(v){
+  const m=v.nsMerchant;
+  return m?{visit:m.visit,day:m.day,state:m.state,look:avCopy(m.look),
+    prices:m.prices.slice(),dock:m.dock.slice()}:null;
+}
+function nsReadOffer(m){
+  if(m===null)return null;
+  saveOK(saveObject(m)&&nsVisitID(m.visit)&&nsDayOK(m.day)&&
+    ["in","berthed","out"].includes(m.state)&&avValid(m.look)&&
+    nsPricesOK(m.prices)&&nsDockOK(m.dock),"Invalid merchant visit.");
+  return {visit:m.visit,day:m.day,state:m.state,look:avCopy(m.look),
+    prices:m.prices.slice(),dock:m.dock.slice()};
+}
+function nsMerchantRecordOK(m,record,cells,hostile){
+  return !hostile&&!record.wreck&&record.moored===(m.state==="berthed")&&
+    !!record.primaryHelm&&cells.get(record.primaryHelm)?.id===B.HELM&&
+    ![...cells.values()].some(q=>isCannon(q.id));
+}
+function nsFleetOK(ships){
+  const pirate=ships.filter(v=>v.nvPirate).length,
+    merchant=ships.filter(v=>v.nsMerchant).length;
+  return pirate<=1&&merchant<=1&&ships.length-pirate-merchant<=MAX_PLAYER_SHIPS;
+}
+function nsSave(s,ids,budget){
+  const {day,last,booked,serial,prices}=s.naval.nsCal;
+  const ships=s.fleet.ships,v=ships.find(q=>q.nsMerchant),
+    pirate=ships.find(q=>q.nvPirate&&!q.wreck)?.nvPirate;
+  const state=pirate?.nsState??"combat";
+  chargeSave(budget,1+Number(!!pirate)+(v?NS_HAT_COUNT+6:0));
+  return {version:1,day,last,booked,serial,prices:prices?.slice()??null,
+    raid:pirate?{state,left:state==="surrender"?
+      clamp(pirate.nsEnd-s.w.clock,0,NS_SURRENDER):0}:null,
+    merchant:v?{...nsPackOffer(v),ship:ids.get(v),leg:v.nsMerchant.leg,
+      route:v.nsMerchant.route.map(p=>p.slice())}:null};
+}
+function nsReadSave(a,ships,naval,budget){
+  if(a.version<18)return null;
+  const q=a.commerce;
+  saveOK(saveObject(q)&&q.version===1&&nsDayOK(q.day)&&
+    (q.last===null||saveInt(q.last,0,q.day))&&
+    (q.booked===null||saveInt(q.booked,q.last??0,q.day))&&
+    (q.last===null||q.booked!==null)&&
+    saveInt(q.serial,0,Number.MAX_SAFE_INTEGER-1)&&
+    (q.last===null?q.prices===null:nsPricesOK(q.prices)),
+    "Invalid merchant calendar.");
+  const raid=q.raid;
+  saveOK(naval?.pirate?saveObject(raid)&&nsRaidOK(raid.state)&&
+    saveNum(raid.left,0,NS_SURRENDER)&&(raid.state==="surrender"||raid.left===0):
+    raid===null,"Invalid pirate encounter outcome.");
+  const m=nsReadOffer(q.merchant);
+  chargeSave(budget,1+Number(!!raid)+(m?NS_HAT_COUNT+6:0));
+  if(m){
+    const src=q.merchant;
+    const r=ships[src.ship];
+    saveOK(saveInt(src.ship,0,ships.length-1)&&r&&src.ship!==naval?.pirate?.ship&&
+      a.player.driver!==src.ship&&nsMerchantRecordOK(m,r.record,r.cells,false)&&
+      m.day===q.booked&&m.visit===q.serial&&
+      (m.state==="out"||m.day===q.day)&&
+      (m.state==="berthed"?src.leg===3:m.state==="in"?
+        saveInt(src.leg,1,3):saveInt(src.leg,-1,2))&&
+      Array.isArray(src.route)&&src.route.length===4&&src.route.every(p=>
+        Array.isArray(p)&&p.length===2&&p.every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))),
+      "Invalid merchant vessel or route.");
+    Object.assign(m,{ship:src.ship,leg:src.leg,route:src.route.map(p=>p.slice())});
+  }
+  return {day:q.day,last:q.last,booked:q.booked,serial:q.serial,
+    prices:q.prices?.slice()??null,merchant:m,raid};
+}
+function nsRestore(s,data){
+  if(!data)return;
+  const {day,last,booked,serial,prices}=data;
+  s.naval.nsCal={day,last,booked,serial,prices};
+  if(data.raid&&s.naval.encounter?.nvPirate){
+    const a=s.naval.encounter.nvPirate;
+    a.nsState=data.raid.state;
+    if(a.nsState==="surrender")a.nsEnd=s.w.clock+data.raid.left;
+  }
+  if(data.merchant){
+    const {ship,...m}=data.merchant,v=s.fleet.ships[ship];
+    v.nsMerchant=m;v.nvReady=false;v.nvThrottle=v.nvSteer=0;
+  }
+}
+
+// Use the already-berthed flat-ocean fixture, but load each departure
+// through the real save codec. No test path is installed in live play.
+function nsDepartureRegression(game,check){
+  const snapshot=encodeGame(game).text;
+  for(const kind of ["clear","occupied","tight save"]){
+    const wire=JSON.parse(snapshot),book=wire.commerce.merchant;
+    if(kind==="tight save"){
+      const r=wire.ships[book.ship],old=game.fleet.ships[book.ship];
+      const yaw=nsBearing(book.route[2],book.route[3]);
+      const off=Math.atan2(book.dock[3],-book.dock[4]);
+      const p=nsAt(nsXZ(r),off,.045-nsHullGap(old,book.dock,nsXZ(r),yaw));
+      [r.x,r.z]=p;r.yaw=yaw;
+      book.route[3]=p;
+      book.route[2]=nsAt(p,yaw,-9);
+    }
+    const saved=decodeGame(JSON.stringify(wire)),src=game.world.gen;
+    const w=new World(saved.seed,saved.generatorVersion),f=new Fluid(w),fleet=new Fleet(w);
+    w.gen.profile=src.profile;w.gen.column=src.column;w.gen.structureColumn=src.structureColumn;
+    w.edits=saved.solids;w.wetEdits=saved.water;w.clock=saved.clock;
+    const s=new Simulation(w,f,fleet),nav=s.naval;
+    w.mpActors=[s];nav.at=()=>null;
+    const {record:r,cells,hold,reload}=saved.ships[saved.commerce.merchant.ship];
+    const v=new Ship(r.x,r.y,r.z,cells,r.px,r.pz);
+    v.setYaw(r.yaw);
+    Object.assign(v,{vx:r.vx,vy:r.vy,vz:r.vz,turn:r.turn,moored:r.moored,aground:r.aground});
+    v.reloadUntil=Float64Array.from(reload,n=>w.clock+n);
+    installHold(v,hold);fleet.ships.push(v);nsRestore(s,saved.commerce);
+    const {x,y,z}=saved.player;
+    Object.assign(s.p,{x,y,z,driver:null,rider:null,seat:null,ground:true,swim:false});
+    s.phase=NS_DUSK;
+
+    nav.shipColumns(v,true,v.radius+5);
+    const start=nsXZ(v),terrain=JSON.stringify(twPackTerrain(w));
+    let neighbor=null;
+    if(kind==="tight save"){
+      check(!nsRoom(nav,v,start,v.yaw,nsChart(nav,v),true)&&nsExitProbe(nav,v)(start,v.yaw),
+        "tight berth fixture must block chart padding, not the real hull");
+    }
+    if(kind==="occupied"){
+      // Moored after the trader arrived, across its bow-first exit.
+      const [a,b]=nsAt(start,v.yaw,nsEnvelope(v).l+2);
+      const deck=new Map();
+      for(let j=0;j<6;j++)for(let i=0;i<4;i++)
+        deck.set(key3(i,0,j),{x:i,y:0,z:j,id:B.PLANK});
+      neighbor=new Ship(a,SEA-.51*EDGE,b,deck,4*HALF,6*HALF);
+      neighbor.setYaw(v.yaw);neighbor.moored=true;fleet.ships.push(neighbor);
+      check(!nsShipClear(nav,v,nsAt(start,v.yaw,2),v.yaw),
+        "occupied fixture must obstruct the bow-first lane");
+    }
+
+    for(let i=0;i<7200&&fleet.ships.includes(v);i++){
+      w.clock+=1/60;
+      if(i%6===0){nav.shipColumns(v,true,v.radius+5);nsMerchantTick(nav);}
+      fleet.step(s,1/60,MP_EMPTY);
+    }
+    check(!fleet.ships.includes(v)&&nsOutside(nav,v)&&nsGap(start,nsXZ(v))>20,
+      kind+" departure did not sail clear and leave view");
+    check(JSON.stringify(twPackTerrain(w))===terrain&&
+      (!neighbor||(fleet.ships.includes(neighbor)&&neighbor.moored)),
+      kind+" departure changed the dock or disturbed a moored boat");
+  }
+}
+
+function nsRegression(){
+  const check=(ok,text)=>saveOK(ok,"Naval/merchant regression: "+text);
+  const w=new World("merchant-regression"),fluid=new Fluid(w),fleet=new Fleet(w);
+  const base=52, rock=new Array(LEVELS),wet=new Array(LEVELS);
+  for(let y=0;y<voxel(SEA);y++){
+    const dst=y<base?rock:wet,idx=y>>4,i=(y&15)*256;
+    (dst[idx]??=new Uint8Array(4096)).fill(y<base?B.STONE:8,i,i+256);
+  }
+  w.gen.profile=()=>({b:OCEAN,w:SEA8,g:base});
+  w.gen.structureColumn=()=>null;
+  w.gen.column=(cx,cz)=>({cx,cz,b:rock.map(a=>a.slice()),w:wet.map(a=>a.slice()),
+    g:new Uint16Array(256).fill(base),top:new Uint16Array(256).fill(SEA8),
+    res:new Uint8Array(256).fill(1),fx:new Int8Array(256),fz:new Int8Array(256),
+    ripples:new Map()});
+  const s=new Simulation(w,fluid,fleet),nav=s.naval;
+  w.mpActors=[s];nav.at=()=>null;
+  const game={world:w,fluid,fleet,sim:s,settings:{viewDistance:64},resumeCurrents:new Map()};
+  const legacy=JSON.parse(encodeGame(game).text);
+  legacy.version=17;delete legacy.commerce;
+  check(decodeGame(JSON.stringify(legacy)).commerce===null,"v17 save migration");
+  s.phase=.98;nsSetPhase(s,1.03);
+  check(nav.nsCal.day===1&&Math.abs(s.phase-.03)<EPS,"calendar rollover");
+  s.phase=.243;
+  Object.assign(s.p,{x:7.75,y:SEA+.5,z:.25,driver:null,rider:null});
+  for(const x of [15,16])for(const z of [0,1]){
+    w.load(section(x),section(z));
+    check(w.setBlock(x,voxel(SEA),z,B.DOCK_PLANKS,true),"dock fixture");
+  }
+  nsMerchantTick(nav);
+  const m=fleet.ships.find(v=>v.nsMerchant);
+  check(m&&nsOutside(nav,m)&&m.batteries.every(b=>!b.length)&&
+    m.max[2]-m.min[2]>=20,"offscreen trader spawn or new hull");
+  const visit=m.nsMerchant,ref={ship:m,visit:visit.visit};
+  const v18=JSON.parse(encodeGame(game).text);
+  v18.version=18;
+  check(decodeGame(JSON.stringify(v18)).commerce.merchant.visit===visit.visit,
+    "v18 inbound visit migration");
+
+  let frames=0;
+  const tick=walk=>{
+    w.clock+=1/60;
+    if(frames++%6===0){
+      nav.shipColumns(m,true,m.radius+5);
+      nsMerchantTick(nav);
+    }
+    fleet.step(s,1/60,MP_EMPTY);
+    if(walk)mpBodyStep(s,1/60,MP_EMPTY,false);
+  };
+  const start=nsXZ(m),shore={...s.p};
+  for(let i=0;i<600&&nsGap(start,nsXZ(m))<.9;i++)tick(false);
+  check(nsGap(start,nsXZ(m))>=.9&&visit.state==="in","trader did not get under way");
+  const foot=m.world(m.px,3*EDGE+.30,15.5*EDGE);
+  Object.assign(s.p,{x:foot[0],y:foot[1],z:foot[2],vy:-2.7,ground:false,swim:false});
+  for(let i=0;i<30&&s.p.rider!==m;i++)tick(true);
+  check(s.p.rider===m,"boarding did not register on deck");
+  tick(true);
+  const board=nsXZ(m),yaw=m.yaw;
+  for(let i=0;i<85;i++)tick(true);
+  check(visit.state==="in"&&!m.moored&&nsGap(board,nsXZ(m))<EPS&&
+    Math.abs(nvClampAngle(yaw-m.yaw))<EPS,"boarder did not stop translation and turning");
+
+  s.camera=()=>{
+    const q=nsCaptainFeet(m);
+    return avLookAt([s.p.x,s.p.y+EYE,s.p.z],[q[0],q[1]+1.51,q[2]]);
+  };
+  check(nsShopReach(s,ref),"pre-dawn trade on an inbound ship");
+  const hatA=NS_HAT_BASE+NS_HAT_COLORS,hatB=NS_HAT_BASE;
+  s.nsShopRef=ref;s.inv.add(B.GOLD,40);
+  const orders=[hatA,hatB,B.HARDTACK,B.HARDTACK,B.GROG];
+  for(const item of orders)nsBuy(s,{kind:"shop",ref,item});
+  check(nsWorn(s.inv)===hatA&&s.inv.counts.get(B.HARDTACK)===2&&
+    s.inv.counts.get(B.GROG)===1&&s.inv.counts.get(B.GOLD)===
+      40-orders.reduce((n,id)=>n+nsOfferPrice(visit,id),0),"atomic purchases or hat order");
+  check(s.inv.take(hatA)&&s.inv.add(hatA)&&nsWorn(s.inv)===hatB,
+    "hat order after taking the first hat");
+  check(nsPrices(nav,visit.visit+1).every((p,i)=>p>=2&&p<=10&&p!==visit.prices[i]),
+    "hat price reroll");
+
+  Object.assign(s.p,shore);
+  for(let i=0;i<7500&&visit.state==="in";i++)tick(false);
+  const gap=nsHullGap(m,visit.dock,nsXZ(m),m.yaw);
+  check(visit.state==="berthed"&&m.moored&&gap>=NS_BERTH_MIN-EPS&&gap<=NS_BERTH_MAX+EPS&&
+    nsBerthSpace(w,m,nsXZ(m),m.yaw),
+    "real voyage did not park offshore (state "+visit.state+", gap "+gap.toFixed(2)+")");
+  nsDepartureRegression(game,check);
+
+  // The wider berth is not assumed to be within reach of the pier.
+  // Trade after boarding, and verify that dusk preserves the aboard hold.
+  const [mx,my,mz]=m.world(m.px,3*EDGE+3*EPS,15.5*EDGE);
+  Object.assign(s.p,{x:mx,y:my,z:mz,vy:0,ground:true,swim:false,rider:m,driver:null});
+  check(nsShopReach(s,ref),"Merchant not reachable after boarding at the offshore berth");
+  s.phase=NS_DUSK;nsMerchantTick(nav);
+  check(visit.state==="out"&&fleet.ships.includes(m)&&nsShopReach(s,ref),
+    "trade stopped at dusk instead of remaining open during departure");
+  const heldAt=nsXZ(m),heldYaw=m.yaw;
+  for(let i=0;i<66;i++)tick(true);
+  check(nsGap(heldAt,nsXZ(m))<EPS&&Math.abs(nvClampAngle(heldYaw-m.yaw))<EPS,
+    "dusk departure moved a ship while the boarder was in service");
+  Object.assign(s.p,shore);
+
+  const bx=81,by=voxel(SEA),bz=11;
+  w.load(section(bx),section(bz));
+  check(w.setBlock(bx,by,bz,B.PLANK,true),"provision launch deck");
+  s.inv.selected=B.GROG;s.place(bx,by+1,bz);
+  fleet.launch({x:bx,y:by,z:bz});
+  const raft=fleet.ships.find(v=>v!==m);
+  check(raft?.id(0,1,0)===B.GROG&&!watertight(B.GROG)&&!cubeBody(B.GROG)&&
+    raft.hold.wall[holdIndex(raft.hold,0,1,0)]===0,"launched fitting or hull-wall rule");
+  const gx=bx+2,gy=by+1;
+  check(w.setBlock(gx,by,bz,B.STONE,true),"biscuit support");
+  s.inv.selected=B.HARDTACK;s.place(gx,gy,bz);
+  const aim=dx=>({x:(gx+.5)*EDGE+dx,y:gy*EDGE+1,z:(bz+.5)*EDGE,f:[0,-1,0]});
+  check(s.solidTarget(aim(0))?.id===B.HARDTACK&&s.solidTarget(aim(.24))?.id===B.STONE,
+    "biscuit used a full-cube selection volume");
+  check(w.setWet(gx,gy,bz,8)&&pointWet(w,(gx+.5)*EDGE,gy*EDGE+.2,(bz+.5)*EDGE),
+    "biscuit blocked water");
+  const chest=[bx+4,by,bz];
+  check(w.setBlock(...chest,B.CHEST,true),"provision chest");
+  w.blockEdit(...chest).storage[0]={id:B.GROG,count:1};
+  const saved=decodeGame(encodeGame(game).text);
+  check(saved.counts.get(B.HARDTACK)===1&&nsWorn({counts:saved.counts})===hatB&&
+    saved.ships.some(q=>q.cells.get("0,1,0")?.id===B.GROG)&&
+    saved.solids.get(key2(section(chest[0]),section(chest[2])))
+      ?.get(pack(...chest))?.storage[0]?.id===B.GROG&&
+    saved.commerce.merchant.prices.join()===visit.prices.join(),"fitting/chest/visit save");
+  fleet.drop(raft);
+
+  // Exercise the real damage handler and real workshop close path.
+  // No bullets, timers, or UI overrides are installed in playable sessions.
+  const oldSim=sim,oldWork=work,oldHidden=workEl.hidden;
+  const gold=s.inv.counts.get(B.GOLD);
+  try{
+    sim=s;work={kind:"shop",ref,restoreLock:false};workEl.hidden=false;
+    m.nsHailUntil=w.clock+8;
+    const h=m.cells.get(m.primaryHelm);
+    const impact=m.world((h.x+.5)*EDGE,(h.y+.5)*EDGE,(h.z+.5)*EDGE);
+    s.ordnance.damage([{p:impact,id:GUN,wet:false,nvSource:NV_PLAYER_SHOT}],null,new Map());
+    check(m.wreck&&!fleet.ships.includes(m)&&s.debris.bodies.size===1&&
+      !work&&workEl.hidden&&s.nsShopRef===null&&!nsShopReach(s,ref),
+      "sinking did not remove vessel, close shop, and invalidate visit");
+    nsBuy(s,{kind:"shop",ref,item:B.GROG});
+    check(s.inv.counts.get(B.GOLD)===gold,"stale purchase after sinking");
+  }finally{sim=oldSim;work=oldWork;workEl.hidden=oldHidden;}
+  s.debris.dispose();delete s.camera;
+  nav.nsCal.day++;s.phase=.24;w.clock+=5;nsMerchantTick(nav);
+  check(!fleet.ships.length,"shortened three-day cooldown");
+  const makeRaid=()=>{
+    const v=nvSloop(33,20,0);
+    v.nvPirate={tier:6,look:avDefault(),target:null,side:0,wait:0,lost:0,evade:0,evadeYaw:0};
+    fleet.ships.push(v);nav.encounter=v;nav.shipColumns(v,true);
+    Object.assign(s.p,{x:v.x+12,y:SEA+1,z:v.z,rider:null,driver:null,ground:true,swim:false});
+    return v;
+  };
+  let v=makeRaid();
+  nav.pirateStep(v,NAV_CFG.PIRATE_REMOVE_DELAY);
+  check(v.nvPirate.nsState==="retreat"&&!s.debris.bodies.size&&fleet.ships.includes(v),
+    "lost target sank the pirate");
+  for(const d of VIEW_DISTANCES){
+    s.nsViewDistance=d;s.p.x=v.x+d+1;
+    check(!nsOutside(nav,v),"ship removed while its hull was in view");
+    s.p.x=v.x+d+v.radius+NS_CAMERA_PAD+1;
+    check(nsOutside(nav,v),"outside-view cleanup threshold");
+  }
+  nav.pirateStep(v,.1);
+  check(!fleet.ships.includes(v)&&!s.debris.bodies.size,"retreat created wreckage");
+
+  v=makeRaid();
+  const source=new Ship(v.x+v.radius,SEA,v.z,
+    new Map([["0,0,0",{x:0,y:0,z:0,id:B.PLANK}]]),HALF,HALF);
+  fleet.ships.push(source);
+  const [x,y,z]=v.world(2.75,1.5+3*EPS,8.25);
+  Object.assign(s.p,{x,y,z,rider:v});
+  check(!nsPinBoarder(nav,v),"ordinary boarding counted as pinning");
+  s.p.rider=source;
+  for(let i=0;i<8;i++){w.clock+=.1;nsNotePin(w,v,source);}
+  s.p.rider=v;
+  nav.pirateStep(v,.1);
+  check(v.nvPirate.nsState==="surrender","boarding a pinned ship did not trigger surrender");
+  w.clock+=4;
+  check(Math.abs(decodeGame(encodeGame(game).text).commerce.raid.left-6)<EPS,
+    "surrender countdown did not save");
+  w.clock+=5.95;nsRaidDeadline(nav);
+  check(fleet.ships.includes(v),"captain disappeared before ten seconds");
+  w.clock+=.05;nsRaidDeadline(nav);
+  check(!fleet.ships.includes(v)&&s.debris.bodies.size===1,"surrender did not hand off the wreck");
+}
+if(new URLSearchParams(location.search).get("merchantTest")==="1"){
+  status("Running pirate and merchant regressions…");
+  setTimeout(()=>{
+    try{nsRegression();status("PASS: offshore berths, clear and occupied departures, tight saved berth, boarding, trading, provisions, sinking, saves, retreat and surrender.");}
+    catch(e){console.error(e);status("FAIL: "+e.message);}
+  },0);
+  return;
 }
 
 function pgRegression(){
