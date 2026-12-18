@@ -126,7 +126,9 @@ body.work-open #chat,body.chat-open #crosshair,body.chat-open #target{visibility
 @media(max-width:620px) { .ns-offer-group { grid-template-columns:repeat(2,minmax(0,1fr)) } }
 @media(max-width:435px) { .ns-offer-group { grid-template-columns:minmax(0,1fr) } }
 #nsSpeech { position:absolute; z-index:2; transform:translate(-50%,-100%);
-  padding:.26rem .55rem; border-radius:5px; white-space:nowrap;
+  padding:.26rem .55rem; border-radius:5px; width:max-content;
+  max-width:min(26rem,calc(100vw - 16px)); white-space:normal;
+  text-align:center; overflow-wrap:anywhere;
   background:#101b21e8; border:1px solid var(--line); color:var(--ink) }
 
 /* Playable pirates: menu-only character editor. */
@@ -296,7 +298,9 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
         <details>
           <summary>Building &amp; crafting</summary>
           <ul>
-            <li>Left click collects blocks, water, fish, or animals. Right click places
+            <li>Left click collects blocks, water, fish, or animals. Hold left click
+              to keep collecting the same natural solid material. Water stays at
+              one pickup per click unless you use the Water Pump. Right click places
               the selected item or releases it. <kbd>Shift</kbd> + right click builds
               hull blocks above water.</li>
             <li><kbd>E</kbd> opens crafting. Use Crafting Help to see recipes.
@@ -336,7 +340,8 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
             <li><strong>Water Pump:</strong> aim at water and hold left click to pump
               nearby cells. <kbd>Shift</kbd> + left click still collects once as usual.</li>
             <li><strong>Compass:</strong> select it and look down to read the dial and
-              coordinates. <strong>Torch:</strong> select it to hold it; it goes out
+              coordinates. A gold dot on the rim points to your latest pirate clue.
+              <strong>Torch:</strong> select it to hold it; it goes out
               underwater and relights when dry.</li>
             <li>Catch a bobcat to tame it, then place it near a bed to give it a home.
               A pet parrot rides on your left shoulder while in inventory.</li>
@@ -1817,6 +1822,7 @@ class World {
     if(id===B.CAMPFIRE)c.fires.add(i);
     this.onBlock?.(x,y,z);
     this.gravity?.changed(x,y,z,old,id,c);
+    if(old===B.CHEST&&id!==B.CHEST)tgPruneGold(this);
     return true;
   }
   setWet(x,y,z,n,column=null) {
@@ -2657,7 +2663,7 @@ class Simulation {
     let jump=false;
     for(const action of this.actions) {
       if(this.rest){
-        if(action==="helm"||action==="primary")this.rest.wantUp=true;
+        if(action==="helm"||action==="primary"||action===TG_START)this.rest.wantUp=true;
         continue;
       }
       if(action==="view"){
@@ -2674,11 +2680,13 @@ class Simulation {
       else if(action==="time") nsSetPhase(this,this.phase+2/24);
       else if(action==="next"){wpResetActor(this);this.inv.next(1);}
       else if(action==="prev"){wpResetActor(this);this.inv.next(-1);}
+      else if(action===TG_START||action===TG_DRAG_START)tgStartMine(this,action,keys);
       else this.edit(action);
     }
     this.actions.length=0;
     this.runUi();
     wpStep(this,keys);
+    tgMineTick(this,keys);
     this.fluid.focus(p);
     this.fluidTime+=dt; this.boatTime+=dt;
     if(this.fluidTime+EPS>=1/12) {
@@ -2701,6 +2709,7 @@ class Simulation {
 // Inventory-only IDs deliberately live outside the Uint8 solid palette.
 const WATER_ITEM=256, FISH_ITEM=257, TORCH_ITEM=260, COMPASS_ITEM=261;
 const WATER_PUMP_ITEM=270, WP_HELD="WaterPumpHeld", WP_TAP="waterPumpTap";
+const TG_HELD="MineHeld",TG_START="mineStart",TG_DRAG_START="mineDragStart";
 const FISH_NAMES=["Coral Banded Fish","Turquoise Reef Fish","Blue-and-Gold Fish","Yellowfin Tuna","Bluefin Tuna"];
 
 // Wildlife inventory IDs are not voxel material IDs.
@@ -2713,10 +2722,10 @@ const WC_BIRD_ITEMS=Object.freeze([265,267,268,269]);
 
 const WC_ITEMS=new Map([
   [WC_CAT_ITEM,"Pet Bobcat"],
-  [265,"Pet Parrot — Scarlet"],
-  [267,"Pet Parrot — Blue and Gold"],
-  [268,"Pet Parrot — Green"],
-  [269,"Pet Parrot — Tropical"],
+  [265,"Pet Parrot - Scarlet"],
+  [267,"Pet Parrot - Blue and Gold"],
+  [268,"Pet Parrot - Green"],
+  [269,"Pet Parrot - Tropical"],
   [WC_CRAB_ITEM,"Crab"],
   [WC_GULL_ITEM,"Seagull"]
 ]);
@@ -3231,7 +3240,7 @@ Simulation.prototype.releaseFish=function(cam,solid) {
   }
   this.say("Fish need enough unobstructed water to be fully submerged.");
 };
-Simulation.prototype.edit=function(action) {
+Simulation.prototype.edit=function(action,tgOnly=0) {
   const cam=this.camera(),inv=this.inv,w=this.w;
   const solid=this.solidTarget(cam);
   if(action==="helm") return this.useFixture(solid);
@@ -3239,6 +3248,8 @@ Simulation.prototype.edit=function(action) {
 
   if(action==="primary"||action==="collect") {
     const hit=this.target(cam);
+    const natural=tgNaturalID(this,hit);
+    if(tgOnly&&(!natural||(tgOnly>0&&natural!==tgOnly)))return 0;
     if(hit?.id===B.DOOR){
       if(action==="primary")return hbToggleDoor(this,hit);
       const q=fixtureRecord(hit.ship||w,hit.x,hit.y,hit.z);
@@ -3252,7 +3263,7 @@ Simulation.prototype.edit=function(action) {
     if(!hit) return this.say("No item within reach.");
     if(hit.wild)return this.wild.take(this,hit.wild);
     const amount=hit.water||1;
-    if(!inv.canAdd(hit.id,amount)) return this.say("That inventory stack is full.");
+    if(!inv.canAdd(hit.id,amount)) return tgOnly?0:this.say("That inventory stack is full.");
     if(hit.fish) {
       if(!this.fish.entities.has(hit.fish.id)) return;
       this.fish.remove(hit.fish);
@@ -3278,10 +3289,12 @@ Simulation.prototype.edit=function(action) {
     if(hit.id===B.CHEST&&coastChestHasGoods(w,hit.x,hit.y,hit.z))
       return this.say("Empty the chest before collecting it.");
     if(backedLadders(w,hit.x,hit.y,hit.z).length)
-      return this.say("Collect the attached ladder before taking its backing block.");
+      return tgOnly?0:this.say("Collect the attached ladder before taking its backing block.");
     if(w.setBlock(hit.x,hit.y,hit.z,B.AIR)) {
-      if(inv.add(hit.id))tdaEmit(this,TDA_GRAB);
+      const collected=inv.add(hit.id);
+      if(collected)tdaEmit(this,TDA_GRAB);
       if(hit.id===B.HELM) this.say("Helm collected. Look toward the bow when placing it.");
+      return collected?natural:0;
     }
     return;
   }
@@ -4911,7 +4924,7 @@ flat in float vPart;
 out vec4 color;
 uniform vec3 uEye,uAmbient,uLight,uDirect;
 uniform float uFog;
-uniform vec2 uTurn;
+uniform vec2 uTurn,uGoldDir;
 uniform highp sampler2D uRose,uReadout;
 ${ATM}
 ${CLOUD_RECEIVE}
@@ -4931,6 +4944,12 @@ void main(){
       // coordinate window is on a different UV path and does not rotate.
       vec2 card=vec2(uTurn.x*q.x-uTurn.y*q.y,uTurn.y*q.x+uTurn.x*q.y);
       paint=texture(uRose,card+.5).rgb;
+      // Track outside the tick marks, within the face circle.
+      float mark=length(q-uGoldDir*.482);
+      float rim=(1.-smoothstep(.014,.017,mark))*step(.5,dot(uGoldDir,uGoldDir));
+      vec3 ink=mix(vec3(.065,.042,.025),vec3(1.,.82,.25),
+        1.-smoothstep(.007,.012,mark));
+      paint=mix(paint,ink,rim);
     }else if(uv.y>.622){
       paint=texture(uReadout,vec2(uv.x,(uv.y-.622)/.378)).rgb;
     }else if(vLocal.z<-.225&&abs(vLocal.x)<.007){
@@ -5014,7 +5033,7 @@ class CompassDraw{
     this.labels=new Map();
     if(!this.ctx||!compassRose(rose))return;
     this.p=program(g,COMPASS_VS,COMPASS_FS,ATM_UNIFORMS+" "+
-      CLOUD_RECEIVER_UNIFORMS+" uVP uModel uEye uAmbient uLight uDirect uFog uRose uReadout uTurn");
+      CLOUD_RECEIVER_UNIFORMS+" uVP uModel uEye uAmbient uLight uDirect uFog uRose uReadout uTurn uGoldDir");
     this.rose=this.texture(g.TEXTURE9,rose);
     this.upload(rose);
     const data=compassVertices();this.n=data.length/7;
@@ -5059,8 +5078,9 @@ class CompassDraw{
     this.upload(this.label);
     entry.x=q.x;entry.y=q.y;
   }
-  draw(actors,eye,sun,under,distance){
+  draw(actors,eye,sun,under,distance,sim){
     if(!this.p)return;
+    const gold=tgGoldCell(sim);
     const r=this.r,g=this.g,p=this.p,u=p.u;
     const holders=actors.filter(a=>a.compass),live=new Set(holders.map(a=>a.id));
     for(const [id,entry] of this.labels)if(!live.has(id)){
@@ -5081,6 +5101,8 @@ class CompassDraw{
       }
       this.bindLabel(a.id,q);
       g.uniform2f(u.uTurn,Math.cos(q.yaw),Math.sin(q.yaw));
+      const mark=gold&&a.id===AV_LOCAL_OWNER?tgCompassDirection(gold,sim.p,q.yaw):[0,0];
+      g.uniform2f(u.uGoldDir,...mark);
       g.uniformMatrix4fv(u.uModel,false,q.model);
       g.drawArrays(g.TRIANGLES,0,this.n);
     }
@@ -5430,7 +5452,7 @@ class Renderer {
     }
 
     this.torches.draw(actors,eye,sun,under,distance,sim.w.clock);
-    this.compasses.draw(actors,eye,sun,under,distance);
+    this.compasses.draw(actors,eye,sun,under,distance,sim);
     this.cannonDraw.draw(sim,eye,ox,oz,sun,distance,under);
     if(liquids.length||panes.length){
       const bindWater=()=>{
@@ -5690,7 +5712,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=20;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=21;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -5814,7 +5836,7 @@ function encodeGame(game) {
     world:{...w.editSnapshot(),clock:w.clock},
     player:{x:p.x,y:p.y,z:p.z,vy:p.vy,ground:p.ground,swim:p.swim,
       yaw:s.yaw,pitch:s.pitch,rider:link(p.rider),driver:link(p.driver),seat:p.seat,
-      climb:packGrip(s,link)},
+      climb:packGrip(s,link),tgGold:tgGoldCell(s)},
     timing:{phase:s.phase,fluidTime:s.fluidTime,boatTime:s.boatTime},
     inventory:{counts:[...s.inv.counts],selected:s.inv.selected},
     // Array indices are save-local ship IDs; order also preserves fleet stepping order.
@@ -5918,7 +5940,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
@@ -6022,6 +6044,7 @@ function decodeGame(text) {
     saveOK(gripOK(p.climb,shipLink)&&(!p.climb||
       (p.driver===null&&p.climb.ship===p.rider)),"Invalid saved ladder contact.");
   }else p.climb=null;
+  p.tgGold=a.version>=21?tgReadCell(p.tgGold):null;
   saveOK(saveNum(t.phase,0,1)&&t.phase<1&&saveNum(t.fluidTime,-EPS,1/12)&&
     saveNum(t.boatTime,-EPS,1/60),"Invalid simulation timing.");
 
@@ -6628,6 +6651,7 @@ Simulation.prototype.runUi=function(){
       // Replace records rather than mutating them: a queued click holds the
       // exact slot record it was rendered for.
       a[i]=left?{id,count:left}:null;
+      if(take&&id===B.GOLD&&!cmd.ref.ship)tgPruneGold(this.w);
       this.say(`${take?"Took":"Stored"} ${itemName(id)} × ${itemCount(id,n)}.`);
     }
   }
@@ -6959,6 +6983,7 @@ class FireLights {
 // Playable pirates. Coordinates below are WORLD units, not half-unit voxels.
 // In bind pose: +Y is up, -Z is the face, and the soles are at Y=0.
 const AV_CENTER=.87, AV_BONES=6, AV_COLORS=16;
+const TG_STEP_GAIT=.86;
 const PC_BONES=15;
 const AV_PREF="pirate-tidelands-character-v1";
 const AV_HAIR=[
@@ -7001,6 +7026,7 @@ function avInit(s){
   s.look=avFresh();s.shoulder=false;s.rest=null;
   s.climb=null;
   s.av={phase:0,walk:0,dive:0,diving:false,boom:null,climbPhase:0,climbWave:0};
+  tgResetJump(s);
 }
 function avRGB(hex){
   const v=parseInt(hex.slice(1),16);
@@ -7238,7 +7264,7 @@ function avBaseFigure(s){
     lean:0,gait:0,head:clamp(s.pitch,-.65,.65)*.35,stroke:0,swim:0,helm:1};
   const bob=!p.driver&&!p.swim?.017*Math.abs(Math.sin(a.phase))*a.walk:0;
   return {p:[p.x,p.y+AV_CENTER+bob,p.z],yaw:s.yaw,lean:-a.dive*Math.PI*.5,
-    gait:Math.sin(a.phase)*a.walk,head:clamp(s.pitch,-.65,.65)*.35*(1-a.dive),
+    gait:lerp(Math.sin(a.phase)*a.walk,a.tgStride*ease(a.tgExtension),ease(a.tgAir)),head:clamp(s.pitch,-.65,.65)*.35*(1-a.dive),
     stroke:Math.sin(s.w.clock*5.1),swim:p.swim?1:0,helm:p.driver?1:0};
 }
 
@@ -11902,6 +11928,7 @@ function setMode(next) {
   if(chatOpen)closeChat(false,false);
   const old=mode;mode=next;keys.clear();drag=null;wheelAt=0;
   wpCancelPlay();
+  tgCancelMine();
   if(old==="menu"||mode==="menu")acc=0;
   if(mode==="menu"){hideWork();$("recapture").hidden=true;tdAudio.cutWorld();}
   if(sim){sim.actions.length=0;sim.ordnance.cancel();}
@@ -11980,6 +12007,7 @@ function buildSession(seed,saved=null) {
     if(saved){
       s.naval.restore(saved);
       nsRestore(s,saved.commerce);
+      s.tgGold=tgRestoreGold(w,saved.player.tgGold);
       if(saved.debris)s.debris.restore(saved.debris);
       s.gravity.restore(saved.gravity);
     }
@@ -12219,7 +12247,7 @@ $("seedForm").onsubmit=e=>{
 };
 document.addEventListener("pointerlockchange",()=>{
   if(!running)return;
-  if(document.pointerLockElement!==canvas)wpCancelPlay();
+  if(document.pointerLockElement!==canvas){wpCancelPlay();tgCancelMine();}
   if(document.pointerLockElement===canvas){
     playLockPending=false;
     if(busy||work||chatOpen||$("avDialog").open||$("mpDialog")?.open){expectedUnlock=true;document.exitPointerLock();}
@@ -12240,6 +12268,7 @@ const workEl=$("workshop"),workGrid=$("workGrid"),workItems=$("workItems");
 function stopPlayInput(){
   keys.clear();
   wpCancelPlay();
+  tgCancelMine();
   tdAudio.stopFuse("local");
   if(drag&&canvas.hasPointerCapture?.(drag.id))canvas.releasePointerCapture(drag.id);
   drag=null;wheelAt=0;
@@ -12617,14 +12646,18 @@ document.addEventListener("mousedown",e=>{
   if(work||chatOpen||mode!=="lock"||document.pointerLockElement!==canvas||(e.button!==0&&e.button!==2))return;
   e.preventDefault();
   if(e.button===0&&!e.shiftKey&&wpPress())return;
+  if(e.button===0&&!e.shiftKey){tgPressMine(TG_START);return;}
   sim.queue(e.button===0?(e.shiftKey?"collect":"primary"):e.shiftKey?"water":"place");
 });
 canvas.addEventListener("pointerdown",e=>{
   if(chatOpen){e.preventDefault();return;}
   if(work||mode!=="drag")return;
   if(e.button===0) {
-    e.preventDefault();drag={id:e.pointerId,x:e.clientX,y:e.clientY,d:0,
-      pump:!e.shiftKey&&wpPress()};
+    if(drag||e.isPrimary===false)return;
+    e.preventDefault();
+    const pump=!e.shiftKey&&wpPress();
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY,d:0,pump,tgStarted:false,
+      tgDue:!pump&&!e.shiftKey?performance.now()+1000*TG_MINE_DELAY:Infinity};
     canvas.setPointerCapture(e.pointerId);
   } else if(e.button===2){e.preventDefault();sim.queue(e.shiftKey?"water":"place");}
 });
@@ -12632,12 +12665,18 @@ canvas.addEventListener("pointermove",e=>{
   if(work||chatOpen||!drag||e.pointerId!==drag.id||mode!=="drag")return;
   const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
   drag.x=e.clientX;drag.y=e.clientY;drag.d+=Math.abs(dx)+Math.abs(dy);
-  if(drag.d>3)sim.turn(dx*.0041,-dy*.0041);
+  if(drag.d>3){
+    if(drag.tgDue!==Infinity||drag.tgStarted)tgCancelMine();
+    sim.turn(dx*.0041,-dy*.0041);
+  }
 });
-window.addEventListener("mouseup",e=>{if(e.button===0)wpRelease();},true);
+window.addEventListener("mouseup",e=>{
+  if(e.button===0){wpRelease();tgReleaseMine();}
+},true);
 canvas.addEventListener("pointerup",e=>{
   if(!drag||e.pointerId!==drag.id)return;
   if(drag.pump)wpRelease();
+  else if(drag.tgStarted)tgReleaseMine();
   else if(!work&&!chatOpen&&mode==="drag"&&drag.d<=3&&e.button===0)
     sim.queue(e.shiftKey?"collect":"primary");
   drag=null;
@@ -12645,6 +12684,7 @@ canvas.addEventListener("pointerup",e=>{
 function wpCancelDrag(e){
   if(!drag||e.pointerId!==drag.id)return;
   if(drag.pump)wpCancelPlay();
+  tgCancelMine();
   drag=null;
 }
 canvas.addEventListener("pointercancel",wpCancelDrag);
@@ -12796,18 +12836,18 @@ function avPreviewFrame(){
   const w=clamp(Math.round(avPortrait.clientWidth*scale),1,canvas.width);
   const h=clamp(Math.round(avPortrait.clientHeight*scale),1,canvas.height);
   if(!avDirty&&avPortrait.width===w&&avPortrait.height===h)return;
-  renderer.avatarDraw.portrait(avPortrait,w,h,avDraft,avAngle,[0,.86,-.86][avPoseIndex],nsWorn(sim.inv));
+  renderer.avatarDraw.portrait(avPortrait,w,h,avDraft,avAngle,[0,TG_STEP_GAIT,-TG_STEP_GAIT][avPoseIndex],nsWorn(sim.inv));
   avDirty=false;
 }
 
 // tidelands-patch: direct-ip-multiplayer-v2-four-player
 // tidelands-patch: carried-torch-glass-ladder-menu-v1 sha256=b707ccf293e535a852cce7dfaf9cbcd65852e62fa25e71aa9907dd7e9764833b
 // tidelands-patch: compass-and-chat-v1 sha256=31c4b93eaca56538e5428260caec9d8a0d3802144e756322362c9907040bdcc1
-const MP_BUILD="tidelands-four-player-compass-chat-audio-v1-coast-v1-merchant-v2-cardon-grapes-v1",MP_PROTOCOL=3,MP_EMPTY=new Set();
+const MP_BUILD="tidelands-four-player-compass-chat-audio-v1-coast-v1-merchant-v2-cardon-grapes-v1-jump-mine-gold-v1",MP_PROTOCOL=3,MP_EMPTY=new Set();
 const MP_TEXT_MAX=72*1024*1024,MP_PART=16000;
-const MP_KEYS=new Set(["KeyW","KeyA","KeyS","KeyD","KeyC","Space","ShiftLeft","ShiftRight",WP_HELD]);
+const MP_KEYS=new Set(["KeyW","KeyA","KeyS","KeyD","KeyC","Space","ShiftLeft","ShiftRight",WP_HELD,TG_HELD]);
 const MP_ACTIONS=new Set(["primary","collect","place","water","helm","launch",
-  "next","prev","spaceDown","spaceUp","jump",WP_TAP]);
+  "next","prev","spaceDown","spaceUp","jump",WP_TAP,TG_START,TG_DRAG_START]);
 const mpClone=x=>JSON.parse(JSON.stringify(x));
 const mpWrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
 const mpAngle=(a,b,t)=>a+mpWrap(b-a)*t;
@@ -12894,8 +12934,10 @@ function mpPackPlayer(s,persistent=false,g=session){
     rider:mpID(rider),driver:mpID(driver),seat:driver?p.seat?.slice():null};
   const result={id:s.mpId||"host",name:s.mpName||"Pirate",p:body,
     yaw:mpWrap(s.yaw),pitch:s.pitch,look:avCopy(s.look),
-    inventory:{counts:[...s.inv.counts],selected:s.inv.selected,rev:s.inv.rev}};
+    inventory:{counts:[...s.inv.counts],selected:s.inv.selected,rev:s.inv.rev},
+    tgGold:tgGoldCell(s)};
   if(persistent)return result;
+  result.tgSpeech=tgPrivateSpeech(s);
   if(rider)body.anchor=rider.local(p.x,p.y,p.z);
   const pose=avFigure(s),parent=s.rest?.hit.ship||rider;
   result.pose=mpClone(pose);
@@ -12907,7 +12949,7 @@ function mpPackPlayer(s,persistent=false,g=session){
   result.rest=mpPackRest(s.rest);
   result.climb=packGrip(s,mpID);
   result.av={phase:s.av.phase,walk:s.av.walk,dive:s.av.dive,diving:s.av.diving,
-    climbPhase:s.av.climbPhase,climbWave:s.av.climbWave};
+    climbPhase:s.av.climbPhase,climbWave:s.av.climbWave,...tgJumpRecord(s.av)};
   result.stepLag=s.stepLag;
   result.stepLagVelocity=s.stepLagVelocity;
   result.life=s.mpLife||"";
@@ -13048,6 +13090,7 @@ const MP={
   },
   cutMovement(){
     wpCancelPlay();
+    tgCancelMine();
     this.unsent=[];this.history=[];this.moveAcc=0;
     this.pred=null;this.correction=null;this.cut=true;
   },
@@ -13307,6 +13350,7 @@ const MP={
     const a=l.actor;
     if(a){
       wpResetActor(a);
+      tgResetMine(a);
       a.mpKeys=MP_EMPTY;a.actions.length=0;a.ordnance.cancel();
     }
   },
@@ -13319,6 +13363,7 @@ const MP={
     if(a.rest)avCancelRest(a);
     if(a.p.driver)gunLeave(a,true);
     a.p.rider=null;a.climb=null;
+    tgResetJump(a);
   },
   rememberGuest(l){
     if(!l.admitted||!l.actor)return;
@@ -13351,12 +13396,14 @@ const MP={
     const save=JSON.parse(encodeGame(session).text),a=l.actor,p=mpPackPlayer(a,true);
     const ids=new Map(session.fleet.ships.map((v,i)=>[v.mpId,i]));
     const link=id=>id===null?null:ids.get(id);
-    save.player={...p.p,rider:link(p.p.rider),driver:link(p.p.driver),yaw:p.yaw,pitch:p.pitch,climb:null};
+    save.player={...p.p,rider:link(p.p.rider),driver:link(p.p.driver),
+      yaw:p.yaw,pitch:p.pitch,climb:null,tgGold:p.tgGold};
     save.character=p.look;
     save.inventory={counts:p.inventory.counts,selected:p.inventory.selected};
     save.settings.viewDistance=a.mpSettings.distance;
     save.settings.view=a.shoulder?"shoulder":"first";
     save.multiplayer.guests=[]; // Never put host reservations or their tokens on the wire.
+    if(save.commerce?.raid)save.commerce.raid.tgClue=null;
 
     // Full ship/hold/fish data uses scratch baselines, not the live diff cursors.
     const scratch=Object.assign(Object.create(this),{
@@ -13472,6 +13519,7 @@ const MP={
   },
   advanceMovement(now,dt){
     if(!this.canMove(now)){
+      tgCancelMine();
       this.moveAcc=0;this.pred=null;this.correction=null;this.localActions(false);
       return;
     }
@@ -13791,6 +13839,7 @@ const MP={
     const mine=b.players.find(q=>q.id===this.selfId);
     mpAssert(playerIDs.has("host")&&mine,"Missing host or local guest record.");
     mpValidatePlayer(mine,ids);
+    sim.tgGold=tgReadCell(mine.tgGold);sim.tgSpeech=tgReadCell(mine.tgSpeech);
     mpAssert(saveNum(mine.stepLag,0,STEP_VIEW_MAX+EPS)&&
       saveNum(mine.stepLagVelocity,-100,100),"Invalid step-view state.");
     for(const k of ["x","y","z","vy","ground","swim"])sim.p[k]=mine.p[k];
@@ -13817,6 +13866,7 @@ const MP={
       sim.mpNoticeRevision=mine.noticeRev;sim.say(mine.notice||"");
     }
     for(const k of ["phase","walk","dive","diving","climbPhase","climbWave"])sim.av[k]=mine.av[k];
+    tgReadJump(sim,mine.av);
     sim.stepLag=mine.stepLag;
     sim.stepLagVelocity=mine.stepLagVelocity;
     const hadRest=!!sim.rest;
@@ -13988,7 +14038,7 @@ const MP={
       banner.textContent=this.pending?"Connecting…":this.role==="host"?
         `${this.nickname} · HOST · ${players.length}/${MP_PLAYERS}`+
           (players.length>1?" · "+players.slice(1).map(a=>a.mpName).join(", "):" · waiting for guests"):
-        this.paused?"HOST PAUSED — keep the host tab visible":
+        this.paused?"HOST PAUSED - keep the host tab visible":
         !this.synced?"Synchronizing host world…":
         now-this.lastPacketAt>1500?"Waiting for the host…":
         `${this.nickname} · GUEST · ${this.peers.length}/${MP_PLAYERS}`;
@@ -14212,7 +14262,7 @@ function mpInputStep(s,dt,control){
     const action=typeof command==="string"?command:command.action;
     if(typeof command==="object")mpApplyAim(s,command.aim);
     if(s.rest){
-      if(action==="helm"||action==="primary")s.rest.wantUp=true;
+      if(action==="helm"||action==="primary"||action===TG_START)s.rest.wantUp=true;
       continue;
     }
     const oldDriver=s.p.driver,oldRest=s.rest;
@@ -14226,6 +14276,7 @@ function mpInputStep(s,dt,control){
     else if(action==="jump")jump=true;
     else if(action==="next"){wpResetActor(s);s.inv.next(1);}
     else if(action==="prev"){wpResetActor(s);s.inv.next(-1);}
+    else if(action===TG_START||action===TG_DRAG_START)tgStartMine(s,action,control);
     else s.edit(action);
     if(oldDriver!==s.p.driver||oldRest!==s.rest)s.mpViewSerial=(s.mpViewSerial||0)+1;
   }
@@ -14234,6 +14285,7 @@ function mpInputStep(s,dt,control){
   }
   s.runUi();
   wpStep(s,control);
+  tgMineTick(s,control);
   return jump;
 }
 
@@ -14335,21 +14387,31 @@ function ladderStep(s,dt,control){
 }
 function mpBodyStep(s,dt,control,jump){
   const p=s.p;
-  if(s.rest){s.climb=null;avRestTick(s,dt);avMotion(s,dt,control,0);return;}
-  if(p.driver){s.climb=null;p.swim=false;avMotion(s,dt,control,0);return;}
-  if(ladderStep(s,dt,control)){avMotion(s,dt,control,0);return;}
+  if(s.rest||p.driver||ladderStep(s,dt,control)){
+    if(s.rest){s.climb=null;avRestTick(s,dt);}
+    else if(p.driver){s.climb=null;p.swim=false;}
+    tgResetJump(s);avMotion(s,dt,control,0);return;
+  }
   const oldX=p.x,oldZ=p.z;
   const liquid=s.fleet.playSurface(p.x,p.y+.32,p.z);
   p.swim=!!liquid&&liquid.y>p.y+.34;
-  if(jump&&p.ground&&!p.swim)p.vy=7.35;
+  const launched=jump&&p.ground&&!p.swim;
+  if(launched)p.vy=7.35;
+  let tgBlocked=false;
   const f=+control.has("KeyW")-+control.has("KeyS"),r=+control.has("KeyD")-+control.has("KeyA");
   if(f||r||p.swim){
     const sn=Math.sin(s.yaw),cs=Math.cos(s.yaw);
     const speed=p.swim?2.55:control.has("ShiftLeft")||control.has("ShiftRight")?6.5:4.45;
     const d=speed*dt/(Math.hypot(f,r)||1);
     const step=(p.ground&&p.vy<=0)||(p.swim&&control.has("Space"));
-    s.walk("x",(sn*f+cs*r)*d+(p.swim?liquid.fx*dt*.35:0),step);
-    s.walk("z",(-cs*f+sn*r)*d+(p.swim?liquid.fz*dt*.35:0),step);
+    const dx=(sn*f+cs*r)*d+(p.swim?liquid.fx*dt*.35:0);
+    const dz=(-cs*f+sn*r)*d+(p.swim?liquid.fz*dt*.35:0);
+    const watch=!step&&!p.swim&&(launched||s.av.tgJump);
+    const x=p.x+dx,z=p.z+dz;
+    s.walk("x",dx,step);
+    const blockedX=watch&&Math.abs(p.x-x)>EPS&&tgLoadedBody(s,x,p.z);
+    s.walk("z",dz,step);
+    tgBlocked=blockedX||(watch&&Math.abs(p.z-z)>EPS&&tgLoadedBody(s,p.x,z));
   }
   if(p.swim){
     const target=control.has("Space")?2.75:control.has("KeyC")?-2.5:
@@ -14361,6 +14423,7 @@ function mpBodyStep(s,dt,control,jump){
   p.rider=p.ground?s.fleet.overlap(p.x,p.y-.023,p.z,RADIUS,BODY):null;
   if(hit)p.vy=0;
   avMotion(s,dt,control,Math.hypot(p.x-oldX,p.z-oldZ));
+  tgJumpTick(s,dt,launched,tgBlocked);
 }
 function mpSpawn(a){
   const meta=mpMeta(session),camp=world.gen.camp,[dx,dz]=orient(.5,9.5,camp.r);
@@ -14378,6 +14441,7 @@ function mpSpawn(a){
         if(mpSpawnOccupied(a,x,y,z)||!avStandOK(a,[x,y,z]))continue;
         Object.assign(a.p,{x,y,z,vy:0,ground:true,swim:false,driver:null,rider:null,seat:null});
         a.stepLag=a.stepLagVelocity=0;a.av.boom=null;
+        tgResetJump(a);
         return;
       }
     }
@@ -14400,6 +14464,7 @@ function mpMakeGuest(hello,id,saved,onChest){
   if(saved){
     a.inv.counts=new Map(saved.inventory.counts);
     a.inv.selected=saved.inventory.selected;a.inv.rev++;
+    a.tgGold=tgRestoreGold(world,saved.tgGold);
     const {x,y,z}=saved.p;
     a.yaw=saved.yaw;a.pitch=saved.pitch;gunLimitPitch(a);
     mpLoadSpawnColumns(x,z);
@@ -14428,6 +14493,7 @@ encodeGame=function(g){
   }
   // Offline reservations never hold onto a ship that can later be removed.
   const guests=[...rows.values()].map(e=>({...e,player:{...e.player,
+    tgGold:tgGoldAvailable(g.world,e.player.tgGold)?e.player.tgGold:null,
     p:{...e.player.p,rider:null,driver:null,seat:null}}}));
   a.multiplayer={version:2,nextShip:meta.nextShip,spawn:meta.spawn.slice(),guests};
   a.ships.forEach((r,i)=>{r.netId=g.fleet.ships[i].mpId;r.wreck=!!g.fleet.ships[i].wreck;});
@@ -14460,6 +14526,7 @@ decodeGame=function(text){
         "Invalid saved guest reservation.");
       used.add(e.id);if(e.resume!==null)tokens.add(e.resume);
       mpValidatePlayer(e.player,ids,a.version);
+      e.player.tgGold=a.version>=21?tgReadCell(e.player.tgGold):null;
     }
     result.mp={nextShip:m.nextShip,spawn:m.spawn.slice(),guests:mpClone(rows)};
 
@@ -14799,7 +14866,7 @@ hud=function(now,hit,pose=null){
     <input id="mpAddress" spellcheck="false" placeholder="192.168.1.50:8765">
     <label><input id="mpFresh" type="checkbox" style="width:auto"> Join as a new guest</label>
   </div>
-  <label class="label" for="mpRoom">Session code — optional</label>
+  <label class="label" for="mpRoom">Session code - optional</label>
   <input id="mpRoom" maxlength="48" type="password" autocomplete="off">
   <small id="mpHostInfo">Run tidelands_host.py and open its localhost URL to host this world.
     Up to four players including the host. Guests use the same session code, if set.</small>
@@ -18553,7 +18620,8 @@ class NVSea{
       v.nvReady=this.shipColumns(v,false);
       v.nvThrottle=v.nvSteer=0;return;
     }
-    if(nsPinBoarder(this,v)){nsSurrender(this,v);return;}
+    const boarder=nsPinBoarder(this,v);
+    if(boarder){nsSurrender(this,v,boarder);return;}
     if(ai.nsState==="retreat"){nsRetreat(this,v);return;}
 
     const eligible=this.eligibleVessels(),gap=q=>Math.hypot(q.x-v.x,q.z-v.z);
@@ -18937,7 +19005,7 @@ Simulation.prototype.place=function(x,y,z){
 const nvEditOriginal=
   Simulation.prototype.edit;
 
-Simulation.prototype.edit=function(action){
+Simulation.prototype.edit=function(action,tgOnly=0){
   if(action===WP_TAP){if(wpEquipped(this))this.wpTap=true;return;}
   if(wpEquipped(this)){
     if(action==="primary"&&this.solidTarget()?.id!==B.DOOR)return; // Never mine with the pump.
@@ -18968,6 +19036,7 @@ Simulation.prototype.edit=function(action){
     const tower=nvHitTower(this,hit);
 
     if(tower){
+      if(tgOnly)return 0;
 
       return this.say(
         NV_LOCK_MESSAGE
@@ -18975,9 +19044,7 @@ Simulation.prototype.edit=function(action){
     }
   }
 
-  return nvEditOriginal.call(
-    this,action
-  );
+  return nvEditOriginal.call(this,action,tgOnly);
 };
 
 
@@ -20227,6 +20294,7 @@ function frame(now){
   if(!running)return;
   try{
     const dt=last?Math.min(.05,(now-last)/1000):0;last=now;
+    tgPollDrag(now);
     MP.preFrame(now,dt);
     const playing=mode!=="menu"||MP.role==="host";
     if(MP.role!=="guest"&&playing&&!(MP.role==="host"&&document.hidden)){
@@ -22767,7 +22835,7 @@ const nsHatStyle=id=>id<NS_HAT_BASE+NS_HAT_COLORS?1:2;
 const nsHatIndex=id=>(id-NS_HAT_BASE)%NS_HAT_COLORS;
 const nsHatColor=(id,sex)=>AV_OUTFIT[nsHatIndex(id)][sex==="female"?2:1];
 const nsHatName=id=>(nsHatStyle(id)===1?"Pirate Hat":"Merchant Hat")+
-  " — "+AV_OUTFIT[nsHatIndex(id)][0];
+  " - "+AV_OUTFIT[nsHatIndex(id)][0];
 const nsXZ=v=>[v.x,v.z];
 const nsGap=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 const nsBearing=(a,b)=>Math.atan2(b[0]-a[0],a[1]-b[1]);
@@ -22878,15 +22946,18 @@ function nsPinBoarder(nav,v){
   }
   return null;
 }
-function nsSurrender(nav,v){
+function nsSurrender(nav,v,boarder,roll=Math.random){
   const a=v.nvPirate;
+  if(!a||a.nsState==="surrender")return;
   a.nsState="surrender";a.nsEnd=nav.w.clock+NS_SURRENDER;a.target=null;
   v.nvThrottle=v.nvSteer=v.vx=v.vz=v.turn=0;
   nav.tell(v.x,v.z,'Pirate captain: “I surrender!”',16);
+  tgRollClue(nav,v,boarder,roll);
 }
 function nsRaidDeadline(nav){
   const v=nav.encounter,a=v?.nvPirate;
-  if(!a||a.nsState!=="surrender"||nav.w.clock+EPS<a.nsEnd)return;
+  if(!a||a.nsState!=="surrender")return;
+  if(nav.w.clock+EPS<a.nsEnd){tgStepClue(nav,v);return;}
   nav.s.debris.wreck(v,v.primaryHelm?"surrendered":"helm destroyed",true);
 }
 function nsRetreat(nav,v){
@@ -23703,7 +23774,7 @@ function nsRenderShop(force){
     group.setAttribute("role","group");group.setAttribute("aria-label",groupLabel);
     for(const id of ids){
       const price=nsOfferPrice(visit,id),label=itemName(id);
-      const b=workButton(`${label} — ${price} Gold`,"offer"+id,()=>{
+      const b=workButton(`${label} - ${price} Gold`,"offer"+id,()=>{
         if(work!==a)return;
         if(!sim.submitUi({kind:"shop",ref:a.ref,item:id}))
           $("workMsg").textContent="Wait for the last purchase to finish.";
@@ -23737,7 +23808,12 @@ function nsSpeech(cam,figures,distance){
   const x=50+50*dot(delta,cam.r)/(z*tan*canvas.width/canvas.height);
   const y=50-50*dot(delta,cam.u)/(z*tan);
   if(x<3||x>97||y<4||y>98)return;
-  el.style.left=x+"%";el.style.top=y+"%";el.hidden=false;
+  const clue=MP.role==="guest"?sim.tgSpeech:tgPrivateSpeech(sim);
+  const text=clue?tgGoldLine(clue):"I surrender!";
+  if(el.textContent!==text)el.textContent=text;
+  el.style.top=y+"%";el.hidden=false;
+  const pad=100*(el.offsetWidth*.5+6)/Math.max(1,canvas.clientWidth);
+  el.style.left=clamp(x,pad,100-pad)+"%";
 }
 
 const nsTargetOriginal=Simulation.prototype.target;
@@ -23746,15 +23822,17 @@ Simulation.prototype.target=function(cam=this.camera()){
   return nsMerchantRay(this,cam,hit?.t??REACH)||hit;
 };
 const nsEditOriginal=Simulation.prototype.edit;
-Simulation.prototype.edit=function(action){
+Simulation.prototype.edit=function(action,tgOnly=0){
   if(action==="primary"||action==="collect"){
     const hit=this.target();
+    const natural=tgNaturalID(this,hit);
+    if(tgOnly&&(!natural||(tgOnly>0&&natural!==tgOnly)))return 0;
     if(hit?.kind==="merchant"){
       if(action==="primary"&&MP.role!=="guest")return nsOpenTrade(this,hit.ship);
       return;
     }
   }
-  return nsEditOriginal.call(this,action);
+  return nsEditOriginal.call(this,action,tgOnly);
 };
 const nsBoardOriginal=Simulation.prototype.board;
 Simulation.prototype.board=function(hit){
@@ -23826,10 +23904,10 @@ function nsSave(s,ids,budget){
   const ships=s.fleet.ships,v=ships.find(q=>q.nsMerchant),
     pirate=ships.find(q=>q.nvPirate&&!q.wreck)?.nvPirate;
   const state=pirate?.nsState??"combat";
-  chargeSave(budget,1+Number(!!pirate)+(v?NS_HAT_COUNT+6:0));
+  chargeSave(budget,1+Number(!!pirate)+Number(!!pirate?.tgClue)+(v?NS_HAT_COUNT+6:0));
   return {version:1,day,last,booked,serial,prices:prices?.slice()??null,
     raid:pirate?{state,left:state==="surrender"?
-      clamp(pirate.nsEnd-s.w.clock,0,NS_SURRENDER):0}:null,
+      clamp(pirate.nsEnd-s.w.clock,0,NS_SURRENDER):0,tgClue:tgPackClue(pirate.tgClue)}:null,
     merchant:v?{...nsPackOffer(v),ship:ids.get(v),leg:v.nsMerchant.leg,
       route:v.nsMerchant.route.map(p=>p.slice())}:null};
 }
@@ -23847,8 +23925,10 @@ function nsReadSave(a,ships,naval,budget){
   saveOK(naval?.pirate?saveObject(raid)&&nsRaidOK(raid.state)&&
     saveNum(raid.left,0,NS_SURRENDER)&&(raid.state==="surrender"||raid.left===0):
     raid===null,"Invalid pirate encounter outcome.");
+  const tgClue=raid&&a.version>=21?tgReadClue(raid.tgClue):null;
+  saveOK(!tgClue||raid.state==="surrender","A Gold clue needs an active surrender.");
   const m=nsReadOffer(q.merchant);
-  chargeSave(budget,1+Number(!!raid)+(m?NS_HAT_COUNT+6:0));
+  chargeSave(budget,1+Number(!!raid)+Number(!!tgClue)+(m?NS_HAT_COUNT+6:0));
   if(m){
     const src=q.merchant;
     const r=ships[src.ship];
@@ -23864,7 +23944,7 @@ function nsReadSave(a,ships,naval,budget){
     Object.assign(m,{ship:src.ship,leg:src.leg,route:src.route.map(p=>p.slice())});
   }
   return {day:q.day,last:q.last,booked:q.booked,serial:q.serial,
-    prices:q.prices?.slice()??null,merchant:m,raid};
+    prices:q.prices?.slice()??null,merchant:m,raid:raid?{...raid,tgClue}:null};
 }
 function nsRestore(s,data){
   if(!data)return;
@@ -23873,7 +23953,9 @@ function nsRestore(s,data){
   if(data.raid&&s.naval.encounter?.nvPirate){
     const a=s.naval.encounter.nvPirate;
     a.nsState=data.raid.state;
-    if(a.nsState==="surrender")a.nsEnd=s.w.clock+data.raid.left;
+    if(a.nsState==="surrender"){
+      a.nsEnd=s.w.clock+data.raid.left;a.tgClue=data.raid.tgClue;
+    }
   }
   if(data.merchant){
     const {ship,...m}=data.merchant,v=s.fleet.ships[ship];
@@ -24201,6 +24283,376 @@ function nsRegression(){
   w.clock+=.05;nsRaidDeadline(nav);
   check(!fleet.ships.includes(v)&&s.debris.bodies.size===1,"surrender did not hand off the wreck");
 }
+// tidelands-patch: jump-mine-gold-v1 sha256=4090452cf0f64d5477acd520cae41f4d02f8b6b20f7d25a84670cf3586f2a5a0
+// Jump presentation. The body solver still owns all motion and collisions.
+function tgResetJump(s){
+  Object.assign(s.av,{tgJump:false,tgStride:TG_STEP_GAIT,tgAir:0,tgExtension:0});
+}
+function tgLoadedBody(s,x,z){
+  for(const dx of [-RADIUS,RADIUS])for(const dz of [-RADIUS,RADIUS])
+    if(!s.w.col(voxel(x+dx),voxel(z+dz)))return false;
+  return true;
+}
+function tgApproach(a,b,step){
+  return a<b?Math.min(b,a+step):Math.max(b,a-step);
+}
+function tgJumpTick(s,dt,launched,blocked){
+  const a=s.av,p=s.p;
+  if(p.swim){tgResetJump(s);return;}
+  if(launched&&!p.ground){
+    a.tgJump=true;
+    a.tgStride=Math.sin(a.phase)<-.11?-TG_STEP_GAIT:TG_STEP_GAIT;
+    a.tgExtension=blocked?0:1;
+  }
+  if(p.ground)a.tgJump=false;
+  if(a.tgJump)a.tgExtension=tgApproach(a.tgExtension,+!blocked,dt/.085);
+  a.tgAir=tgApproach(a.tgAir,+a.tgJump,dt/(a.tgJump?.075:.105));
+}
+function tgJumpRecord(a){
+  return {tgJump:a.tgJump,tgStride:a.tgStride,tgAir:a.tgAir,tgExtension:a.tgExtension};
+}
+function tgReadJump(s,a){
+  mpAssert(saveBool(a.tgJump)&&Math.abs(a.tgStride)===TG_STEP_GAIT&&
+    saveNum(a.tgAir,0,1)&&saveNum(a.tgExtension,0,1),"Invalid jump animation.");
+  Object.assign(s.av,tgJumpRecord(a));
+}
+
+// Explicitly list natural solid materials. Raw logs are eligible in a
+// tree, but not as placed hull blocks. Liquids use their original path.
+const TG_MINE_DELAY=.35,TG_MINE_INTERVAL=.12;
+const TG_NATURAL=new Set([
+  B.GRASS,B.DIRT,B.STONE,B.SAND,B.SANDSTONE,B.CLAY,B.GRAVEL,B.SNOW,B.BASALT,
+  B.COAL,B.COPPER,B.IRON,B.MAGNETITE,B.OAK,B.LEAF,B.PINE,B.NEEDLE,
+  B.CACTUS,B.MOSS,B.RED_SAND,B.TERRA
+]);
+function tgNaturalID(s,h){
+  if(h?.kind!=="block"||h.ship||h.water||!TG_NATURAL.has(h.id)||
+     h.y<0||h.y>=H)return 0;
+  const w=s.w,c=w.col(h.x,h.z),i=pack(h.x,h.y,h.z);
+  if(!c||get(c.b,i)!==h.id||c.structure?.get(i)===h.id)return 0;
+  const e=w.blockEdit(h.x,h.y,h.z);
+  return e?.placed||e?.twFixed?0:h.id;
+}
+function tgResetMine(s){s.tgMine=null;}
+function tgStartMine(s,action,control){
+  tgResetMine(s);
+  const deferred=action===TG_DRAG_START;
+  // 0: ordinary click. -1: natural solids only. Positive: exact material.
+  // Only a successful terrain collection returns an eligible material ID.
+  const id=s.edit("primary",deferred?-1:0);
+  if(TG_NATURAL.has(id)&&control.has(TG_HELD)&&!s.rest&&!wpEquipped(s))
+    s.tgMine={id,at:s.w.clock+(deferred?TG_MINE_INTERVAL:TG_MINE_DELAY)};
+}
+function tgMineTick(s,control){
+  const hold=s.tgMine;
+  if(!hold)return;
+  if(s.rest||wpEquipped(s)||control.has(WP_HELD)){tgResetMine(s);return;}
+  // MP_EMPTY on the host can mean a gap, not a received button release.
+  if(s.mpRemote&&control===MP_EMPTY)return;
+  if(!control.has(TG_HELD)){tgResetMine(s);return;}
+  const now=s.w.clock;
+  if(now+EPS<hold.at)return;
+  hold.at=now+TG_MINE_INTERVAL; // Never bank missed attempts.
+  s.edit("primary",hold.id);
+}
+function tgInputOK(now=performance.now()){
+  return !!sim&&running&&!busy&&mode!=="menu"&&!work&&!chatOpen&&!document.hidden&&
+    (MP.role!=="guest"||MP.canMove(now));
+}
+function tgPressMine(action){
+  if(!tgInputOK()||keys.has(TG_HELD)||sim.actions.length>=32)return false;
+  keys.add(TG_HELD);sim.queue(action);return true;
+}
+function tgReleaseMine(discard=false){
+  const was=keys.delete(TG_HELD);
+  if(sim){
+    tgResetMine(sim);
+    if(discard)for(let i=sim.actions.length-1;i>=0;i--){
+      const a=sim.actions[i];
+      if(a===TG_START||a===TG_DRAG_START)sim.actions.splice(i,1);
+    }
+  }
+  if(was&&MP.role==="guest")MP.lastInputSent=-Infinity;
+}
+function tgCancelMine(){
+  if(drag)drag.tgDue=Infinity;
+  tgReleaseMine(true);
+}
+function tgPollDrag(now){
+  const d=drag;
+  if(mode!=="drag"||!d||d.pump||d.d>3||d.tgStarted||now<d.tgDue||!tgInputOK(now))return;
+  d.tgDue=Infinity;
+  // This only recognizes the local gesture. The authority re-picks the
+  // target and refuses non-natural hits for this deferred action.
+  if(!sim.rest&&!wpEquipped(sim)&&tgNaturalID(sim,sim.target()))
+    d.tgStarted=tgPressMine(TG_DRAG_START);
+}
+
+// Treasure positions are exact world-voxel coordinates. The compass's
+// displayed Y is horizontal: it is the negation of world Z, not height.
+const TG_TREASURE_LIMIT=96;
+const tgOwner=s=>s.mpId||"host";
+const tgWorldX=n=>(n+.5)*EDGE;
+function tgCellOK(a){
+  return Array.isArray(a)&&a.length===3&&
+    saveInt(a[0],-SAVE_COORD/EDGE,SAVE_COORD/EDGE-1)&&saveInt(a[1],0,H-1)&&
+    saveInt(a[2],-SAVE_COORD/EDGE,SAVE_COORD/EDGE-1);
+}
+function tgReadCell(a){
+  if(a===null||a===undefined)return null;
+  saveOK(tgCellOK(a),"Invalid Gold waypoint coordinates.");
+  return a.slice();
+}
+function tgGoldAvailable(w,cell,verifyPlan=false){
+  if(!tgCellOK(cell)||!isCoastGenerator(w.gen.version))return false;
+  const [x,y,z]=cell,e=w.blockEdit(x,y,z),c=w.col(x,z),i=pack(x,y,z);
+  if(e&&(e.id!==B.CHEST||e.base!==B.CHEST||e.placed||e.twFixed||
+    !e.storage?.some(q=>q?.id===B.GOLD&&q.count>0)))return false;
+  if(c&&get(c.b,i)!==B.CHEST)return false;
+  return !verifyPlan||(coastTreasureAt(w,x,y,z)?.count>0&&
+    w.gen.structureColumn(section(x),section(z))?.get(i)===B.CHEST);
+}
+function tgGoldCell(s){
+  return tgGoldAvailable(s.w,s.tgGold)?s.tgGold:null;
+}
+function tgRestoreGold(w,cell){
+  return tgGoldAvailable(w,cell,true)?cell.slice():null;
+}
+function tgPruneGold(w){
+  for(const a of mpActors(w,w.naval?.s))
+    if(a.tgGold&&!tgGoldCell(a))a.tgGold=null;
+}
+function tgCompassDirection(cell,p,yaw){
+  const dx=tgWorldX(cell[0])-p.x,dz=tgWorldX(cell[2])-p.z;
+  const len=Math.hypot(dx,dz);
+  if(len<EPS)return [0,-1]; // Directly over the site.
+  const c=Math.cos(yaw),s=Math.sin(yaw);
+  return [(c*dx+s*dz)/len,(-s*dx+c*dz)/len];
+}
+function tgGoldLine(cell){
+  return `I surrender! You can find my Gold at ${Math.round(tgWorldX(cell[0]))}/${Math.round(-tgWorldX(cell[2]))}`;
+}
+function tgPackClue(q){
+  return q?{to:q.to,origin:q.origin.slice(),cell:q.cell?.slice()??null}:null;
+}
+function tgReadClue(q){
+  if(q===null||q===undefined)return null;
+  saveOK(saveObject(q)&&(q.to==="host"||mpPlayerID(q.to))&&
+    Array.isArray(q.origin)&&q.origin.length===2&&
+    q.origin.every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD)),"Invalid surrender clue.");
+  return {to:q.to,origin:q.origin.slice(),cell:tgReadCell(q.cell)};
+}
+function tgPrivateSpeech(s){
+  const a=s.w.naval?.encounter?.nvPirate,q=a?.tgClue;
+  return a?.nsState==="surrender"&&q?.to===tgOwner(s)?q.cell:null;
+}
+function tgUnopened(w,cell,verifyStamp=false){
+  if(!tgCellOK(cell)||w.blockEdit(...cell))return false; // First F-open registers it.
+  const [x,y,z]=cell,c=w.col(x,z),i=pack(x,y,z);
+  if(c&&get(c.b,i)!==B.CHEST)return false;
+  return !verifyStamp||!!c||
+    w.gen.structureColumn(section(x),section(z))?.get(i)===B.CHEST;
+}
+function tgSurvey(origin){
+  const [x,z]=origin,frontier=[],seen=new Set(),hits=[];
+  const lo=nvRegionIndex(-SAVE_COORD),hi=nvRegionIndex(SAVE_COORD);
+  const add=(rx,rz)=>{
+    if(rx<lo||rx>hi||rz<lo||rz>hi)return;
+    const k=key2(rx,rz);
+    if(seen.has(k))return;
+    seen.add(k);
+    const dx=Math.max(0,Math.abs(x-rx*REGION)-RH);
+    const dz=Math.max(0,Math.abs(z-rz*REGION)-RH);
+    frontier.push({rx,rz,d:dx*dx+dz*dz});
+  };
+  add(nvRegionIndex(x),nvRegionIndex(z));
+  return {origin,frontier,hits,add,visits:0};
+}
+function tgSurveyStep(nav,j){
+  const w=nav.w;
+  const order=(a,b)=>a.d-b.d||a.rx-b.rx||a.rz-b.rz;
+  // One new region plan per call, never a synchronous scan of a large area.
+  // The square-distance bound is monotone along a path from the origin
+  // square to any other square, so the frontier bounds unvisited regions.
+  for(let work=0;;work++){
+    while(j.hits.length&&!tgUnopened(w,j.hits[0].cell))j.hits.shift();
+    j.frontier.sort(order);
+    const next=j.frontier[0],best=j.hits[0];
+    if(!next||(best&&next.d>best.d+EPS))return best?.cell??null;
+    if(j.visits>=TG_TREASURE_LIMIT)return null; // Do not return an unproved match.
+    if(work)return undefined; // Search is still in progress.
+    const {rx,rz}=j.frontier.shift();
+    j.visits++;
+    for(const [dx,dz] of SIDES)j.add(rx+dx,rz+dz);
+    const t=coastTreasure(w.gen,nav.region(rx,rz));
+    if(!t||!(t.count>0))continue;
+    const cell=[t.x,t.y,t.z];
+    if(!tgUnopened(w,cell,true))continue;
+    const d=(tgWorldX(t.x)-j.origin[0])**2+(tgWorldX(t.z)-j.origin[1])**2;
+    j.hits.push({cell,d,rx,rz});
+    j.hits.sort(order);
+  }
+}
+function tgStepClue(nav,v){
+  if(MP.role==="guest")return;
+  const a=v.nvPirate,q=a?.tgClue;
+  if(a?.nsState!=="surrender"||!q||q.cell)return;
+  if(!isCoastGenerator(nav.w.gen.version)){a.tgClue=null;return;}
+  const cell=tgSurveyStep(nav,a.tgSurvey??=tgSurvey(q.origin));
+  if(cell===undefined)return;
+  a.tgSurvey=null;
+  if(cell===null){a.tgClue=null;return;}
+  q.cell=cell.slice();
+  const g=session?.world===nav.w?session:null;
+  const actors=g&&MP.role==="host"?MP.hostActors(true):nav.actors();
+  const recipient=actors.find(s=>tgOwner(s)===q.to);
+  if(recipient){
+    recipient.tgGold=q.cell.slice();
+    recipient.say(tgGoldLine(q.cell));
+  }else{
+    // The recipient may have disconnected during the short search.
+    const reserved=g?.mp?.guests.find(e=>e.id===q.to);
+    if(reserved)reserved.player.tgGold=q.cell.slice();
+  }
+}
+function tgRollClue(nav,v,boarder,roll){
+  if(MP.role==="guest"||!boarder||!isCoastGenerator(nav.w.gen.version))return;
+  const origin=[boarder.p.x,boarder.p.z];
+  if(!origin.every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))||!(roll()<.5))return;
+  v.nvPirate.tgClue={to:tgOwner(boarder),origin,cell:null};
+  tgStepClue(nav,v);
+}
+
+// Run in an artificial world only when explicitly requested.
+function tgRegression(){
+  const check=(ok,text)=>saveOK(ok,"Jump / mine / Gold regression: "+text);
+  const w=new World("jump-mine-gold-regression"),f=new Fluid(w),fleet=new Fleet(w);
+  const floor=79,feet=(floor+1)*EDGE+3*EPS;
+  w.gen.structureColumn=()=>null;
+  w.gen.column=(cx,cz)=>{
+    const b=new Array(LEVELS),layer=b[floor>>4]=new Uint8Array(4096);
+    layer.fill(B.STONE,(floor&15)*256,((floor&15)+1)*256);
+    const structure=w.gen.structureColumn(cx,cz);
+    for(const [i,id] of structure||[])write(b,i,id);
+    return {cx,cz,b,structure,w:new Array(LEVELS),
+      g:new Uint16Array(256).fill(floor+1),top:new Uint16Array(256),
+      res:new Uint8Array(256),fx:new Int8Array(256),fz:new Int8Array(256),ripples:new Map()};
+  };
+  const s=new Simulation(w,f,fleet),nav=s.naval;
+  w.mpActors=[s];nav.at=()=>null;
+  for(let z=-1;z<=1;z++)for(let x=-1;x<=1;x++)w.load(x,z);
+  const raw=(x,y,z,id)=>write(w.load(section(x),section(z)).b,pack(x,y,z),id);
+  const stand=z=>{
+    Object.assign(s.p,{x:.25,y:feet,z,vy:0,ground:true,swim:false,rider:null,driver:null});
+    s.yaw=0;tgResetJump(s);
+  };
+  const walk=new Set(["KeyW"]);
+  stand(2.25);
+  mpBodyStep(s,DT,MP_EMPTY,true);
+  for(let i=0;i<14;i++)mpBodyStep(s,DT,MP_EMPTY,false);
+  check(s.p.z===2.25&&s.p.y>feet&&Math.abs(avBaseFigure(s).gait)>.83,
+    "open stationary jump did not use Step pose");
+  for(let i=0;i<120;i++)mpBodyStep(s,DT,MP_EMPTY,false);
+  check(s.p.ground&&s.av.tgAir===0,"the jump pose did not clear on landing");
+  for(let x=-1;x<=1;x++)for(let y=80;y<=85;y++)raw(x,y,-1,B.STONE);
+  stand(RADIUS+3*EPS);
+  mpBodyStep(s,DT,walk,true);
+  for(let i=0;i<11;i++)mpBodyStep(s,DT,walk,false);
+  check(s.p.y>feet&&s.av.tgExtension===0,"wall jump did not stay upright");
+  for(let x=-1;x<=1;x++)for(let y=80;y<=85;y++)raw(x,y,-1,B.AIR);
+  for(let i=0;i<14;i++)mpBodyStep(s,DT,walk,false);
+  check(Math.abs(avBaseFigure(s).gait)>.83,"the pose stayed upright after clearing the wall");
+
+  const held=new Set([TG_HELD]),y=82,z=2;
+  s.camera=()=>({x:1.25,y:(y+.5)*EDGE,z:(z+.5)*EDGE,f:[1,0,0]});
+  for(const x of [4,5,6])raw(x,y,z,B.COAL);
+  raw(7,y,z,B.STONE);
+  w.clock=0;tgStartMine(s,TG_START,held);
+  const tick=at=>{w.clock=at;tgMineTick(s,held);};
+  tick(.34);
+  check(!w.id(4,y,z)&&w.id(5,y,z)===B.COAL,"initial pickup or repeat delay");
+  tick(.35);tick(.48);tick(.65);
+  check(s.inv.counts.get(B.COAL)===3&&w.id(7,y,z)===B.STONE,
+    "repeat changed materials or did not collect matching ore");
+  check(w.setBlock(8,y,z,B.COAL,true),"placed ore fixture");
+  raw(7,y,z,B.AIR);tick(.8);
+  check(w.id(8,y,z)===B.COAL,"repeat collected a placed natural-material block");
+  tgMineTick(s,new Set());tick(1);
+  check(!s.tgMine,"release left a repeat armed");
+
+  const xw=10,yw=88,waterCol=w.col(xw,z);
+  write(waterCol.w,pack(xw,yw,z),8);write(waterCol.w,pack(xw,yw-1,z),8);
+  s.camera=()=>({x:tgWorldX(xw),y:(yw+3)*EDGE,z:tgWorldX(z),f:[0,-1,0]});
+  tgStartMine(s,TG_START,held);tick(2);tick(3);
+  check(!s.tgMine&&s.inv.counts.get(WATER_ITEM)===8&&
+    w.wet(xw,yw,z)===0&&w.wet(xw,yw-1,z)===8,"holding repeated a water pickup");
+
+  const far={x:550,y:77,z:-10,count:5},near={x:578,y:77,z:-10,count:3};
+  const sites=new Map([["0,0",far],["1,0",near]]);
+  nav.region=(rx,rz)=>{
+    const t=sites.get(key2(rx,rz));
+    return t?{state:{mask:7},coastTreasure:t}:null;
+  };
+  nav.at=(x,z)=>nav.region(nvRegionIndex(x),nvRegionIndex(z));
+  w.gen.structureColumn=(cx,cz)=>{
+    const out=new Map();
+    for(const t of sites.values())if(section(t.x)===cx&&section(t.z)===cz)
+      out.set(pack(t.x,t.y,t.z),B.CHEST);
+    return out.size?out:null;
+  };
+  const cell=t=>[t.x,t.y,t.z],equal=(a,b)=>!!a&&a.join()===b.join();
+  Object.assign(s.p,{x:287.75,z:tgWorldX(near.z),y:feet,vy:0,ground:true,
+    rider:null,driver:null,swim:false});
+  s.tgGold=cell(far);
+  const raid=()=>nav.encounter={x:s.p.x,z:s.p.z,nvPirate:{nsState:"combat"}};
+  let v=raid(),draws=0;
+  nsSurrender(nav,v,s,()=>{draws++;return .5;});
+  check(!tgPrivateSpeech(s)&&equal(s.tgGold,cell(far)),"plain surrender replaced a clue");
+  nsSurrender(nav,v,s,()=>{draws++;return 0;});
+  check(draws===1,"surrender rerolled");
+  v=raid();
+  const cols=w.cols.size;
+  nsSurrender(nav,v,s,()=>.49);
+  for(let i=0;i<8&&!v.nvPirate.tgClue?.cell;i++)tgStepClue(nav,v);
+  check(equal(s.tgGold,cell(near))&&equal(tgPrivateSpeech(s),cell(near))&&
+    w.cols.size===cols&&!w.blockEdit(...cell(near)),
+    "nearest unopened chest across the region edge, or search loaded/opened it");
+  check(tgPrivateSpeech({w,mpId:"someone-else"})===null,"clue leaked to another player");
+
+  const game={world:w,fluid:f,fleet,sim:s,settings:{viewDistance:64},resumeCurrents:new Map()};
+  const wire=encodeGame(game).text;
+  check(equal(decodeGame(wire).player.tgGold,cell(near)),"waypoint did not save");
+  const legacy=JSON.parse(wire);legacy.version=20;delete legacy.player.tgGold;
+  check(decodeGame(JSON.stringify(legacy)).player.tgGold===null,"v20 migration");
+
+  w.load(section(near.x),section(near.z));
+  s.camera=()=>({x:tgWorldX(near.x),y:(near.y+2.5)*EDGE,z:tgWorldX(near.z),f:[0,-1,0]});
+  let ref=null;s.onChest=q=>{ref=q;};s.edit("helm");
+  check(ref?.slots[0]?.count===3&&equal(s.tgGold,cell(near)),"opening removed the waypoint");
+  const take=(n,quantity)=>{
+    s.submitUi({kind:"chest",ref,slot:0,before:ref.slots[0],direction:"take",quantity,n});
+    s.runUi();
+  };
+  take(1,"one");
+  check(ref.slots[0]?.count===2&&equal(s.tgGold,cell(near)),"partial loot removed the waypoint");
+  const scan=tgSurvey([s.p.x,s.p.z]);let match;
+  for(let i=0;i<8&&match===undefined;i++)match=tgSurveyStep(nav,scan);
+  check(equal(match,cell(far)),"an opened chest was still eligible for a new clue");
+  take(2,"stack");
+  check(s.tgGold===null&&s.inv.counts.get(B.GOLD)===3,"final loot did not clear the waypoint");
+
+  const dir=tgCompassDirection([0,10,0],{x:.25,z:1.25},Math.PI/2);
+  check(dir[0]<-.999&&Math.abs(dir[1])<EPS,"compass bearing did not rotate with the case");
+}
+if(new URLSearchParams(location.search).get("jumpMineGoldTest")==="1"){
+  status("Running jump, mining, and Gold regressions…");
+  setTimeout(()=>{
+    try{tgRegression();status("PASS: jump poses, natural-only mining, one water pickup, surrender, Gold, saves, and compass bearing.");}
+    catch(e){console.error(e);status("FAIL: "+e.message);}
+  },0);
+  return;
+}
+
 if(new URLSearchParams(location.search).get("merchantTest")==="1"){
   status("Running pirate and merchant regressions…");
   setTimeout(()=>{
