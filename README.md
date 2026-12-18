@@ -224,7 +224,7 @@ The NPC Merchant Ship visits valid working 2x2 Dock Plank docks and sells Pirate
 
 While you cannot die in this game and nothing attacks your player directly, your constructed boats become targets for two types of enemies a short voyage from the initial spawn area. They will attempt to attack and sink your boats. If they manage to sink your boat, it will sink to the bottom, but all the undamaged blocks can then be recollected.
 
-Pirate Ships - Pirate ships will randomly spawn nearby in open seas. Encounters can be avoided by being near a Mermaid or by being near a dock built with "Dock Planks". They come in 3 varieties:
+Pirate Ships - Pirate ships will randomly spawn nearby in open seas. Encounters can be avoided by being near a Mermaid or by being near a dock built with "Dock Planks". If you manage to board a Pirate Ship and force their surrender, there is a 50% chance they will tell you where their Gold is, starting a treasure quest. The heading is indicated on a Compass by a yellow dot. They come in 3 varieties:
 
 6-gun sloop	(most common, you start seeing them 300 meters from spawn)
 
