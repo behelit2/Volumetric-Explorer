@@ -27,7 +27,7 @@ The Helm block should be one of the last blocks you place on the boat, and shoul
 
 When wandering more than 300 meters from spawn, the possibility of pirate attack is ever present while you are on your active ship. Pressing L to drop the anchor and jumping off prevents pirate encounters, but it can be hard to repair your ship like that. When you park above Mermaids, you can safely repair on the ship without worry of new encounters.
 
-For complete game rules, click here: https://github.com/behelit2/Volumetric-Explorer/wiki/Volumetric-Explorer-%E2%80%90-The-Pirate-Tidelands-%E2%80%90-Game-Rules
+For complete game rules, [CLICK HERE.](https://github.com/behelit2/Volumetric-Explorer/wiki/Volumetric-Explorer-%E2%80%90-The-Pirate-Tidelands-%E2%80%90-Game-Rules)
 
 
 # Shipbuilder’s Engineering Reference
