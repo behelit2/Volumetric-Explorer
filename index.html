@@ -348,6 +348,8 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
             <li>Release parrots onto clear surfaces, crabs and seagulls onto dry sand,
               and fish into water deep enough to cover them. Catch a seagull at
               close range on sand or at a reachable perch. It does not become a pet.</li>
+            <li>Cave lakes are home to Cave Fish and Cave Salamanders.
+              Catch them with left click, then select one and right click into clear water.</li>
           </ul>
         </details>
         <details>
@@ -483,9 +485,10 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
 const $ = id => document.getElementById(id);
 const canvas = $("scene");
 const DEFAULT_SEED = "Timeline", COAST_GENERATOR=5, CARDON_GENERATOR=6,
-  GENERATOR_VERSION=CARDON_GENERATOR, PREVIOUS_GENERATOR=4, LEGACY_GENERATOR=3;
+  CAVE_LAKE_GENERATOR=7, GENERATOR_VERSION=CAVE_LAKE_GENERATOR, PREVIOUS_GENERATOR=4, LEGACY_GENERATOR=3;
+// tidelands-patch: natural-cave-lakes-and-swimmers-v1
 // tidelands-patch: player-hat-fit-cardon-grapes-v1
-const isCoastGenerator=version=>version===COAST_GENERATOR||version===CARDON_GENERATOR;
+const isCoastGenerator=version=>version===COAST_GENERATOR||version===CARDON_GENERATOR||version===CAVE_LAKE_GENERATOR;
 // tidelands-patch: continue-trees-coastal-gold-v1 sha256=b81529a074925bfb5b2adf587ff7f828b4e4d03bf14481ad3b11c0a1b4fa3f8e
 // tidelands-patch: grounded-pets-water-pump-v1 sha256=58001d440b89c7028d24b2e33df9d145a5c8640990bee80f18b2a78c9d648454
 // tidelands-patch: four-sided-fire-beds-landmarks-stacks-v1 a081a98b5719cf84e8b1708ef70e85051402c45be266885bcef4c4dd52d1a651
@@ -1222,6 +1225,223 @@ function makePOIStamps(site){
   return cols;
 }
 
+// These are bounds on work inside the existing cave carve, not a structure grid.
+// One memoized result (including misses) per existing 16-unit streaming tile.
+const CL_STEP=8, CL_RAD=10, CL_HALO=12, CL_DEPTH=8, CL_COVER=13;
+const CL_CELLS=480, CL_TRIES=3, CL_CACHE=160, CL_RANGE=14;
+const clLand=p=>!p.w&&!p.shelter&&p.b!==BEACH;
+function clCover(p,x,z,s){
+  const mouth=!p.w&&!p.shelter&&p.b!==BEACH&&noise2(x/46,z/46,s+4001)>.78;
+  return p.shelter?22:p.w||p.b===BEACH?13:mouth?0:7;
+}
+function clCaveKind(a,b,d){
+  return Math.abs(a-.5)<.079&&Math.abs(b-.5)<.096?1:
+    d>12&&a>.73&&b>.49?2:0;
+}
+
+// Read the SAME trilinear field as column(), including its Float32 rounding.
+// Cache only this small neighborhood's samples. Do not load neighboring columns.
+function clProbe(gen,ax,az){
+  const x0=ax-CL_HALO,z0=az-CL_HALO,span=2*CL_HALO+1;
+  const X=Math.floor(x0/CL_STEP),Z=Math.floor(z0/CL_STEP);
+  const stride=Math.max(Math.floor((x0+span-1)/CL_STEP)-X,
+    Math.floor((z0+span-1)/CL_STEP)-Z)+2;
+  const columns=new Array(span*span),nodes=[];
+  function node(x,y,z){
+    const i=(x-X)+stride*((z-Z)+stride*y);
+    if(nodes[i])return nodes[i];
+    const wx=x*CL_STEP*EDGE,wy=y*CL_STEP*EDGE,wz=z*CL_STEP*EDGE;
+    return nodes[i]=[Math.fround(noise3(wx/25,wy/18,wz/25,gen.s+4513)),
+      Math.fround(noise3(wx/15,wy/12,wz/15,gen.s+5381))];
+  }
+  function column(x,z){
+    const i=x-x0+span*(z-z0);
+    if(columns[i])return columns[i];
+    const p=gen.profile((x+.5)*EDGE,(z+.5)*EDGE);
+    return columns[i]={p,cover:clCover(p,x,z,gen.s),bands:[],
+      x:Math.floor(x/CL_STEP),z:Math.floor(z/CL_STEP),
+      u:((x&7)+.5)/8,w:((z&7)+.5)/8};
+  }
+  function edge(q,y){
+    const a=node(q.x,y,q.z),b=node(q.x+1,y,q.z);
+    const c=node(q.x,y,q.z+1),d=node(q.x+1,y,q.z+1);
+    return [0,1].map(i=>lerp(lerp(a[i],b[i],q.u),lerp(c[i],d[i],q.u),q.w));
+  }
+  function kind(x,y,z){
+    if(y<8)return 0;
+    const q=column(x,z),d=q.p.g-1-y;
+    if(d<0)return 3; // Exterior air is an escape path, not a basin wall.
+    if(d<q.cover)return 0;
+    const k=y>>3,v=((y&7)+.5)/8;
+    const a=q.bands[k]??=( [...edge(q,k),...edge(q,k+1)] );
+    return clCaveKind(lerp(a[0],a[2],v),lerp(a[1],a[3],v),d);
+  }
+  function roof(x,z){
+    const q=column(x,z);
+    return q.roof??=(clLand(q.p)&&!kind(x,q.p.g-1,z));
+  }
+  return {column,kind,roof};
+}
+
+function clBasin(probe,ax,az,pick,level,dip,salt,tx,tz){
+  const span=2*CL_RAD+1,plane=span*span,x0=ax-CL_RAD,z0=az-CL_RAD;
+  const seen=new Uint8Array(plane*CL_DEPTH),queue=[];
+  const radius=7.45+(hash(pick.x,level,pick.z,salt)&7)*.12,r2=radius*radius;
+  const index=(x,y,z)=>x-x0+span*(z-z0)+plane*(level-1-y);
+  function has(x,y,z){
+    return x>=x0&&x<x0+span&&z>=z0&&z<z0+span&&
+      y<level&&y>=level-CL_DEPTH&&!!seen[index(x,y,z)];
+  }
+  function add(x,y,z){
+    if(y>=level)return true;
+    const inside=x>=x0&&x<x0+span&&z>=z0&&z<z0+span&&y>=level-CL_DEPTH;
+    const i=index(x,y,z);
+    if(inside&&seen[i])return true;
+    let open=!!probe.kind(x,y,z);
+    if(!open&&dip&&inside&&y>=8&&Math.abs(x-ax)<CL_RAD&&Math.abs(z-az)<CL_RAD){
+      const dx=x-pick.x,dz=z-pick.z,r=dx*dx+dz*dz;
+      // Lower only the floor directly under existing cave air. Keep the
+      // ceiling, passages above the waterline, and the outside carve intact.
+      const depth=r<.22*r2?4:r<.55*r2?3:r<.81*r2?2:r<r2?1:0;
+      open=y>=level-depth&&!!probe.kind(x,level,z)&&!!probe.kind(x,level+1,z);
+    }
+    if(!open)return true;
+    // Reject the whole pool if the probe cannot prove it holds water.
+    if(!inside||queue.length>=CL_CELLS||!probe.roof(x,z)||
+       level+CL_COVER>probe.column(x,z).p.g)return false;
+    seen[i]=1;
+    queue.push(i);
+    return true;
+  }
+  if(!add(pick.x,level-1,pick.z)||!queue.length)return null;
+  for(let h=0;h<queue.length;h++){
+    const i=queue[h],y=level-1-Math.floor(i/plane);
+    const x=x0+i%span,z=z0+Math.floor((i%plane)/span);
+    for(const [dx,dy,dz] of ADJ)
+      if(!add(x+dx,y+dy,z+dz))return null;
+  }
+
+  const surface=[];
+  let deep=0;
+  for(const i of queue){
+    if(i>=plane)continue;
+    const x=x0+i%span,z=z0+Math.floor(i/span);
+    if(!probe.kind(x,level,z)||!probe.kind(x,level+1,z))continue;
+    let depth=1;
+    while(has(x,level-1-depth,z))depth++;
+    surface.push([x,z,depth]);
+    if(depth>=3)deep++;
+  }
+  if(surface.length<24||deep<3)return null;
+
+  // Require a supported two-by-two dry landing beside the water, with
+  // four cells of headroom. Accept a normal half-unit step at the rim.
+  function stand(x,y,z){
+    for(let b=z;b<=z+1;b++)for(let a=x;a<=x+1;a++){
+      if(has(a,y-1,b)||probe.kind(a,y-1,b)||!probe.roof(a,b))return false;
+      for(let j=0;j<4;j++)if(!probe.kind(a,y+j,b))return false;
+    }
+    return true;
+  }
+  let bank=null;
+  shore:for(const rise of [0,1])for(const [x,z] of surface)
+    for(const [dx,dz] of SIDES)for(const side of [0,1]){
+      const a=dx>0?x+1:dx<0?x-2:x-side;
+      const b=dz>0?z+1:dz<0?z-2:z-side;
+      if(!stand(a,level+rise,b))continue;
+      bank=[(a+1)*EDGE,(level+rise)*EDGE+3*EPS,(b+1)*EDGE];
+      break shore;
+    }
+  if(!bank)return null;
+
+  const columns=new Map();
+  for(const i of queue){
+    const x=x0+i%span,z=z0+Math.floor((i%plane)/span),y=level-1-Math.floor(i/plane);
+    const k=key2(section(x),section(z));
+    let cells=columns.get(k);
+    if(!cells)columns.set(k,cells=new Set());
+    cells.add(pack(x,y,z));
+  }
+  const score=([x,z,depth],slot)=>
+    ((x+.5)*EDGE-bank[0])**2+((z+.5)*EDGE-bank[2])**2+
+    (slot?.95*Math.abs(depth-2):.82*Math.max(0,3-depth));
+  const samples=[0,1].map(slot=>surface.slice()
+    .sort((a,b)=>score(a,slot)-score(b,slot)).slice(0,14)
+    .map(([x,z,depth])=>[(x+.5)*EDGE,
+      slot?(level-depth)*EDGE+.17:level*EDGE-Math.min(.38,depth*EDGE*.5),
+      (z+.5)*EDGE]));
+  return {tx,tz,home:key2(2*tx+1,2*tz+1),level,bank,columns,samples,
+    area:surface.length*EDGE*EDGE,volume:queue.length};
+}
+
+function clPlan(gen,tx,tz){
+  const cache=gen.clPlans??=new Map(),key=key2(tx,tz);
+  if(cache.has(key))return cache.get(key);
+  const remember=(eligible,lake=null)=>{
+    const value={eligible,lake};
+    cache.set(key,value);
+    if(cache.size>CL_CACHE)cache.delete(cache.keys().next().value);
+    return value;
+  };
+  const ax=(2*tx+1)*N,az=(2*tz+1)*N;
+  if(Math.abs(ax*EDGE)>SAVE_COORD-CHUNK||Math.abs(az*EDGE)>SAVE_COORD-CHUNK)
+    return remember(false);
+  const probe=clProbe(gen,ax,az),picks=[];
+  for(const [dx,dz] of [[0,0],[5,0],[-5,0],[0,5],[0,-5],
+                         [4,4],[-4,4],[4,-4],[-4,-4]]){
+    const x=ax+dx,z=az+dz,p=probe.column(x,z).p;
+    if(!probe.roof(x,z))continue;
+    const cap=p.g-CL_COVER;
+    let run=0,found=0;
+    for(let y=cap+3;y>=7;y--){
+      if(probe.kind(x,y,z)){run++;continue;}
+      const floor=y+1,level=Math.max(11,floor),max=Math.min(cap,floor+run-4);
+      run=0;
+      if(level>max)continue;
+      let wide=0;
+      for(const [u,v] of SIDES)
+        if(probe.kind(x+2*u,level,z+2*v)&&probe.kind(x+2*u,level+1,z+2*v))wide++;
+      if(wide<2)continue;
+      const score=.18*(p.g-level)+.035*(dx*dx+dz*dz)-wide*1.6+
+        (probe.kind(x,level,z)===1?0:3);
+      picks.push({x,z,floor,level,max,score});
+      if(++found===2)break;
+    }
+  }
+  picks.sort((a,b)=>a.score-b.score||a.x-b.x||a.z-b.z||b.level-a.level);
+  for(let i=0;i<Math.min(CL_TRIES,picks.length);i++){
+    const q=picks[i],natural=Math.max(q.level,q.floor+3);
+    // Try an unmodified depression once, then allow a shallow floor dip.
+    if(i===0&&natural<=q.max){
+      const lake=clBasin(probe,ax,az,q,natural,false,gen.s,tx,tz);
+      if(lake)return remember(true,lake);
+    }
+    const lake=clBasin(probe,ax,az,q,q.level,true,gen.s,tx,tz);
+    if(lake)return remember(true,lake);
+  }
+  return remember(!!picks.length);
+}
+
+function clWriteColumn(gen,col,profiles){
+  if(!profiles.some(clLand))return;
+  const {cx,cz}=col,lake=clPlan(gen,Math.floor(cx/2),Math.floor(cz/2)).lake;
+  const cells=lake?.columns.get(key2(cx,cz));
+  if(!cells)return;
+  col.clBase=cells; // This cached set is read-only; col.w remains mutable.
+  col.clLake=lake;
+  for(const i of cells){
+    write(col.b,i,B.AIR);
+    write(col.w,i,8);
+  }
+}
+
+function clBaseWet(c,i){
+  if(c.structure?.get(i))return 0;
+  if(c.clBase?.has(i))return 8;
+  const y=i>>8,u=i&255;
+  return y<c.g[u]?0:clamp(c.top[u]-y*8,0,8);
+}
+
 class Generator {
   constructor(seed,version=GENERATOR_VERSION) {
     this.version=version;
@@ -1468,7 +1688,7 @@ class Generator {
       col.g[i]=p.g; col.top[i]=p.w; col.res[i]=p.res;
       col.fx[i]=Math.round(p.fx*100); col.fz[i]=Math.round(p.fz*100);
     }
-    const Q=3, ZS=Q*2, YS=Q*Q*2, jump=8;
+    const Q=3, ZS=Q*2, YS=Q*Q*2, jump=CL_STEP;
     const rows=Math.ceil(max.g/jump)+1, field=new Float32Array(rows*YS);
     for(let y=0;y<rows;y++) for(let z=0;z<Q;z++) for(let x=0;x<Q;x++) {
       const wx=(x0+x*jump)*EDGE,wy=y*jump*EDGE,wz=(z0+z*jump)*EDGE;
@@ -1484,14 +1704,13 @@ class Generator {
     for(let z=0;z<N;z++) for(let x=0;x<N;x++) {
       const i=x+z*N, p=profiles[i], wx=x0+x,wz=z0+z;
       const start=(x>>3)*2+(z>>3)*ZS,u=((x&7)+.5)/8,w=((z&7)+.5)/8;
-      const mouth=!p.w&&!p.shelter&&p.b!==BEACH&&noise2(wx/46,wz/46,s+4001)>.78;
-      const cover=p.shelter?22:p.w||p.b===BEACH?13:mouth?0:7;
+      const cover=clCover(p,wx,wz,s);
       for(let y=0;y<p.g;y++) {
         const d=p.g-1-y;
         if(y>7&&d>=cover) {
           const j=start+(y>>3)*YS,v=((y&7)+.5)/8;
           const a=sample(j,u,v,w),b=sample(j+1,u,v,w);
-          if((Math.abs(a-.5)<.079&&Math.abs(b-.5)<.096)||(d>12&&a>.73&&b>.49)) continue;
+          if(clCaveKind(a,b,d)) continue;
         }
         let id=y<16?B.BASALT:B.STONE;
         if(d===0) id=p.top;
@@ -1515,6 +1734,7 @@ class Generator {
       const i=pack(x,y,z);
       if(!get(col.b,i)&&!get(col.w,i)) write(col.b,i,id);
     };
+    if(this.version===CAVE_LAKE_GENERATOR)clWriteColumn(this,col,profiles);
     this.plants(x0,z0,put);
     const stamp=col.structure=this.structureColumn(cx,cz);
     if(stamp) for(const [i,id] of stamp) {
@@ -1524,7 +1744,8 @@ class Generator {
     return col;
   }
   plants(x0,z0,put,size=N) {
-    const modern=isCoastGenerator(this.version),cardon=this.version===CARDON_GENERATOR;
+    const modern=isCoastGenerator(this.version),
+      cardon=this.version===CARDON_GENERATOR||this.version===CAVE_LAKE_GENERATOR;
     const s=this.s,spacing=14,treeMargin=modern?COAST_TREE_MARGIN:6;
     const margin=cardon?Math.max(treeMargin,COAST_CACTUS_MARGIN):treeMargin;
     const crowns=modern?[]:null;
@@ -1829,13 +2050,13 @@ class World {
     if(y<0||y>=H) return false;
     const k=key2(section(x),section(z)),c=this.cols.get(k)??column;
     if(!c) return false;
-    const i=pack(x,y,z), u=i&255;
+    const i=pack(x,y,z);
     if((n&&cubeBody(get(c.b,i)))||get(c.w,i)===n) return false;
     write(c.w,i,n);
     const lamps=this.lampCols.get(k);if(lamps)lamps.rev++;
     // A generated wreck solid starts dry in this voxel. If mined and
     // refilled, retain that water as a delta, even after the column reloads.
-    const base=c.structure?.get(i)||y<c.g[u]?0:clamp(c.top[u]-y*8,0,8);
+    const base=clBaseWet(c,i);
     let p=this.wetEdits.get(k);
     if(n===base) {
       if(p) {p.delete(i); if(!p.size) this.wetEdits.delete(k);}
@@ -2710,11 +2931,17 @@ class Simulation {
 const WATER_ITEM=256, FISH_ITEM=257, TORCH_ITEM=260, COMPASS_ITEM=261;
 const WATER_PUMP_ITEM=270, WP_HELD="WaterPumpHeld", WP_TAP="waterPumpTap";
 const TG_HELD="MineHeld",TG_START="mineStart",TG_DRAG_START="mineDragStart";
-const FISH_NAMES=["Coral Banded Fish","Turquoise Reef Fish","Blue-and-Gold Fish","Yellowfin Tuna","Bluefin Tuna"];
+const CAVE_FISH_ITEM=284, CAVE_SAL_ITEM=285;
+const CAVE_FISH_VARIANT=5, CAVE_SAL_VARIANT=6;
+const FISH_NAMES=["Coral Banded Fish","Turquoise Reef Fish","Blue-and-Gold Fish",
+  "Yellowfin Tuna","Bluefin Tuna","Cave Fish","Cave Salamander"];
+const fishReef=v=>v>=0&&v<3;
+const fishTuna=v=>v===3||v===4;
+const fishCave=v=>v===CAVE_FISH_VARIANT||v===CAVE_SAL_VARIANT;
 
 // Wildlife inventory IDs are not voxel material IDs.
 // Do not allocate 260 or 261: these belong to the existing held items.
-const WC_FIDS=Object.freeze([257,258,259,262,263]);
+const WC_FIDS=Object.freeze([257,258,259,262,263,CAVE_FISH_ITEM,CAVE_SAL_ITEM]);
 const WC_CAT_ITEM=264;
 const WC_CRAB_ITEM=266;
 const WC_GULL_ITEM=271;
@@ -2730,7 +2957,7 @@ const WC_ITEMS=new Map([
   [WC_GULL_ITEM,"Seagull"]
 ]);
 
-const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1-mermaid-refuges-v1-raids-sails-material-gravity-v1-harbor-v1-seagulls-flight-perches-v2";
+const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1-mermaid-refuges-v1-raids-sails-material-gravity-v1-harbor-v1-seagulls-flight-perches-v2-cave-lakes-v1";
 
 function wcShoulder(inv){
   return WC_BIRD_ITEMS.findIndex(
@@ -2929,19 +3156,19 @@ class FishSystem {
     return this.rng/4294967296;
   }
   free(x,y,z,variant=0) {
-    const [wcRadius,wcHalfHeight]=WC_ROOM[variant];
+    const [wcRadius,wcHalfHeight]=wcSwimRoom(variant);
     return Math.abs(x)<=SAVE_COORD&&Math.abs(z)<=SAVE_COORD&&
       y>=0&&y<=H*EDGE+1&&
       !this.w.square(x,y-wcHalfHeight,z,wcRadius,wcHalfHeight*2)&&
       !this.sim.fleet.overlap(x,y-wcHalfHeight,z,wcRadius,wcHalfHeight*2);
   }
   canSwim(x,y,z,variant=0) {
-    const [wcRadius,wcHalfHeight]=WC_ROOM[variant];
+    const [wcRadius,wcHalfHeight]=wcSwimRoom(variant);
     if(!this.free(x,y,z,variant)) return false;
     if(this.sim.fleet.ships.some(v=>Math.hypot(x-v.x,z-v.z)<v.radius+EDGE+wcRadius)){
       // Near a rotated hull, query actual positions, not raw terrain voxels.
       const a=wcRadius-.001,b=wcHalfHeight-.001;
-      if(variant>=3){
+      if(fishTuna(variant)||variant===WC_MER_SWIM){
         const nx=Math.max(2,Math.ceil(2*a/.22));
         const ny=Math.max(2,Math.ceil(2*b/.22));
         for(let ix=0;ix<=nx;ix++)
@@ -2995,11 +3222,12 @@ class FishSystem {
   nearbyCount(x,z,r=FISH_ACTIVE_RADIUS,reefOnly=false) {
     let n=0;
     for(const f of this.entities.values())
-      if((!reefOnly||f.variant<3)&&(f.x-x)**2+(f.z-z)**2<r*r) n++;
+      if((!reefOnly||fishReef(f.variant))&&(f.x-x)**2+(f.z-z)**2<r*r) n++;
     return n;
   }
   trySpawn() {
     const p=this.mpSpawn||this.sim.p;
+    if(clSpawnSwimmers(this,p))return;
     if(this.entities.size>=FISH_TOTAL_MAX||
        this.nearbyCount(p.x,p.z,FISH_ACTIVE_RADIUS,true)>=FISH_AMBIENT_MAX) return;
     for(let attempt=0;attempt<8;attempt++) {
@@ -3027,6 +3255,7 @@ class FishSystem {
   }
   tickFish(f,dt) {
     f.px=f.x; f.py=f.y; f.pz=f.z; f.pyaw=f.yaw; f.ppitch=f.pitch;
+    const tuna=fishTuna(f.variant),sal=f.variant===CAVE_SAL_VARIANT;
     const wet=this.canSwim(f.x,f.y,f.z,f.variant);
     if(!wet) {
       f.state=1; f.timer=Math.max(0,f.timer-dt);
@@ -3050,19 +3279,20 @@ class FishSystem {
     if(f.state) {f.state=0;f.timer=0;}
     f.timer=Math.max(0,f.timer-dt);
     if(!f.timer) {
-      const angle=f.yaw+(this.random()-.5)*(f.variant>=3?1.65:2.8);
+      const angle=f.yaw+(this.random()-.5)*(tuna?1.65:2.8);
       f.ux=Math.cos(angle); f.uz=Math.sin(angle);
-      f.uy=(this.random()-.5)*(f.variant>=3?.24:.38);
-      if(f.variant>=3&&!f.owned){
+      f.uy=(this.random()-.5)*(tuna?.24:sal?.22:.38);
+      if(sal&&this.w.wet(voxel(f.x),voxel(f.y-.28),voxel(f.z)))f.uy-=.13;
+      if(tuna&&!f.owned){
         const surface=this.w.surface(f.x,f.y,f.z,0);
         if(surface&&surface.y-f.y<1.25)f.uy=-.22;
       }
-      f.timer=f.variant>=3?2.1+this.random()*2.7:1+this.random()*2.8;
+      f.timer=tuna?2.1+this.random()*2.7:1+this.random()*2.8;
     }
     const c=this.w.col(voxel(f.x),voxel(f.z));
     const flow=c?this.w.current(c,pack(voxel(f.x),voxel(f.y),voxel(f.z))):[0,0];
-    const speedLimit=f.variant>=3?1.65:.75;
-    const speed=f.variant===4?1.29:
+    const speedLimit=tuna?1.65:.75;
+    const speed=sal?.19:f.variant===CAVE_FISH_VARIANT?.34:f.variant===4?1.29:
       f.variant===3?1.06:.24+f.variant*.025,a=Math.min(1,dt*3.2);
     f.vx=lerp(f.vx,f.ux*speed+flow[0]*.12,a);
     f.vy=lerp(f.vy,f.uy*speed,a);
@@ -3103,7 +3333,7 @@ class FishSystem {
   trace(cam,limit) {
     let best=null;
     for(const f of this.active) {
-      if(f.variant>=3)continue;
+      if(!fishReef(f.variant))continue;
       const x=cam.x-f.x,y=cam.y-f.y,z=cam.z-f.z;
       const b=x*cam.f[0]+y*cam.f[1]+z*cam.f[2];
       const c=x*x+y*y+z*z-.16*.16,disc=b*b-c;
@@ -3137,6 +3367,61 @@ class FishSystem {
     }));
     this.active=[];
   }
+}
+
+// This runs on the existing fish spawn timer, on the solo game or host.
+// Only inspect a few already-loaded columns. No cave search or cold loads here.
+function clSpawnSwimmers(fish,p){
+  const w=fish.w;
+  if(w.gen.version!==CAVE_LAKE_GENERATOR||fish.entities.size>=FISH_TOTAL_MAX-128)
+    return false;
+  const x=voxel(p.x),z=voxel(p.z),c=w.col(x,z),i=pack(x,0,z)&255;
+  const eye=voxel(p.y+EYE);
+  if(!c||eye>=c.g[i]||eye>=cvTerrainTop(c,i))return false;
+  const r=CL_RANGE,rr=r*r,seen=new Set(),near=[];
+  for(let cz=Math.floor((p.z-r)/SUB);cz<=Math.floor((p.z+r)/SUB);cz++)
+  for(let cx=Math.floor((p.x-r)/SUB);cx<=Math.floor((p.x+r)/SUB);cx++){
+    const q=w.cols.get(key2(cx,cz))?.clLake;
+    if(!q||seen.has(q.home))continue;
+    seen.add(q.home);
+    const key="cl:"+q.home,mask=fish.regions.get(key)||0;
+    if(mask===3||(!mask&&fish.regions.size>=FISH_REGION_MAX))continue;
+    const [a,b,d]=q.bank,dd=(a-p.x)**2+(d-p.z)**2+(b-p.y)**2;
+    if(dd>rr||Math.abs(b-p.y)>5)continue;
+    near.push({q,key,mask,dd});
+  }
+  if(!near.length)return false;
+  let room=8;
+  for(const f of fish.active)
+    if(!f.owned&&fishCave(f.variant)&&
+       (f.x-p.x)**2+(f.z-p.z)**2+(f.y-p.y)**2<rr)room--;
+  if(room<=0)return false;
+  near.sort((a,b)=>a.dd-b.dd||a.q.tx-b.q.tx||a.q.tz-b.q.tz);
+  for(const {q,key,mask:old} of near.slice(0,3)){
+    let mask=old;
+    const made=[];
+    for(let slot=0;slot<2&&room>0;slot++){
+      if(mask&(1<<slot))continue;
+      const variant=CAVE_FISH_VARIANT+slot;
+      for(const [x,y,z] of q.samples[slot]){
+        const occupied=f=>(f.x-x)**2+(f.z-z)**2<.47**2&&Math.abs(f.y-y)<.8;
+        if(!fish.canSwim(x,y,z,variant)||
+           fish.active.some(occupied)||made.some(occupied))continue;
+        const f=fish.create(x,y,z,variant,false,q.home,slot);
+        if(!f)break;
+        made.push(f);
+        mask|=1<<slot;
+        room--;
+        break;
+      }
+    }
+    if(made.length){
+      fish.regions.set(key,mask);
+      fish.refreshActive();
+      return true;
+    }
+  }
+  return false;
 }
 
 // Preserve the original solid/boat raycaster for building, launch and helm.
@@ -3235,7 +3520,7 @@ Simulation.prototype.releaseFish=function(cam,solid) {
     if(!f) return this.say("The persistent fish limit has been reached.");
     inv.take(WC_FIDS[variant]);
     this.fish.refreshActive();
-    this.say("Fish released into the water.");
+    this.say(fishCave(variant)?itemName(WC_FIDS[variant])+" released into the water.":"Fish released into the water.");
     return;
   }
   this.say("Fish need enough unobstructed water to be fully submerged.");
@@ -3352,15 +3637,18 @@ function readEnhancements(a,budget) {
     "Invalid saved fish system.");
   chargeSave(budget,f.regions.length+f.entities.length);
   const regions=new Map();
+  const caveRecords=a.version>=22&&a.world.generatorVersion===CAVE_LAKE_GENERATOR;
   for(const row of f.regions) {
-    saveOK(Array.isArray(row)&&row.length===2&&saveColumnKey(row[0])&&
-      !regions.has(row[0])&&saveInt(row[1],1,2),"Invalid fish spawning region.");
-    regions.set(row[0],row[1]);
+    saveOK(Array.isArray(row)&&row.length===2,"Invalid fish spawning region.");
+    const [key,slots]=row,cave=typeof key==="string"&&key.startsWith("cl:");
+    saveOK((cave?caveRecords&&saveColumnKey(key.slice(3)):saveColumnKey(key))&&
+      !regions.has(key)&&saveInt(slots,1,cave?3:2),"Invalid fish spawning region.");
+    regions.set(key,slots);
   }
   const ids=new Set(),homes=new Set(),entities=[];
   for(const q of f.entities) {
     saveOK(saveObject(q)&&saveInt(q.id,1,f.nextId-1)&&!ids.has(q.id)&&
-      saveInt(q.variant,0,a.version>=11?FISH_NAMES.length-1:2)&&saveBool(q.owned)&&
+      saveInt(q.variant,0,a.version>=22?FISH_NAMES.length-1:a.version>=11?4:2)&&saveBool(q.owned)&&
       saveInt(q.state,0,1),"Invalid or duplicate fish.");
     saveOK([q.x,q.z].every(v=>saveNum(v,-SAVE_COORD,SAVE_COORD))&&
       saveNum(q.y,0,H*EDGE+1)&&
@@ -3372,9 +3660,11 @@ function readEnhancements(a,budget) {
     if(q.owned) {
       saveOK(q.home===null&&q.slot===null,"Invalid released-fish provenance.");
     } else {
-      saveOK(saveColumnKey(q.home)&&saveInt(q.slot,0,1)&&
-        (regions.get(q.home)||0)>q.slot,"Invalid natural-fish provenance.");
-      const k=q.home+"#"+q.slot;
+      saveOK(saveColumnKey(q.home)&&saveInt(q.slot,0,1),"Invalid natural-fish provenance.");
+      const cave=fishCave(q.variant),home=(cave?"cl:":"")+q.home,slots=regions.get(home)||0;
+      saveOK(cave?caveRecords&&q.slot===q.variant-CAVE_FISH_VARIANT&&
+        !!(slots&(1<<q.slot)):slots>q.slot,"Invalid natural-fish provenance.");
+      const k=home+"#"+q.slot;
       saveOK(!homes.has(k),"Duplicate natural fish spawn.");
       homes.add(k);
     }
@@ -3743,7 +4033,99 @@ function daylight(phase) {
     shadow:smooth(.035,.21,light[1])};
 }
 
-const ATM_UNIFORMS="uHorizon uZenith uSun uTwilight uUnder uCloudCover";
+
+const CV_DIM=80, CV_ROOF=256, CV_LEVEL=24;
+const CV_RGB=".015,.014,.016";
+const CV_UNIFORMS=
+  "uCvRoof uCvVox uCvLo uCvWrap uCvBox uCvValid uCvBuried";
+const CV_GLSL=`
+uniform int uCvValid;
+uniform ivec2 uCvLo,uCvWrap;
+uniform ivec3 uCvBox;
+uniform float uCvBuried;
+uniform highp sampler2D uCvRoof;
+uniform highp sampler3D uCvVox;
+const vec3 cvBlack=vec3(${CV_RGB});
+ivec3 cvHeights(ivec2 a){
+  if(any(lessThan(a,ivec2(0)))||any(greaterThanEqual(a,ivec2(${CV_ROOF}))))
+    return ivec3(255);
+  return ivec3(floor(texelFetch(uCvRoof,
+    (a+uCvWrap)&ivec2(${CV_ROOF-1}),0).rgb*255.+.5));
+}
+// The lower half of uCvRoof contains the existing heights. The upper
+// half stores the lowest verified exterior rim within 0, 1, 2, 3 steps.
+float cvBandDistance(ivec2 a,float y){
+  if(any(lessThan(a,ivec2(0)))||any(greaterThanEqual(a,ivec2(${CV_ROOF}))))
+    return 4.;
+  ivec2 b=(a+uCvWrap)&ivec2(${CV_ROOF-1});
+  vec4 top=floor(texelFetch(uCvRoof,b+ivec2(0,${CV_ROOF}),0).rgba*255.+.5);
+  vec4 d=vec4(0.,1.,2.,3.)+max(vec4(0.),top-y);
+  d=mix(d,vec4(4.),step(vec4(254.5),top)); // Unknown is not a light source.
+  return min(4.,min(min(d.x,d.y),min(d.z,d.w)));
+}
+float cvBandLight(vec3 cells){
+  // Blend DISTANCE between column centers, not rock color or geometry.
+  vec2 t=cells.xz-vec2(uCvLo)-.5;
+  ivec2 a=ivec2(floor(t));
+  vec2 f=fract(t);
+  float lo=mix(cvBandDistance(a,cells.y),
+               cvBandDistance(a+ivec2(1,0),cells.y),f.x);
+  float hi=mix(cvBandDistance(a+ivec2(0,1),cells.y),
+               cvBandDistance(a+ivec2(1,1),cells.y),f.x);
+  // cvAmbient and cvSun apply their existing smooth curves to this ramp.
+  return clamp(1.-mix(lo,hi,f.y)*.25,0.,1.);
+}
+// x: daylight, y: opaque cutoff coverage, z: cave haze weight.
+vec3 cvRead(vec3 p){
+  vec3 cells=p*2.;
+  ivec3 v=ivec3(floor(cells));
+  ivec2 a=v.xz-uCvLo;
+  ivec3 h=cvHeights(a);
+  bool covered=h.x==255?uCvBuried>.5:v.y<h.x;
+  bool cave=h.y==255?uCvBuried>.5:v.y<h.y;
+  bool narrow=h.z!=255&&v.y<h.z;
+  bool keep=cave||(uCvBuried>.5&&covered);
+
+  float sky=1.;
+  if(cave||narrow||h.y==255||(h.z!=255&&v.y==h.z)){
+    float filtered=0.,trust=0.;
+    vec3 b=cells-vec3(uCvBox),size=vec3(float(${CV_DIM}));
+    if(uCvValid!=0&&all(greaterThanEqual(b,vec3(0.)))&&all(lessThan(b,size))){
+      vec3 edge=min(b,size-b);
+      float margin=min(edge.x,min(edge.y,edge.z));
+      // R is premultiplied light; G is valid air. Solid/unknown texels
+      // cannot contribute light or dilute a face just because it borders rock.
+      vec2 tap=texture(uCvVox,b.xzy/size).rg;
+      filtered=clamp(tap.x/max(.001,tap.y),0.,1.);
+      trust=smoothstep(.5,5.,margin)*smoothstep(.04,.24,tap.y);
+    }
+    bool edge=cave||narrow;
+    // Preserve truly dark solved air and already-daylit faces. The small
+    // extra fill on solved faces is allowed only where daylight already
+    // reaches them through the voxel solver.
+    if(trust>=.999&&(!edge||filtered<=.42||filtered>=.985))sky=filtered;
+    else{
+      float fallback=edge?cvBandLight(cells):1.;
+      float fill=edge?smoothstep(.42,.82,filtered):0.;
+      float softened=mix(filtered,max(filtered,fallback),fill);
+      sky=mix(fallback,softened,trust);
+    }
+  }
+  // Keep the established deep-cave haze. From daylight, a lit lip
+  // should not get a hard, black fog boundary just because it has a roof.
+  float haze=cave&&uCvBuried>.5?1.:
+    (cave||narrow)?1.-smoothstep(.38,.88,sky):0.;
+  return vec3(sky,keep?1.:0.,haze);
+}
+vec3 cvAmbient(vec3 outdoor,vec3 q){
+  float t=q.x*q.x*(3.-2.*q.x);
+  return mix(vec3(.175,.171,.175),outdoor,t);
+}
+float cvSun(vec3 q){return smoothstep(.55,1.,q.x);}
+float cvFog(vec3 q,vec3 d,float old){
+  return max(old,q.z*smoothstep(16.,38.,length(d)));
+}`;
+const ATM_UNIFORMS="uHorizon uZenith uSun uTwilight uUnder uCloudCover"+" "+CV_UNIFORMS;
 const CLOUD_RECEIVER_UNIFORMS=
   "uCloudShadow uCloudShadowCenter uCloudShadowSpan uCloudLight uCloudStrength "+
   "uCloudColor uCloudViewport";
@@ -3871,6 +4253,11 @@ vec3 cloudFogColor(vec3 direction) {
   if(uUnder>.5) return background;
   vec2 uv=clamp(gl_FragCoord.xy/max(uCloudViewport,vec2(1.)),0.,1.);
   return compositeCloudLayer(background,texture(uCloudColor,uv),direction);
+}
+${CV_GLSL}
+vec3 cvFogColor(vec3 q,vec3 d){
+  if(q.z>=.999)return cvBlack;
+  return mix(cloudFogColor(normalize(d)),cvBlack,q.z);
 }
 `;
 
@@ -4007,6 +4394,7 @@ out vec4 color;
 uniform vec3 uF,uR,uU;
 uniform vec2 uScale;
 uniform float uStars;
+uniform int uCvClosed;
 uniform highp sampler2D uCloudColor;
 ${ATM}
 ${CLOUD_COMPOSITE}
@@ -4016,6 +4404,7 @@ float star(vec2 p){
 }
 void main(){
   vec3 d=normalize(uF+uR*vNdc.x*uScale.x+uU*vNdc.y*uScale.y);
+  if(uCvClosed!=0){color=vec4(${CV_RGB},1.);return;}
   vec3 col=fogColor(d);
   float sd=dot(d,uSun),md=-sd, day=smoothstep(-.067,-.012,uSun.y);
   if(uUnder<.01){
@@ -4244,20 +4633,25 @@ out vec4 color;
 uniform highp sampler2DArray uTiles;
 uniform vec3 uEye,uLight,uDirect,uAmbient;
 uniform float uFog;
+uniform int uCvTerrain,uCvProxyDraw;
 ${ATM}
 ${CLOUD_RECEIVE}
 ${FIRE_RECEIVE}
 ${SUN_RECEIVE}
 void main(){
   vec3 d=vPos-uEye; float dist=length(d.xz);
-  if(dist>=uFog) discard;
+  vec3 cv=uCvProxyDraw!=0?vec3(1.,0.,0.):cvRead(vPos+vNorm*.055);
+  if(dist>=uFog){
+    if(cv.y<.5||uCvTerrain==0||vTile==${ladderTile.toFixed(1)})discard;
+    color=vec4(cvBlack,1.);return;
+  }
   float ndl=max(0.,dot(vNorm,uLight));
-  float light=sunShadowAt(vPos,vNorm,d,ndl)*cloudShadowAt(vPos);
+  float light=cvSun(cv)>.001?sunShadowAt(vPos,vNorm,d,ndl)*cloudShadowAt(vPos):0.;
   vec4 texel=texture(uTiles,vec3(vUV,vTile));
   if(vTile==${ladderTile.toFixed(1)}&&texel.a<.35)discard;
   bool glazing=vTile==${clearGlassTile.toFixed(1)}||vTile==${redGlassTile.toFixed(1)};
   vec3 tex=texel.rgb;
-  vec3 col=tex*vAO*(uAmbient*(.87+.121*vNorm.y+.026*vNorm.z)+uDirect*ndl*light+fireLight(vPos,vNorm));
+  vec3 col=tex*vAO*(cvAmbient(uAmbient,cv)*(.87+.121*vNorm.y+.026*vNorm.z)+uDirect*ndl*light*cvSun(cv)+fireLight(vPos,vNorm));
   // Smooth emission masks survive mipmapping at distant LODs.
   if(vTile==${fireSide.toFixed(1)}||vTile==${fireTop.toFixed(1)})
     col+=tex*vec3(.50,.28,.09)*smoothstep(.12,.48,tex.r-tex.b*.3);
@@ -4265,7 +4659,7 @@ void main(){
     col+=tex*vec3(.48,.38,.18)*smoothstep(.25,.65,tex.g);
   col=mix(col,col*vec3(.56,.89,.92),uUnder);
   float fog=max(smoothstep(uFog*.58,uFog,dist),uUnder*smoothstep(1.4,20.,length(d)));
-  color=vec4(mix(col,cloudFogColor(normalize(d)),fog),
+  color=vec4(mix(col,cvFogColor(cv,d),cvFog(cv,d,fog)),
     glazing?texel.a*(1.-.58*fog):1.);
 }`;
 const WATER_VS=`#version 300 es
@@ -4288,6 +4682,7 @@ out vec4 color;
 uniform vec3 uEye,uLight,uDirect,uAmbient;
 uniform vec2 uOrigin;
 uniform float uTime,uFog;
+uniform int uCvProxyDraw;
 ${ATM}
 ${CLOUD_RECEIVE}
 ${CLOUD_REFLECT}
@@ -4313,18 +4708,20 @@ void main(){
   float facing=abs(dot(n,eye)), fresnel=.06+.68*pow(1.-facing,4.);
   vec3 reflectDir=reflect(-eye,n);
   reflectDir.y=abs(reflectDir.y);
-  vec3 reflected=cloudyReflection(reflectDir,skyColor(reflectDir));
+  vec3 cv=uCvProxyDraw!=0?vec3(1.,0.,0.):cvRead(vPos+vec3(0.,.035,0.));
+  vec3 reflected=cv.x<=0.?cvBlack:mix(cvBlack,
+    cloudyReflection(reflectDir,skyColor(reflectDir)),cv.x);
   float depth=smoothstep(.018,.82,vInfo.z);
   vec3 body=mix(vec3(.12,.61,.56),vec3(.038,.28,.365),depth);
-  float sunlight=cloudShadowAt(vPos);
-  body*=uAmbient+vec3(.16)+uDirect*.34*sunlight+fireLight(vPos,n)*.5;
+  float sunlight=cvSun(cv)*cloudShadowAt(vPos);
+  body*=cvAmbient(uAmbient,cv)+vec3(.16*cv.x)+uDirect*.34*sunlight+fireLight(vPos,n)*.5;
   float spec=pow(max(0.,dot(reflect(-uLight,n),eye)),63.)*max(0.,n.y);
   vec3 col=mix(body,reflected,fresnel)+uDirect*spec*.82*sunlight;
   float foam=vInfo.w*ripple*smoothstep(1.23,1.98,waves+small);
-  col=mix(col,vec3(.72,.86,.82)*(uAmbient+.25),foam*.28);
+  col=mix(col,vec3(.72,.86,.82)*(cvAmbient(uAmbient,cv)+.25*cv.x),foam*.28);
   col=mix(col,body*1.24,uUnder*.72);
   float fog=max(smoothstep(uFog*.58,uFog,dist),uUnder*smoothstep(1.4,20.,length(d)));
-  color=vec4(mix(col,cloudFogColor(normalize(d)),fog),mix(.37,.79,max(depth*.58,fresnel))+foam*.11);
+  color=vec4(mix(col,cvFogColor(cv,d),cvFog(cv,d,fog)),mix(.37,.79,max(depth*.58,fresnel))+foam*.11);
 }`;
 const SIMPLE_VS=`#version 300 es
 layout(location=0) in vec3 aPos;
@@ -4686,11 +5083,12 @@ void main() {
   vec3 n=normalize(vNormal);
   float ndl=max(0.,dot(n,uLight));
   float light=sunShadowAt(vPos,n,d,ndl)*cloudShadowAt(vPos);
-  vec3 col=base*(uAmbient*(.82+.15*n.y)+uDirect*ndl*light);
+  vec3 cv=cvRead(vPos);
+  vec3 col=base*(cvAmbient(uAmbient,cv)*(.82+.15*n.y)+uDirect*ndl*light*cvSun(cv));
   col=mix(col,col*vec3(.56,.89,.95),uUnder);
   float fog=max(smoothstep(uFog*.58,uFog,distance),
     uUnder*smoothstep(1.4,20.,length(d)));
-  color=vec4(mix(col,cloudFogColor(normalize(d)),fog),1.);
+  color=vec4(mix(col,cvFogColor(cv,d),cvFog(cv,d,fog)),1.);
 }`;
 
 function fishMeshVertices() {
@@ -4767,7 +5165,7 @@ class FishRenderer {
     const alpha=clamp(sim.fish.acc/FISH_TICK,0,1);
     let count=0;
     for(const f of sim.fish.active) {
-      if(f.variant>=3)continue;
+      if(!fishReef(f.variant))continue;
       const d=fishDisplay(f,alpha,sim.w.clock);
       const x=d.x-ox,z=d.z-oz;
       if(!visible(renderer.fr,x-.2,d.y-.2,z-.2,x+.2,d.y+.2,z+.2)) continue;
@@ -4827,11 +5225,12 @@ void main(){
   float range=length(d.xz);
   if(range>=uFog)discard;
   float sun=max(0.,dot(normalize(vN),uLight))*cloudShadowAt(vP);
-  vec3 c=mix(vPaint.rgb*(uAmbient+uDirect*sun),vPaint.rgb,vPaint.a);
+  vec3 cv=cvRead(vP);
+  vec3 c=mix(vPaint.rgb*(cvAmbient(uAmbient,cv)+uDirect*sun*cvSun(cv)),vPaint.rgb,vPaint.a);
   c=mix(c,c*vec3(.57,.89,.94),uUnder*.8);
   float haze=max(smoothstep(mix(.58,.87,vPaint.a)*uFog,uFog,range),
     uUnder*smoothstep(1.4,20.,length(d)));
-  color=vec4(mix(c,cloudFogColor(normalize(d)),haze),1.);
+  color=vec4(mix(c,cvFogColor(cv,d),cvFog(cv,d,haze)),1.);
 }`;
 function torchVertices(){
   const out=[];
@@ -4957,13 +5356,14 @@ void main(){
     }
   }
   float key=max(0.,dot(normalize(vN),uLight))*cloudShadowAt(vP);
-  vec3 rgb=paint*(uAmbient+uDirect*key);
+  vec3 cv=cvRead(vP);
+  vec3 rgb=paint*(cvAmbient(uAmbient,cv)+uDirect*key*cvSun(cv));
   // Keep the printed face readable at night without emitting world light.
   if(face)rgb=mix(rgb,paint,.64);
   rgb=mix(rgb,rgb*vec3(.57,.89,.94),uUnder*.75);
   float haze=max(smoothstep(.58*uFog,uFog,range),
     uUnder*smoothstep(1.4,20.,length(d)));
-  color=vec4(mix(rgb,cloudFogColor(normalize(d)),haze),1.);
+  color=vec4(mix(rgb,cvFogColor(cv,d),cvFog(cv,d,haze)),1.);
 }`;
 
 function compassVertices(){
@@ -5161,10 +5561,10 @@ class Renderer {
     const g=this.gl=canvas.getContext("webgl2",{alpha:false,antialias:true,depth:true,powerPreference:"high-performance"});
     if(!g) throw new Error("WebGL 2 is unavailable. Try a desktop browser with hardware acceleration enabled.");
     const atm=ATM_UNIFORMS;
-    this.sky=program(g,SKY_VS,SKY_FS,atm+" uF uR uU uScale uStars uCloudColor");
+    this.sky=program(g,SKY_VS,SKY_FS,atm+" uF uR uU uScale uStars uCloudColor uCvClosed");
     this.solid=program(g,WORLD_VS,WORLD_FS,atm+
-      " uOffset uRot uVP uHbSize uHbAxes uTiles uShadow uLightVP uEye uLight uDirect uAmbient uShadowPixel uShadowRadius uShadowStrength uFog "+CLOUD_RECEIVER_UNIFORMS+" "+FIRE_LIGHT_UNIFORMS);
-    this.water=program(g,WATER_VS,WATER_FS,atm+" uOffset uRot uVP uEye uLight uDirect uAmbient uOrigin uTime uFog "+CLOUD_RECEIVER_UNIFORMS+" uCloudEnv "+FIRE_LIGHT_UNIFORMS+" "+HULL_WATER_UNIFORMS);
+      " uOffset uRot uVP uHbSize uHbAxes uTiles uShadow uLightVP uEye uLight uDirect uAmbient uShadowPixel uShadowRadius uShadowStrength uFog uCvTerrain uCvProxyDraw "+CLOUD_RECEIVER_UNIFORMS+" "+FIRE_LIGHT_UNIFORMS);
+    this.water=program(g,WATER_VS,WATER_FS,atm+" uOffset uRot uVP uEye uLight uDirect uAmbient uOrigin uTime uFog uCvProxyDraw "+CLOUD_RECEIVER_UNIFORMS+" uCloudEnv "+FIRE_LIGHT_UNIFORMS+" "+HULL_WATER_UNIFORMS);
     this.depth=program(g,WORLD_VS,CUTOUT_DEPTH_FS,"uOffset uRot uVP uHbSize uHbAxes uTiles");
     this.line=program(g,OUTLINE_VS,LINE_FS,"uOffset uRot uVP uSize");
     this.mesher=new Mesher(); this.v=mat();this.p=mat();this.vp=mat();
@@ -5213,6 +5613,7 @@ class Renderer {
     this.compasses=new CompassDraw(this);
     this.fires=new FireLights(this);this.hullMasks=new HullMasks(g);
     this.harbor=new HarborDraw(this);
+    this.cv=new CvRender(this);
   }
   makeOutline() {
     const g=this.gl, points=[];
@@ -5259,6 +5660,7 @@ class Renderer {
     const d=this.mesher.build(world,c,sy,mask);
     if(mask&1){
       c.sm[sy]=this.upload(c.sm[sy],d.s,d.si,false);
+      if(c.sm[sy])c.sm[sy].cvTerrain=true;
       c.gm[sy]=this.upload(c.gm[sy],d.g,d.gi,false,true);
     }
     if(mask&2) c.wm[sy]=this.upload(c.wm[sy],d.w,d.wi,true);
@@ -5269,7 +5671,11 @@ class Renderer {
     const clear=(data,len)=>{if(len)panes.push(this.upload(null,data,len,false,true));};
     const d=this.mesher.distant(world,x,z,flush,clear);
     flush(d.s,d.si);clear(d.g,d.gi);
-    return {x,z,k:key2(x,z),s,panes,w:this.upload(null,d.w,d.wi,true)};
+    const w=this.upload(null,d.w,d.wi,true);
+    for(const m of s)m.cvSurfaceProxy=true;
+    for(const m of panes)m.cvSurfaceProxy=true;
+    if(w)w.cvSurfaceProxy=true;
+    return {x,z,k:key2(x,z),s,panes,w};
   }
   resize() {
     const c=this.canvas,w=Math.max(1,c.clientWidth),h=Math.max(1,c.clientHeight);
@@ -5282,6 +5688,7 @@ class Renderer {
     g.uniform3fv(u.uHorizon,s.horizon);g.uniform3fv(u.uZenith,s.zenith);
     g.uniform3fv(u.uSun,s.sun);g.uniform1f(u.uTwilight,s.twilight);g.uniform1f(u.uUnder,under);
     g.uniform1f(u.uCloudCover,this.clouds.cover);
+    this.cv.bind(p);
   }
   draw(sim,stream,cam,hit,distance,now,figures) {
     this.resize();
@@ -5300,11 +5707,13 @@ class Renderer {
     }
     const water=sim.fleet.playSurface(cam.x,cam.y,cam.z);
     const under=water&&water.y>cam.y+.013?1:0;
+    this.cv.prepare(sim.w,stream,cam,ox,oz,distance);
     const castShadows=shadowsOn;
     this.clouds.prepare(sim,cam,sun,eye,ox,oz,distance,tan,aspect,w,h,under,castShadows);
     view(this.v,cam.r,cam.u,cam.f.map(x=>-x),eye);
     perspective(this.p,tan,aspect,.055,Math.hypot(distance+18,H*EDGE)+12);
     mul(this.vp,this.p,this.v);planes(this.fr,this.vp);
+    this.cv.findCaps(stream,cam,ox,oz,distance);
     drawProvisions(this,sim,actors,cam,ox,oz,distance);
 
     const sr=SUN_SHADOW_RADIUS,shadow=castShadows&&this.shadowOK&&sun.shadow>.001;
@@ -5394,6 +5803,17 @@ class Renderer {
         p.hbBound=!!d.hb;
       }
       if(p===this.water)g.uniform1i(p.u.uAboardWater,+d.aboard);
+      if(p===this.solid||p===this.water){
+        const proxy=+!!d.m.cvSurfaceProxy;
+        if(p.cvProxyDraw!==proxy){
+          g.uniform1i(p.u.uCvProxyDraw,proxy);
+          p.cvProxyDraw=proxy;
+        }
+      }
+      if(p===this.solid){
+        const detail=+!!d.m.cvTerrain;
+        if(p.cvTerrain!==detail){g.uniform1i(p.u.uCvTerrain,detail);p.cvTerrain=detail;}
+      }
       g.bindVertexArray(d.m.vao);
       g.drawElements(g.TRIANGLES,d.n??d.m.n,g.UNSIGNED_SHORT,(d.first??0)*2);
     };
@@ -5419,6 +5839,7 @@ class Renderer {
     g.disable(g.CULL_FACE);g.disable(g.DEPTH_TEST);g.depthMask(false);
     g.useProgram(this.sky.p);
     this.atmosphere(this.sky,sun,under);
+    g.uniform1i(this.sky.u.uCvClosed,+this.cv.closed);
     g.uniform3fv(this.sky.u.uF,cam.f);g.uniform3fv(this.sky.u.uR,cam.r);g.uniform3fv(this.sky.u.uU,cam.u);
     g.uniform2f(this.sky.u.uScale,tan*aspect,tan);g.uniform1f(this.sky.u.uStars,sun.stars);
     this.clouds.bind(this.sky);
@@ -5441,8 +5862,10 @@ class Renderer {
       g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,this.shadowTex);
       g.uniform1i(u.uTiles,0);g.uniform1i(u.uShadow,1);
     };
+    this.cv.drawCaps();
     bindSolid();draw(this.solid,solids,true);
     this.fishDraw.draw(sim,this,eye,ox,oz,sun,under,distance,shadow,sr);
+    clDrawSwimmers(this,sim,cam,eye,ox,oz,sun,under,distance,shadow);
     for(const a of actors){
       if(!visible(this.fr,...a.bounds))continue;
       const owner=a.id===cam.avViewOwner;
@@ -5554,6 +5977,7 @@ class Streamer {
     if(initial&&!p.initial) {p.initial=true;c.initial++;}
   }
   dirty(x,y,z,mask) {
+    cvChanged(this,x,y,z,mask);
     const bounds=v=>(v&15)===0?[section(v)-1,section(v)]:(v&15)===15?[section(v),section(v)+1]:[section(v)];
     for(const sx of bounds(x)) for(const sz of bounds(z)) {
       if(mask&1) {
@@ -5577,6 +6001,7 @@ class Streamer {
     let t=this.detail.get(tk);
     if(!t) {t={x,z,k:tk,cols:[],ready:false};this.detail.set(tk,t);}
     const c=this.w.load(cx,cz);c.tile=t;t.cols.push(c);
+    cvAttached(this,c);
     for(let sy=0;sy<LEVELS;sy++) this.mark(c,sy,3,false,true);
     this.adjacent(cx,cz);
     this.ready(t);
@@ -5638,6 +6063,7 @@ class Streamer {
       c.initial=0;c.tile=null;
     }
     this.detail.delete(t.k);
+    this.cvRoofRev=(this.cvRoofRev||0)+1;
     for(const c of t.cols)this.adjacent(c.cx,c.cz);
   }
   clear() {
@@ -5712,7 +6138,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=21;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=22;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -5740,6 +6166,7 @@ function saveItemOK(id,version){
   if(nsHatOK(id))return version>=18;
   if(id===WATER_PUMP_ITEM)return version>=13;
   if(id===WC_GULL_ITEM)return version>=16;
+  if(id===CAVE_FISH_ITEM||id===CAVE_SAL_ITEM)return version>=22;
   if(id>=262)return version>=11;
   if(id===COMPASS_ITEM)return version>=10;
   if(id===TORCH_ITEM)return version>=9;
@@ -5940,13 +6367,14 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
     (a.version>=4&&w.generatorVersion===PREVIOUS_GENERATOR)||
     (a.version>=17&&w.generatorVersion===COAST_GENERATOR)||
-    (a.version>=20&&w.generatorVersion===CARDON_GENERATOR)),
+    (a.version>=20&&w.generatorVersion===CARDON_GENERATOR)||
+    (a.version>=22&&w.generatorVersion===CAVE_LAKE_GENERATOR)),
     "This save uses an incompatible terrain generator or block size.");
   saveOK(typeof w.seed==="string"&&w.seed.length>0&&w.seed.length<=64&&
     saveNum(w.clock,0,Number.MAX_SAFE_INTEGER),"Invalid seed or world clock.");
@@ -7388,11 +7816,12 @@ void main(){
   if(dist>=uFog)discard;
   wcMask();
   float shade=sunShadowAt(vP,n,d,ndl);
-  vec3 col=vC*(uAmbient*(.88+.11*n.y)+
-    uDirect*ndl*shade*cloudShadowAt(vP)+fireLight(vP,n));
+  vec3 cv=cvRead(vP);
+  vec3 col=vC*(cvAmbient(uAmbient,cv)*(.88+.11*n.y)+
+    uDirect*ndl*shade*cloudShadowAt(vP)*cvSun(cv)+fireLight(vP,n));
   col=mix(col,col*vec3(.57,.89,.94),uUnder);
   float fog=max(smoothstep(.58*uFog,uFog,dist),uUnder*smoothstep(1.4,20.,length(d)));
-  color=vec4(mix(col,cloudFogColor(normalize(d)),fog),1.);
+  color=vec4(mix(col,cvFogColor(cv,d),cvFog(cv,d,fog)),1.);
 }`;
 
 
@@ -8628,19 +9057,21 @@ in vec3 vP,vN;
 in vec4 vColor;
 uniform vec3 uEye,uLight,uAmbient,uFogColor;
 uniform float uFog;
+${CV_GLSL}
 out vec4 color;
 void main(){
   vec3 d=vP-uEye;
   float r=length(d.xz);
   if(r>=uFog)discard;
   float lambert=max(0.,dot(normalize(vN),uLight));
-  vec3 rgb=vColor.rgb*mix(uAmbient+.55*lambert,vec3(1.),vColor.a);
-  color=vec4(mix(rgb,uFogColor,smoothstep(.58*uFog,uFog,r)),1.);
+  vec3 cv=cvRead(vP);
+  vec3 rgb=vColor.rgb*mix(cvAmbient(uAmbient,cv)+.55*lambert*cvSun(cv),vec3(1.),vColor.a);
+  color=vec4(mix(rgb,cv.z>.5?cvBlack:uFogColor,cvFog(cv,d,smoothstep(.58*uFog,uFog,r))),1.);
 }`;
 class CannonFX{
   constructor(r){
     const g=this.g=r.gl;
-    this.r=r;this.p=program(g,GUN_FX_VS,GUN_FX_FS,"uVP uEye uLight uAmbient uFogColor uFog");
+    this.r=r;this.p=program(g,GUN_FX_VS,GUN_FX_FS,"uVP uEye uLight uAmbient uFogColor uFog "+CV_UNIFORMS);
     const vertices=[];
     function tri(a,b,c){
       const ab=b.map((n,i)=>n-a[i]),ac=c.map((n,i)=>n-a[i]);
@@ -8694,7 +9125,7 @@ class CannonFX{
     }
 
     if(!n)return;
-    g.useProgram(this.p.p);g.uniformMatrix4fv(u.uVP,false,r.vp);
+    g.useProgram(this.p.p);r.cv.bind(this.p);g.uniformMatrix4fv(u.uVP,false,r.vp);
     g.uniform3fv(u.uEye,eye);g.uniform3fv(u.uLight,sun.light);
     g.uniform3fv(u.uAmbient,sun.ambient);
     g.uniform3fv(u.uFogColor,under?[.053,.234,.274]:sun.horizon);
@@ -8732,7 +9163,7 @@ function gunHud(s){
 // All coordinates use world units unless explicitly identified as voxels.
 // ========================================================================
 
-const WC_MER=0, WC_CAT=1, WC_BIRD=2, WC_CRAB=3, WC_TUNA=4, WC_GULL=5;
+const WC_MER=0, WC_CAT=1, WC_BIRD=2, WC_CRAB=3, WC_TUNA=4, WC_GULL=5, WC_CAVE_TETRA=6, WC_CAVE_SAL=7;
 
 const WC_DT=DT*6;
 const WC_RANGE=38;
@@ -8774,15 +9205,18 @@ const WC_RADIUS=[1.38,.205,.115,.145,0,.19];
 const WC_HEIGHT=[1.95,.64,.37,.19,0,.43];
 
 // Center-based aquatic clearance.
-// Index 5 is a special swimming volume for mermaids.
+// Mermaid clearance is not a serialized fish variant.
+const WC_MER_SWIM=-1, WC_MER_ROOM=[1.40,1.02];
 const WC_ROOM=[
   [FISH_RADIUS,FISH_HALF_HEIGHT],
   [FISH_RADIUS,FISH_HALF_HEIGHT],
   [FISH_RADIUS,FISH_HALF_HEIGHT],
   [.58,.285],
   [.75,.365],
-  [1.40,1.02]
+  [.205,.13],
+  [.300,.135]
 ];
+const wcSwimRoom=v=>v===WC_MER_SWIM?WC_MER_ROOM:WC_ROOM[v];
 
 const WC_MODES=new Set([
   "idle","walk","run","sit","sleep","swim","perch",
@@ -8963,6 +9397,10 @@ function wcColors(kind,skin=0,identity=0){
       ];
     }else if(kind===WC_GULL){
       palette=["#f1f0e6","#a6afb5","#313844","#eab54e"];
+    }else if(kind===WC_CAVE_TETRA){
+      palette=["#f1d5cf","#dba9aa","#fbebdf"];
+    }else if(kind===WC_CAVE_SAL){
+      palette=["#eb631f","#ffad49","#38251d"];
     }else{
       palette=skin===4?
         ["#819eb3","#19496e","#d7e3e8","#55768a",
@@ -9041,6 +9479,10 @@ function wcPixel(id,x,y){
     palette=wcColors(WC_BIRD,WC_BIRD_ITEMS.indexOf(id));
   }else if(id===WC_GULL_ITEM){
     art=HB_GULL_ICON;palette=wcColors(WC_GULL);
+  }else if(id===CAVE_FISH_ITEM||id===CAVE_SAL_ITEM){
+    const fish=id===CAVE_FISH_ITEM;
+    art=fish?CL_TETRA_ICON:CL_SAL_ICON;
+    palette=wcColors(fish?WC_CAVE_TETRA:WC_CAVE_SAL);
   }else if(id===262||id===263){
     art=WC_ICONS.tuna;
     palette=wcColors(WC_TUNA,WC_FIDS.indexOf(id));
@@ -9066,7 +9508,76 @@ function wcPixel(id,x,y){
 // Bind direction is -Z.
 // ========================================================================
 
+const CL_TETRA_ICON=[
+  "........","....1...","1..110..",".101000.",
+  ".000000.","1..010..","....1...","........"
+];
+const CL_SAL_ICON=[
+  "........","..1..1..","0..0..0.","00100200",
+  "..010001","..1..1..","........","........"
+];
+
+function clAnimalGeometry(kind,loft,oval){
+  if(kind===WC_CAVE_TETRA){
+    // Blind cave morph: pale body, small fins, forked tail, no painted eyes.
+    oval(0,0,0,.002,-.027,.033,.049,.111,6,10);
+    oval(0,2,0,-.020,-.046,.026,.028,.078,4,8);
+    oval(0,1,0,.044,.015,.008,.023,.052,4,7);
+    oval(0,1,0,-.036,.041,.007,.018,.045,4,7);
+    for(const s of [-1,1])
+      oval(0,1,s*.029,-.012,-.012,.015,.007,.037,4,7);
+    oval(5,0,0,0,.087,.018,.022,.041,4,8);
+    loft(5,1,[
+      [-.067,.002,.012,0,.171],[-.031,.006,.037,0,.147],
+      [0,.007,.022,0,.119],[.033,.006,.037,0,.147],
+      [.068,.002,.012,0,.171]
+    ],7);
+    return;
+  }
+  // Eurycea lucifuga: orange body, discrete dark spots, four legs and a long tail.
+  oval(0,0,0,.012,-.035,.041,.025,.115,6,10);
+  oval(0,0,0,.015,-.143,.045,.028,.050,6,10);
+  oval(0,1,0,-.006,-.149,.036,.015,.040,4,8);
+  oval(5,0,0,.011,.127,.026,.019,.084,5,8);
+  oval(5,0,0,.011,.205,.013,.012,.062,5,8);
+  for(const side of [-1,1]){
+    oval(0,2,side*.034,.031,-.167,.008,.008,.008,4,7);
+    for(let j=0;j<4;j++){
+      const x=side*(j&1?.022:.017),z=-.116+j*.046+(side>0?.011:0);
+      const y=j===0?.030:.033;
+      oval(0,2,x,y,z,.007,.005,.011,3,6);
+    }
+    oval(5,2,side*.011,.025,.148,.006,.004,.012,3,6);
+    for(let j=0;j<2;j++){
+      const bone=1+(side>0?1:0)+2*j,z=j?.043:-.101;
+      oval(bone,0,side*.044,.001,z,.028,.012,.017,4,7);
+      oval(bone,1,side*.067,-.012,z-.013,.023,.009,.016,4,7);
+      oval(bone,0,side*.081,-.017,z-.023,.015,.007,.017,4,7);
+    }
+  }
+}
+
+// Use the existing lit actor draw, but do NOT put these fish in either
+// moving shadow-caster list or invalidate lantern shadow maps as they swim.
+function clDrawSwimmers(r,s,cam,eye,ox,oz,sun,under,distance,shadow){
+  const alpha=clamp(s.fish.acc/FISH_TICK,0,1);
+  for(const f of s.fish.active){
+    if(!fishCave(f.variant))continue;
+    const p=fishDisplay(f,alpha,s.w.clock);
+    if((p.x-cam.x)**2+(p.y-cam.y)**2+(p.z-cam.z)**2>(CL_RANGE+4)**2)continue;
+    const x=p.x-ox,z=p.z-oz;
+    if(!visible(r.fr,x-.32,p.y-.22,z-.32,x+.32,p.y+.22,z+.32))continue;
+    const kind=f.variant===CAVE_FISH_VARIANT?WC_CAVE_TETRA:WC_CAVE_SAL;
+    const a=wcPacket(r,kind,0,"lake-fish:"+f.id,p,"swim",s.w.clock,f.phase,ox,oz);
+    r.avatarDraw.draw(a,eye,sun,under,distance,shadow);
+  }
+}
+
 function wcGeometry(kind,loft,oval,box,pet=false,eyesClosed=false){
+  if(kind===WC_CAVE_TETRA||kind===WC_CAVE_SAL){
+    clAnimalGeometry(kind,loft,oval);
+    return;
+  }
   if(kind===WC_MER){
     // Tail replaces the entire female lower body.
     loft(0,5,[
@@ -9629,6 +10140,16 @@ function wcPacket(renderer,kind,skin,id,p,mode,time,phase,ox,oz,
       0,0,.31*Math.sin(t*8.4-.76),4);
   }
 
+  if(kind===WC_CAVE_TETRA)
+    joint(5,0,0,.064,0,0,.32*Math.sin(t*9.5));
+  if(kind===WC_CAVE_SAL){
+    joint(5,0,.011,.064,0,0,.30*Math.sin(t*6.9));
+    for(let i=0;i<4;i++){
+      const side=i&1?1:-1,z=i<2?-.101:.043;
+      joint(i+1,side*.029,.006,z,0,side*.15*Math.sin(t*6.9+i*Math.PI*.5));
+    }
+  }
+
   const a={
     id,
     mesh:renderer.avatarDraw.mesh("wc"+kind),
@@ -9686,7 +10207,7 @@ function wcRender(renderer,s,actors,figures,cam,ox,oz,distance){
   const fishAlpha=clamp(s.fish.acc/FISH_TICK,0,1);
 
   for(const f of s.fish.active){
-    if(f.variant<3)continue;
+    if(!fishTuna(f.variant))continue;
 
     const p=fishDisplay(f,fishAlpha,clock);
 
@@ -9816,18 +10337,20 @@ function wcTarget(s,cam,limit){
   }
 
   for(const f of s.fish.active){
-    if(f.variant<3)continue;
+    if(fishReef(f.variant))continue;
 
     const p=fishDisplay(
       f,clamp(s.fish.acc/FISH_TICK,0,1),s.w.clock
     );
 
-    const size=wcTunaScale(f.variant);
-
-    const h=wcTestBox(
-      cam,p,1.10*size,.48*size,.43*size,
-      -.24*size,limit
-    );
+    let h;
+    if(fishCave(f.variant)){
+      const sal=f.variant===CAVE_SAL_VARIANT,half=WC_ROOM[f.variant][1];
+      h=wcTestBox(cam,p,sal?.60:.42,2*half,sal?.23:.17,-half,limit);
+    }else{
+      const size=wcTunaScale(f.variant);
+      h=wcTestBox(cam,p,1.10*size,.48*size,.43*size,-.24*size,limit);
+    }
 
     if(h){
       best={
@@ -11195,7 +11718,7 @@ class WCWorld{
           2,SEA-1.15
         );
 
-        if(fish.canSwim(x,y,z,5)){
+        if(fish.canSwim(x,y,z,WC_MER_SWIM)){
           e.goal=[x,y,z];
           break;
         }
@@ -11237,7 +11760,7 @@ class WCWorld{
 
       if(Math.hypot(x-h[0],z-h[2])>20)continue;
 
-      if(!fish.canSwim(x,y,z,5))continue;
+      if(!fish.canSwim(x,y,z,WC_MER_SWIM))continue;
 
       e.x=x;e.y=y;e.z=z;
       e.mode="swim";
@@ -11370,7 +11893,7 @@ class WCWorld{
           Math.min(SEA-1.15,centerY+lerp(-.2,2,rnd(site.x,3*i+2,site.z,salt))),
           z+Math.sin(angle)*radius
         ];
-        if(!probe.canSwim(...q,5))continue;
+        if(!probe.canSwim(...q,WC_MER_SWIM))continue;
         const e=this.natural(WC_MER,hash(site.x,4,site.z,site.salt)%4,q,origin);
         if(e){
           e.home=[x,centerY,z];
@@ -11390,7 +11913,7 @@ class WCWorld{
     let nearby=0;
 
     for(const f of fish.entities.values()){
-      if(f.variant>=3&&!f.owned&&
+      if(fishTuna(f.variant)&&!f.owned&&
          Math.hypot(f.x-p.x,f.z-p.z)<WC_RANGE)nearby++;
     }
 
@@ -11850,6 +12373,460 @@ class WCWorld{
   }
 }
 // end tidelands-patch: wildlife-and-pets-v1
+
+
+// tidelands-cave-production-v5
+const CV_SLICE=.65, CV_CAP_MAX=16384;
+const CV_DIR=[[1,0],[-1,0],[0,1],[0,-1]];
+const CV_OPAQUE=Uint8Array.from(blocks,(_,id)=>
+  +(cubeBody(id)&&!glassBlock(id)&&id!==B.LEAF&&id!==B.NEEDLE));
+
+function cvTop(c,i){
+  const memo=c.cvTop??=new Int16Array(N*N).fill(-1);
+  if(memo[i]>=0)return memo[i];
+  for(let sy=LEVELS-1;sy>=0;sy--){
+    const b=c.b[sy];
+    if(!b)continue;
+    for(let y=N-1;y>=0;y--)if(CV_OPAQUE[b[i+y*N*N]])
+      return memo[i]=sy*N+y+1;
+  }
+  return memo[i]=0;
+}
+
+// Only actual earth or rock within the terrain envelope classifies a cave.
+const CV_EARTH=new Uint8Array(256);
+for(const id of [B.GRASS,B.DIRT,B.STONE,B.SAND,B.SANDSTONE,B.CLAY,B.GRAVEL,
+  B.SNOW,B.BASALT,B.COAL,B.COPPER,B.IRON,B.MAGNETITE,B.MOSS,B.RED_SAND,B.TERRA])
+  CV_EARTH[id]=1;
+
+function cvTerrainTop(c,i){
+  const memo=c.cvGround??=new Int16Array(N*N).fill(-1);
+  if(memo[i]>=0)return memo[i];
+  // g limits the scan; it is NOT evidence that a roof is still present.
+  for(let y=Math.min(H,c.g[i])-1;y>=0;y--){
+    if(!c.b[y>>4]){y=(y>>4)*N;continue;}
+    const p=i+y*N*N,id=get(c.b,p);
+    if(CV_EARTH[id]&&c.structure?.get(p)!==id)return memo[i]=y+1;
+  }
+  return memo[i]=0;
+}
+// Exterior seed height: the lowest clear 3x3 footprint extending
+// into any quadrant from this cell. A hillside edge can use the open
+// quadrant; a one-cell shaft cannot claim full daylight down its length.
+const CV_RIM_IDS=new WeakMap();
+let cvRimID=0;
+function cvColumnStamp(c){
+  if(!c)return "-";
+  let id=CV_RIM_IDS.get(c);
+  if(id===undefined){id=++cvRimID;CV_RIM_IDS.set(c,id);}
+  return id+":"+ (c.cvRev||0);
+}
+function cvSkyRim(c,near){
+  const stamp=near.map(cvColumnStamp).join(",");
+  if(c.cvRim?.stamp===stamp)return c.cvRim.h;
+  const p=N+4,q=N+2,heights=new Uint8Array(p*p),maxima=new Uint8Array(q*q);
+  for(let z=-2;z<N+2;z++)for(let x=-2;x<N+2;x++){
+    const b=near[1+(x>>4)+3*(1+(z>>4))];
+    heights[x+2+p*(z+2)]=b?cvTerrainTop(b,(x&15)+N*(z&15)):255;
+  }
+  for(let z=0;z<q;z++)for(let x=0;x<q;x++){
+    const i=x+z*p,j=i+p,k=j+p;
+    maxima[x+z*q]=Math.max(
+      heights[i],heights[i+1],heights[i+2],
+      heights[j],heights[j+1],heights[j+2],
+      heights[k],heights[k+1],heights[k+2]);
+  }
+  const h=new Uint8Array(N*N);
+  for(let z=0;z<N;z++)for(let x=0;x<N;x++){
+    const i=x+z*q;
+    h[x+z*N]=Math.min(maxima[i],maxima[i+2],maxima[i+2*q],maxima[i+2*q+2]);
+  }
+  c.cvRim={stamp,h};
+  return h;
+}
+const CV_LIGHT_BYTES=Uint8Array.from({length:256},(_,i)=>
+  i<=CV_LEVEL?Math.round(255*i/CV_LEVEL):0);
+
+// This runs only when a roof column is staged, not for every frame.
+// Three cross-minimum passes give distances 1, 2, and 3; at 4 the
+// transition is finished. All inputs are already streamed terrain.
+function cvBandPatch(c,pick){
+  const r=3,n=N+2*r,rims=[];
+  for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){
+    const q=pick(c.cx+dx,c.cz+dz);
+    if(!q){rims.push(null);continue;}
+    const near=[];
+    for(let z=-1;z<=1;z++)for(let x=-1;x<=1;x++)
+      near.push(pick(q.cx+x,q.cz+z));
+    rims.push(cvSkyRim(q,near));
+  }
+  let a=new Uint8Array(n*n),b=new Uint8Array(n*n);
+  for(let z=-r;z<N+r;z++)for(let x=-r;x<N+r;x++){
+    const rim=rims[1+(x>>4)+3*(1+(z>>4))];
+    a[(x+r)+(z+r)*n]=rim?rim[(x&15)+N*(z&15)]:255;
+  }
+  const bytes=new Uint8Array(N*N*4);
+  for(let k=0;k<=r;k++){
+    for(let z=0;z<N;z++)for(let x=0;x<N;x++)
+      bytes[4*(x+z*N)+k]=a[(x+r)+(z+r)*n];
+    if(k===r)break;
+    for(let z=k+1;z<n-k-1;z++)for(let x=k+1;x<n-k-1;x++){
+      const i=x+z*n;
+      b[i]=Math.min(a[i],a[i-1],a[i+1],a[i-n],a[i+n]);
+    }
+    [a,b]=[b,a];
+  }
+  return {rim:rims[4],bytes};
+}
+
+const cvEdgeCell=(f,lane)=>f===0?N-1+lane*N:f===1?lane*N:
+  f===2?lane+(N-1)*N:lane;
+
+function cvRuns(c,f,terrainOnly=false){
+  const sides=c.cvRuns??=[],slot=f+(terrainOnly?4:0),bit=1<<slot;
+  if(sides[slot]&&!(c.cvEdgeDirty&bit))return sides[slot];
+  const out=[];
+  if(terrainOnly){
+    // From outside, seal unresolved rock passages, not roofed outdoor air.
+    const raw=cvRuns(c,f);
+    for(let j=0;j<raw.length;j+=3){
+      const lane=raw[j],lo=raw[j+1];
+      const hi=Math.min(raw[j+2],cvTerrainTop(c,cvEdgeCell(f,lane)));
+      if(lo<hi)out.push(lane,lo,hi);
+    }
+  }else{
+    // From inside terrain, retain v1's complete frontier coverage.
+    for(let lane=0;lane<N;lane++){
+      const i=cvEdgeCell(f,lane),top=cvTop(c,i);
+      let lo=-1;
+      for(let y=0;y<=top;y++){
+        if(y<top&&!CV_OPAQUE[get(c.b,i+y*N*N)]){
+          if(lo<0)lo=y;
+        }else if(lo>=0){out.push(lane,lo,y);lo=-1;}
+      }
+    }
+  }
+  c.cvEdgeDirty&=~bit;
+  return sides[slot]=out;
+}
+
+function cvChanged(st,x,y,z,mask){
+  if(!(mask&1))return;
+  const c=st.w.col(x,z);
+  if(!c)return;
+  c.cvRev=(c.cvRev||0)+1;
+  const i=pack(x,0,z)&255;
+  if(c.cvTop)c.cvTop[i]=-1;
+  if(c.cvGround)c.cvGround[i]=-1;
+  const a=x&15,b=z&15;
+  const edges=(a===15?1:0)|(a===0?2:0)|(b===15?4:0)|(b===0?8:0);
+  c.cvEdgeDirty|=edges|(edges<<4);
+  if(c.tile)st.cvRoofRev=(st.cvRoofRev||0)+1;
+}
+
+function cvAttached(st,c){
+  st.cvRoofRev=(st.cvRoofRev||0)+1;
+  // Fold the initial edge work into the streamer's existing column job.
+  for(let f=0;f<4;f++)cvRuns(c,f);
+}
+function cvDrawable(st,c,cam,d){
+  return !!c?.tile?.ready&&
+    Math.abs(c.cx*SUB-cam.x)<=d+SUB&&Math.abs(c.cz*SUB-cam.z)<=d+SUB;
+}
+
+// Bytes: 255 = blocked/unknown, 0 = dark open cell, 15 = verified vertical sky.
+// Only non-direct air bordering direct sky enters the initial propagation
+// queue. One face step costs one level; loss of a source is solved from zero.
+function* cvSolve(j,a,air,queue,pixels){
+  const n=CV_DIM,plane=n*n,wide=n/N,stride=wide+2,rims=[];
+  for(let z=0;z<wide;z++)for(let x=0;x<wide;x++){
+    const i=(x+1)+stride*(z+1),c=j.inputs[i].c;
+    let rim=null;
+    if(c){
+      const near=[];
+      for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++)
+        near.push(j.inputs[i+dx+stride*dz].c);
+      rim=cvSkyRim(c,near);
+    }
+    rims.push(rim);
+    yield;
+  }
+  a.fill(255);
+  let count=0;
+  for(let z=0;z<n;z++)for(let x=0;x<n;x++){
+    const cx=x>>4,cz=z>>4,rim=rims[cx+wide*cz];
+    if(rim){
+      const c=j.inputs[(cx+1)+stride*(cz+1)].c;
+      const u=(x&15)+((z&15)<<4),top=rim[u];
+      for(let y=0,p=x+n*z;y<n;y++,p+=plane){
+        const h=j.y+y;
+        if(CV_OPAQUE[get(c.b,u+(h<<8))])continue;
+        if(h>=top)a[p]=CV_LEVEL;
+        else{a[p]=0;air[count++]=p;}
+      }
+    }
+    if((x&7)===7)yield;
+  }
+  let tail=0;
+  for(let i=0;i<count;i++){
+    const p=air[i],x=p%n,z=((p/n)|0)%n,y=(p/plane)|0;
+    if((x>0&&a[p-1]===CV_LEVEL)||(x<n-1&&a[p+1]===CV_LEVEL)||
+       (z>0&&a[p-n]===CV_LEVEL)||(z<n-1&&a[p+n]===CV_LEVEL)||
+       (y>0&&a[p-plane]===CV_LEVEL)||(y<n-1&&a[p+plane]===CV_LEVEL)){
+      a[p]=CV_LEVEL-1;queue[tail++]=p;
+    }
+    if((i&255)===255)yield;
+  }
+  const put=(p,l)=>{if(a[p]===0){a[p]=l;queue[tail++]=p;}};
+  for(let i=0;i<tail;i++){
+    const p=queue[i],l=a[p]-1;
+    if(l>0){
+      const x=p%n,z=((p/n)|0)%n,y=(p/plane)|0;
+      if(x>0)put(p-1,l);if(x<n-1)put(p+1,l);
+      if(z>0)put(p-n,l);if(z<n-1)put(p+n,l);
+      if(y>0)put(p-plane,l);if(y<n-1)put(p+plane,l);
+    }
+    if((i&255)===255)yield;
+  }
+  for(let i=0;i<a.length;i++){
+    const n=a[i];pixels[2*i]=CV_LIGHT_BYTES[n];pixels[2*i+1]=n<=CV_LEVEL?255:0;
+    if((i&2047)===2047)yield;
+  }
+  return tail;
+}
+
+const CV_CAP_VS=`#version 300 es
+layout(location=0) in vec4 aRect;
+layout(location=1) in float aAxis;
+uniform mat4 uVP;
+void main(){
+  float u=float(gl_VertexID&1)*.5,v=float(gl_VertexID>>1);
+  vec3 p=aRect.xyz+vec3(aAxis>.5?0.:u,v*aRect.w,aAxis>.5?u:0.);
+  gl_Position=uVP*vec4(p,1.);
+}`;
+const CV_CAP_FS=`#version 300 es
+precision highp float;
+out vec4 color;
+void main(){color=vec4(${CV_RGB},1.);}`;
+
+class CvRender{
+  constructor(r){
+    const g=this.g=r.gl;this.r=r;this.frame=0;
+    this.roofBytes=new Uint8Array(CV_ROOF*CV_ROOF*8);
+    this.slots=Array(CV_ROOF/CV_DIM>0?(CV_ROOF/N)**2:0).fill(null);
+    this.roof=g.createTexture();this.vox=g.createTexture();
+    g.activeTexture(g.TEXTURE0+11);g.bindTexture(g.TEXTURE_2D,this.roof);
+    g.texStorage2D(g.TEXTURE_2D,1,g.RGBA8,CV_ROOF,2*CV_ROOF);
+    g.activeTexture(g.TEXTURE0+12);g.bindTexture(g.TEXTURE_3D,this.vox);
+    g.texStorage3D(g.TEXTURE_3D,1,g.RG8,CV_DIM,CV_DIM,CV_DIM);
+    for(const target of [g.TEXTURE_2D,g.TEXTURE_3D]){
+      g.activeTexture(g.TEXTURE0+(target===g.TEXTURE_2D?11:12));
+      const filter=target===g.TEXTURE_3D?g.LINEAR:g.NEAREST;
+      g.texParameteri(target,g.TEXTURE_MIN_FILTER,filter);
+      g.texParameteri(target,g.TEXTURE_MAG_FILTER,filter);
+      if(target===g.TEXTURE_3D)for(const wrap of [g.TEXTURE_WRAP_S,g.TEXTURE_WRAP_T,g.TEXTURE_WRAP_R])
+        g.texParameteri(target,wrap,g.CLAMP_TO_EDGE);
+    }
+    this.cap=program(g,CV_CAP_VS,CV_CAP_FS,"uVP");
+    this.vao=g.createVertexArray();this.buf=g.createBuffer();
+    this.rects=new Float32Array(CV_CAP_MAX*5);
+    g.bindVertexArray(this.vao);g.bindBuffer(g.ARRAY_BUFFER,this.buf);
+    g.bufferData(g.ARRAY_BUFFER,this.rects.byteLength,g.DYNAMIC_DRAW);
+    for(const [i,n,off] of [[0,4,0],[1,1,16]]){
+      g.enableVertexAttribArray(i);g.vertexAttribPointer(i,n,g.FLOAT,false,20,off);
+      g.vertexAttribDivisor(i,1);
+    }
+    g.bindVertexArray(null);
+    this.reset(null);
+  }
+  reset(w){
+    this.world=w;this.rx=this.rz=0;this.roofRev=-1;
+    this.roofBytes.fill(255);this.slots.fill(null);this.roofUpload=true;
+    this.roofJobs=[];this.roofAt=0;this.poll=0;this.lit=this.job=null;
+    this.cvRoofRefs=[];this.cvRoofWanted=[];
+    this.joins=new WeakMap();this.capParts=[];this.nCaps=0;this.overflow=false;
+  }
+  syncRoof(st,cx,cz,end){
+    const span=CV_ROOF/N,mask=span-1,rx=cx-(span>>1),rz=cz-(span>>1);
+    const rev=st.cvRoofRev||0;
+    if(rx!==this.rx||rz!==this.rz||rev!==this.roofRev){
+      this.rx=rx;this.rz=rz;this.roofRev=rev;
+      const wanted=new Array(this.slots.length);
+      for(const t of st.detail.values())for(const c of t.cols){
+        if(c.cx>=rx&&c.cx<rx+span&&c.cz>=rz&&c.cz<rz+span)
+          wanted[(c.cx&mask)+span*(c.cz&mask)]=c;
+      }
+      // An edit at the edge can also change the next column's sky footprint.
+      const refs=wanted.map(cvColumnStamp),dirty=new Uint8Array(wanted.length);
+      for(let i=0;i<wanted.length;i++)if(refs[i]!==this.cvRoofRefs[i]){
+        const x=i%span,z=(i/span)|0;
+        // A band reads a neighboring rim, which has its own halo.
+        for(let dz=-2;dz<=2;dz++)for(let dx=-2;dx<=2;dx++)
+          dirty[((x+dx)&mask)+span*((z+dz)&mask)]=1;
+      }
+      this.cvRoofRefs=refs;this.cvRoofWanted=wanted;
+      const jobs=[];
+      for(let i=0;i<wanted.length;i++){
+        const c=wanted[i],old=this.slots[i];
+        if(old&&old.c!==c){
+          const at=(i%span)*N+((i/span)|0)*N*CV_ROOF;
+          const band=4*CV_ROOF*CV_ROOF;
+          for(let z=0;z<N;z++){
+            const lo=4*(at+z*CV_ROOF),hi=lo+4*N;
+            this.roofBytes.fill(255,lo,hi);
+            this.roofBytes.fill(255,band+lo,band+hi);
+          }
+          this.slots[i]=null;this.roofUpload=true;
+        }else if(old&&dirty[i])old.dirty=true;
+        // An edited slot at the same coordinates keeps its last bytes
+        // until the replacement is uploaded, not a frame of "unknown."
+        if(c&&(!this.slots[i]||this.slots[i].dirty))
+          jobs.push([i,c,(c.cx-cx)**2+(c.cz-cz)**2]);
+      }
+      jobs.sort((a,b)=>a[2]-b[2]);this.roofJobs=jobs;this.roofAt=0;
+    }
+    for(let work=0;work<3&&this.roofAt<this.roofJobs.length&&performance.now()<end;work++){
+      const [i,c]=this.roofJobs[this.roofAt++];
+      const pick=(x,z)=>{
+        const n=this.cvRoofWanted[(x&mask)+span*(z&mask)];
+        return n?.cx===x&&n.cz===z?n:null;
+      };
+      const {rim,bytes}=cvBandPatch(c,pick),at=(i%span)*N+((i/span)|0)*N*CV_ROOF;
+      const band=4*CV_ROOF*CV_ROOF;
+      for(let z=0;z<N;z++)
+        this.roofBytes.set(bytes.subarray(z*N*4,(z+1)*N*4),band+4*(at+z*CV_ROOF));
+      for(let z=0;z<N;z++)for(let x=0;x<N;x++){
+        const p=4*(at+x+z*CV_ROOF),q=x+z*N;
+        this.roofBytes[p]=cvTop(c,q);
+        this.roofBytes[p+1]=cvTerrainTop(c,q);
+        this.roofBytes[p+2]=rim[q];this.roofBytes[p+3]=255;
+      }
+      this.slots[i]={c,dirty:false};this.roofUpload=true;
+    }
+    if(this.roofUpload){
+      const g=this.g;
+      g.activeTexture(g.TEXTURE0+11);g.bindTexture(g.TEXTURE_2D,this.roof);
+      g.texSubImage2D(g.TEXTURE_2D,0,0,0,CV_ROOF,2*CV_ROOF,g.RGBA,g.UNSIGNED_BYTE,this.roofBytes);
+      this.roofUpload=false;
+    }
+  }
+  solve(w,cx,cy,cz,now,end){
+    const n=CV_DIM,wide=n/N,ax=cx-(wide>>1),az=cz-(wide>>1);
+    const x=ax*N,z=az*N,y=clamp(cy*N-2*N,0,H-n);
+    const same=j=>j&&j.x===x&&j.y===y&&j.z===z;
+    const valid=j=>j.inputs.every(e=>!e.c||
+      (e.c===(w.cols.get(e.k)??null)&&(e.c.cvRev||0)===e.rev));
+    const stale=!!this.lit&&!valid(this.lit);
+    if(this.job&&(!same(this.job)||!valid(this.job)))this.job=null;
+    // Keep the previous light texture while solving. Meshes, caps and
+    // collision still use current geometry; this only holds visual exposure.
+    if(!this.job&&(stale||!same(this.lit)||now>=this.poll)){
+      this.poll=now+90;
+      const inputs=[];
+      for(let dz=-1;dz<=wide;dz++)for(let dx=-1;dx<=wide;dx++){
+        const k=key2(ax+dx,az+dz),c=w.cols.get(k)??null;
+        inputs.push({k,c,rev:c?.cvRev||0});
+      }
+      if(stale||!same(this.lit)||inputs.some((e,i)=>e.c!==this.lit.inputs[i].c)){
+        const size=n**3;
+        this.bytes??=[new Uint8Array(size),new Uint8Array(size)];
+        this.air??=new Uint32Array(size);this.queue??=new Uint32Array(size);
+        this.filtered??=new Uint8Array(size*2);
+        const data=this.lit?.data===this.bytes[0]?this.bytes[1]:this.bytes[0];
+        const j={x,y,z,inputs,data};
+        j.it=cvSolve(j,data,this.air,this.queue,this.filtered);this.job=j;
+      }
+    }
+    for(let jobs=0;this.job&&jobs<64&&performance.now()<end;jobs++){
+      const j=this.job,q=j.it.next();
+      if(!q.done)continue;
+      const g=this.g;
+      g.activeTexture(g.TEXTURE0+12);g.bindTexture(g.TEXTURE_3D,this.vox);
+      g.texSubImage3D(g.TEXTURE_3D,0,0,0,0,n,n,n,g.RG,g.UNSIGNED_BYTE,this.filtered);
+      j.it=null;
+      this.lit=j;this.job=null;
+    }
+  }
+  prepare(w,st,cam,ox,oz,d){
+    if(this.world!==w)this.reset(w);
+    this.frame++;this.ix=ox/EDGE;this.iz=oz/EDGE;
+    const start=performance.now(),x=voxel(cam.x),y=voxel(cam.y),z=voxel(cam.z);
+    const c=w.col(x,z),terrainTop=c?cvTerrainTop(c,pack(x,0,z)&255):null;
+    this.terrainCovered=y<H&&(terrainTop===null||y<terrainTop);
+    this.closed=this.terrainCovered&&!cvDrawable(st,c,cam,d);
+    this.syncRoof(st,section(x),section(z),start+.29);
+    this.solve(w,section(x),section(y),section(z),start+CV_SLICE);
+  }
+  findCaps(st,cam,ox,oz,d){
+    const list=[],px=cam.x-ox,pz=cam.z-oz;
+    const pending=c=>{
+      if(c)for(let y=0;y<LEVELS;y++)
+        if(st.pending.get(key3(c.cx,y,c.cz))?.mask&1)return true;
+      return false;
+    };
+    for(const t of st.detail.values())if(t.ready)for(const c of t.cols){
+      if(!cvDrawable(st,c,cam,d))continue;
+      const x=c.cx*SUB-ox,z=c.cz*SUB-oz,old=this.joins.get(c)||0;
+      let mask=0;
+      for(let f=0;f<4;f++){
+        const [dx,dz]=CV_DIR[f],b=st.w.cols.get(key2(c.cx+dx,c.cz+dz));
+        if(cvDrawable(st,b,cam,d)&&
+           (!(old&(1<<f))||(!pending(c)&&!pending(b))))continue;
+        mask|=1<<f;
+        const axis=f<2,X=x+(f===0?SUB:0),Z=z+(f===2?SUB:0);
+        const side=axis?(f===0?X-px:px-X):(f===2?Z-pz:pz-Z);
+        if(side<-.001||!visible(this.r.fr,X,0,Z,X+(axis?0:SUB),H*EDGE,Z+(axis?SUB:0)))
+          continue;
+        const runs=cvRuns(c,f,!this.terrainCovered);
+        if(!runs.length)continue;
+        list.push({runs,X,Z,axis});
+        if(side<.08&&this.terrainCovered)this.closed=true;
+      }
+      this.joins.set(c,mask);
+    }
+    const old=this.capParts;
+    if(old.length!==list.length||list.some((p,i)=>
+      p.runs!==old[i].runs||p.X!==old[i].X||p.Z!==old[i].Z||p.axis!==old[i].axis)){
+      let at=0;this.overflow=false;
+      outer:for(const {runs,X,Z,axis} of list)for(let i=0;i<runs.length;i+=3){
+        if(at>=this.rects.length){this.overflow=true;break outer;}
+        const lane=runs[i]*EDGE,lo=runs[i+1],hi=runs[i+2];
+        this.rects[at++]=X+(axis?0:lane);this.rects[at++]=lo*EDGE;
+        this.rects[at++]=Z+(axis?lane:0);this.rects[at++]=(hi-lo)*EDGE;
+        this.rects[at++]=+axis;
+      }
+      this.nCaps=at/5;this.capParts=list;
+      if(at){
+        const g=this.g;g.bindBuffer(g.ARRAY_BUFFER,this.buf);
+        g.bufferSubData(g.ARRAY_BUFFER,0,this.rects.subarray(0,at));
+      }
+    }
+    if(this.overflow&&this.terrainCovered)this.closed=true;
+  }
+  drawCaps(){
+    if(!this.nCaps)return;
+    const g=this.g,p=this.cap;
+    g.disable(g.CULL_FACE);g.useProgram(p.p);
+    g.uniformMatrix4fv(p.u.uVP,false,this.r.vp);g.bindVertexArray(this.vao);
+    g.drawArraysInstanced(g.TRIANGLE_STRIP,0,4,this.nCaps);
+    g.bindVertexArray(null);g.enable(g.CULL_FACE);
+  }
+  bind(p){
+    const g=this.g,u=p.u;
+    if(u.uCvRoof==null||p.cvFrame===this.frame)return;
+    p.cvFrame=this.frame;
+    const j=this.lit,rx=this.rx*N,rz=this.rz*N;
+    g.uniform1i(u.uCvValid,+!!j);g.uniform1f(u.uCvBuried,+this.terrainCovered);
+    g.uniform2i(u.uCvLo,rx-this.ix,rz-this.iz);
+    g.uniform2i(u.uCvWrap,rx&(CV_ROOF-1),rz&(CV_ROOF-1));
+    g.uniform3i(u.uCvBox,(j?.x??0)-this.ix,j?.y??0,(j?.z??0)-this.iz);
+    // Bind the roof and light textures on their reserved units.
+    g.activeTexture(g.TEXTURE0+11);g.bindTexture(g.TEXTURE_2D,this.roof);
+    g.uniform1i(u.uCvRoof,11);
+    g.activeTexture(g.TEXTURE0+12);g.bindTexture(g.TEXTURE_3D,this.vox);
+    g.uniform1i(u.uCvVox,12);
+  }
+}
 
 // Browser adapter: pointer lock, HUD, save files and the local checkpoint.
 const keys=new Set();
@@ -14619,7 +15596,19 @@ Fleet.prototype.waterTick=function(p){
 };
 FishSystem.prototype.refreshActive=function(){
   const actors=mpActors(this.w,this.sim),rr=FISH_ACTIVE_RADIUS**2;
-  const distance=f=>Math.min(...actors.map(a=>(f.x-a.p.x)**2+(f.z-a.p.z)**2));
+  const distance=f=>{
+    let best=Infinity;
+    for(const {p} of actors){
+      let d=(f.x-p.x)**2+(f.z-p.z)**2;
+      if(fishCave(f.variant)){
+        const dy=f.y-p.y-.8;
+        d+=dy*dy;
+        if(Math.abs(dy)>6||d>CL_RANGE**2)continue;
+      }
+      best=Math.min(best,d);
+    }
+    return best;
+  };
   this.active=[...this.entities.values()].filter(f=>distance(f)<=rr&&this.w.col(voxel(f.x),voxel(f.z)));
   this.active.sort((a,b)=>Number(b.owned)-Number(a.owned)||distance(a)-distance(b));
   this.active.length=Math.min(this.active.length,FISH_ACTIVE_MAX);
@@ -20312,7 +21301,7 @@ function frame(now){
     }else acc=0;
     const d=distance();
     stream.focus(MP.role==="guest"&&MP.pred?MP.pred.p:sim.p,d);
-    stream.pump(mode==="menu"?6.5:3.8);
+    stream.pump((mode==="menu"?6.5:3.8)-CV_SLICE);
     if(work)renderWork();
     MP.beginRender(now);
     try{
@@ -20418,9 +21407,8 @@ World.prototype.setBlock=function(x,y,z,id,placed,bow,bed,cannon,column,ladder){
   const ok=twOriginalSetBlock.call(
     this,x,y,z,id,placed,bow,bed,cannon,column,ladder);
   if(ok&&old?.twFixed&&cubeBody(old.id)&&!cubeBody(id)){
-    const c=this.col(x,z)??column,i=pack(x,y,z),u=i&255;
-    if(c&&!get(c.w,i)&&!c.structure?.get(i)&&
-       y>=c.g[u]&&c.top[u]>8*y){
+    const c=this.col(x,z)??column,i=pack(x,y,z);
+    if(c&&!get(c.w,i)&&clBaseWet(c,i)){
       const k=key2(section(x),section(z));
       let p=this.wetEdits.get(k);
       if(!p)this.wetEdits.set(k,p=new Map());
@@ -24623,6 +25611,7 @@ function tgRegression(){
   const wire=encodeGame(game).text;
   check(equal(decodeGame(wire).player.tgGold,cell(near)),"waypoint did not save");
   const legacy=JSON.parse(wire);legacy.version=20;delete legacy.player.tgGold;
+  legacy.world.generatorVersion=CARDON_GENERATOR;
   check(decodeGame(JSON.stringify(legacy)).player.tgGold===null,"v20 migration");
 
   w.load(section(near.x),section(near.z));
@@ -25100,8 +26089,8 @@ function coastRegression(){
   const {g,t,tower}=fixture,w=g.world,s=g.sim;
   const {x,y,z}=t,cx=section(x),cz=section(z),k=key2(cx,cz),p=pack(x,y,z);
   const earlier=JSON.parse(encodeGame(g).text);
-  check(decodeGame(JSON.stringify(earlier)).generatorVersion===CARDON_GENERATOR,
-    "generator 6 save round trip");
+  check(decodeGame(JSON.stringify(earlier)).generatorVersion===GENERATOR_VERSION,
+    "current generator save round trip");
   const v19={...earlier,version:19,world:{...earlier.world,generatorVersion:COAST_GENERATOR}};
   check(decodeGame(JSON.stringify(v19)).generatorVersion===COAST_GENERATOR,
     "v19 coastal save load");
@@ -25170,6 +26159,112 @@ if(new URLSearchParams(location.search).get("coastTest")==="1"){
     catch(e){console.error(e);status("FAIL: "+e.message);}
   },0);
   return;
+}
+
+async function clRegression(seed){
+  const check=(ok,what)=>saveOK(ok,"Cave lake regression: "+what);
+  const w=new World(seed,CAVE_LAKE_GENERATOR),fluid=new Fluid(w),fleet=new Fleet(w);
+  const s=new Simulation(w,fluid,fleet);
+  w.mpActors=[s];s.naval.at=()=>null;
+  const camp=w.gen.camp,tx=Math.floor(camp.x/CHUNK),tz=Math.floor(camp.z/CHUNK);
+  const lakes=[];
+  let eligible=0,tiles=0;
+  for(let dz=-9;dz<=9;dz++){
+    for(let dx=-9;dx<=9;dx++){
+      if(dx*dx+dz*dz>81)continue;
+      const q=clPlan(w.gen,tx+dx,tz+dz);
+      tiles++;eligible+=+q.eligible;
+      if(q.lake)lakes.push(q.lake);
+    }
+    status(`Surveying ${seed}: ${tiles} tiles, ${lakes.length} lakes so far…`);
+    await new Promise(resolve=>setTimeout(resolve,0));
+  }
+  lakes.sort((a,b)=>Math.hypot(a.bank[0]-camp.x,a.bank[2]-camp.z)-
+                   Math.hypot(b.bank[0]-camp.x,b.bank[2]-camp.z));
+  const coords=lakes.slice(0,12).map(q=>({
+    seed,x:q.bank[0],height:+q.bank[1].toFixed(2),z:q.bank[2],
+    compassY:Math.round(-q.bank[2]),surfaceArea:q.area,columns:q.columns.size
+  }));
+  console.table(coords);
+  check(lakes.length>0,"no verified basin within the survey radius");
+  const lake=lakes.find(q=>q.columns.size>1)??lakes[0],columns=[];
+  for(let dz=0;dz<2;dz++)for(let dx=0;dx<2;dx++)
+    columns.push(w.load(2*lake.tx+dx,2*lake.tz+dz));
+
+  // Forget the plan and regenerate in reverse order, not just from cache.
+  w.gen.clPlans.clear();
+  for(const c of columns.slice().reverse()){
+    const again=w.gen.column(c.cx,c.cz);
+    check((c.clBase?.size??0)===(again.clBase?.size??0)&&
+      [...(c.clBase||[])].every(i=>again.clBase?.has(i)),
+      "water changed with column load order");
+  }
+  for(const [key,cells] of lake.columns){
+    const c=w.cols.get(key);
+    for(const i of cells){
+      const p=unpack(c,i);
+      check(w.wet(...p)===8&&!w.solid(...p)&&!w.source(...p),"invalid base water");
+      for(const [dx,dy,dz] of ADJ)if(dy<=0){
+        const a=[p[0]+dx,p[1]+dy,p[2]+dz];
+        check(w.col(a[0],a[2])&&(w.solid(...a)||w.wet(...a)===8),"initial pool can spill");
+      }
+    }
+  }
+  const [x,y,z]=lake.bank;
+  Object.assign(s.p,{x,y,z,ground:true,swim:false});
+  check(!s.box(x,y,z),"dry bank has no player clearance");
+
+  const game={world:w,fluid,fleet,sim:s,settings:{viewDistance:64},resumeCurrents:new Map()};
+  const old=JSON.parse(encodeGame(game).text);
+  old.version=21;old.world.generatorVersion=CARDON_GENERATOR;
+  check(decodeGame(JSON.stringify(old)).generatorVersion===CARDON_GENERATOR,
+    "version 21 / Cardon save cannot load");
+
+  check(clSpawnSwimmers(s.fish,s.p),"pool did not stock");
+  for(const variant of [CAVE_FISH_VARIANT,CAVE_SAL_VARIANT]){
+    const animal=[...s.fish.entities.values()].find(f=>f.variant===variant);
+    const id=WC_FIDS[variant];
+    check(animal&&s.fish.canSwim(animal.x,animal.y,animal.z,variant),
+      itemName(id)+" did not spawn in swimmable water");
+    check(itemPixels(id).some((n,i)=>i%4===3&&n!==0),"missing "+itemName(id)+" icon");
+    s.camera=()=>({x:animal.x,y:lake.level*EDGE+.12,z:animal.z,f:[0,-1,0]});
+    check(s.target()?.fish===animal,"could not target "+itemName(id));
+    s.edit("primary");
+    check(s.inv.counts.get(id)===1&&!s.fish.entities.has(animal.id),
+      "catch did not transfer exactly one "+itemName(id));
+    check(decodeGame(encodeGame(game).text).counts.get(id)===1,"held animal did not save");
+    s.inv.selected=id;
+    s.edit("place");
+    check(!s.inv.counts.get(id)&&[...s.fish.entities.values()]
+      .some(f=>f.variant===variant&&f.owned),"release failed for "+itemName(id));
+  }
+
+  const [px,,pz]=lake.samples[0][0],ix=voxel(px),iy=lake.level-1,iz=voxel(pz);
+  const key=key2(section(ix),section(iz)),packed=pack(ix,iy,iz);
+  check(w.setWet(ix,iy,iz,0),"could not remove generated cave water");
+  const saved=decodeGame(encodeGame(game).text);
+  check(saved.water.get(key)?.get(packed)===0&&
+    saved.fish.entities.filter(f=>f.owned&&fishCave(f.variant)).length===2,
+    "save lost removed water or released animals");
+  w.wetEdits=saved.water;w.cols.delete(key);w.load(section(ix),section(iz));
+  check(w.wet(ix,iy,iz)===0,"column hydration regenerated removed water");
+  check(w.setWet(ix,iy,iz,8)&&!w.wetEdits.get(key)?.has(packed),
+    "restoring original water left a redundant edit");
+  status(`PASS: containment, load order, catch/release, and saves. `+
+    `${seed}: ${lakes.length} lakes in ${tiles} surveyed tiles (${eligible} with cave-floor candidates). `+
+    `Test lake bank: X ${x.toFixed(2)}, height ${y.toFixed(2)}, Z ${z.toFixed(2)}. `+
+    `More locations in the browser console.`);
+}
+{
+  const q=new URLSearchParams(location.search);
+  if(q.get("caveLakeTest")==="1"){
+    const seed=(String(q.get("seed")??"").trim().slice(0,64)||DEFAULT_SEED);
+    status("Running cave lake regressions…");
+    setTimeout(()=>void clRegression(seed).catch(e=>{
+      console.error(e);status("FAIL: "+e.message);
+    }),0);
+    return;
+  }
 }
 
 async function coastBoot(){
