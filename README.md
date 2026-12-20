@@ -219,6 +219,10 @@ Bluefin Tuna (Can be captured and released)
 
 Seagull (Can be captured and released)
 
+Cave Fish (Can be captured and released)
+
+Cave Salamander (Can be captured and released)
+
 # NPC Merchant Ships 
 
 The NPC Merchant Ship visits valid working 2x2 Dock Plank docks and sells Pirate and Merchant hats in the following colors: Harbour, Navy, Olive, Walnut, Muted rust, Slate. They also sell Hardtack, Grapes, and Grog. They only accept payment in Gold blocks.
