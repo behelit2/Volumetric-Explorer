@@ -1,4 +1,5 @@
 # Volumetric Explorer - The Pirate Tidelands
+<img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/f6fd1851-b028-486a-955d-93114371a56a" />
 <img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/5c3f89a5-c184-41b3-834a-0f5b8eff48bb" />
 <img width="1632" height="1165" alt="image" src="https://github.com/user-attachments/assets/7c724fb8-b09f-4fe6-a83b-928361cac51b" />
 <img width="1601" height="1129" alt="image" src="https://github.com/user-attachments/assets/512487d1-494a-4744-ad0e-4d28309771b9" />
