@@ -111,7 +111,7 @@ Cannon batteries - Both sizes need a clear, dry footprint and a solid block unde
 The Water Pump is handheld; hold left-click to collect one reachable water cell per pulse, up to 15 cells per simulation second within 6 u. It works on hold water without mooring, but an open leak can refill the hold. The Compass is handheld and shows north and whole-unit chart coordinates when you look down. 
 
 
-# Default World Blocks
+# Default World Blocks (22)
 
 These occur naturally in world generation:
 
@@ -160,7 +160,7 @@ Terracotta
 Gold (Can only be found in buried treasure chests, X marks the spot!)
 
 
-# Crafting Recipes
+# Crafting Recipes (21)
 
 4 Oak Planks = 1 Oak Log
 
@@ -201,6 +201,8 @@ Dock Planks =	Hewn Timber + Hewn Timber + Hewn Timber + Hewn Timber
 Lighthouse Light = Copper Lantern + Copper Lantern + Copper Lantern + Copper Lantern
 
 Door Block = Magnetite Ore + Plank + Plank + Plank
+
+Indigo Cake =	Indigo Leaf Bundle + Indigo Leaf Bundle + Indigo Leaf Bundle + Indigo Leaf Bundle
 
 # Wildlife / Animals (15)
 
@@ -257,58 +259,3 @@ Pirate Ships - Pirate ships will randomly spawn nearby in open seas. Encounters 
 24-gun frigate (appear at 1/4 the rate of sloops, and start	900 meters from spawn)
 
 Cannon Towers - On almost every island and landmass is a defensive cannon tower with 3 cannons. It cannot be edited until all 3 cannons are destroyed. It is very destructive compared to the Pirate ship and should be approached with caution.
-
-
-# Features:
-
-Fully procedural island world generation with seed-based worlds
-
-Multiple biomes: forests, taiga, alpine peaks, beaches, badlands, dunes, rivers, oceans
-
-Dynamic river systems that naturally flow to the sea
-
-Procedural trees with large amounts of variation
-
-Volumetric voxel terrain with mining and building
-
-Full ships of the line style boat construction
-
-Arcade level responsiveness and gameplay during ship battles
-
-Simulated water that flows, fills spaces, and reacts to player construction
-
-Harvest trees, ores, stone, and other natural resources
-
-Live crafting system with inventory management
-
-Build custom boats block-by-block from logs, planks, beams, sails, helms, and fittings
-
-Hull buoyancy and floating physics based on construction materials
-
-Launch, sail, moor, expand, and rebuild ships at any time
-
-Drifting vessels affected by water currents
-
-Functional ship helms and directional steering
-
-Operable cannons with charge-and-fire mechanics
-
-Storage chests integrated into ships and structures
-
-Fish populations with catchable species and aquatic ecosystems
-
-Weather, clouds, day/night cycle, and changing environmental conditions
-
-Character creator with customizable pirate appearance
-
-First-person and over-the-shoulder camera modes
-
-Discoverable landmarks including shipwrecks, cottages, ruins, and signal towers
-
-Exportable and importable game saves
-
-Infinite exploration beyond the starting coastal settlement
-
-Procedural caves, mineral deposits, and underground exploration
-
-Build seaworthy vessels and explore a living pirate archipelago
