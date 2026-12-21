@@ -202,7 +202,7 @@ Lighthouse Light = Copper Lantern + Copper Lantern + Copper Lantern + Copper Lan
 
 Door Block = Magnetite Ore + Plank + Plank + Plank
 
-# Wildlife / Animals
+# Wildlife / Animals (15)
 
 Bobcat (Can be captured as a pet)
 
@@ -227,6 +227,12 @@ Seagull (Can be captured and released)
 Cave Fish (Can be captured and released)
 
 Cave Salamander (Can be captured and released)
+
+Goat (Domesticated, produces offspring, can buy and sell from Merchant Ships)
+
+Pig (Domesticated, produces offspring, can buy and sell from Merchant Ships)
+
+Chicken (Domesticated, produces offspring, can buy and sell from Merchant Ships)
 
 # NPC Merchant Ships 
 
