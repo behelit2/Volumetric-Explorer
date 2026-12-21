@@ -232,6 +232,12 @@ Cave Salamander (Can be captured and released)
 
 The NPC Merchant Ship visits valid working 2x2 Dock Plank docks and sells Pirate and Merchant hats in the following colors: Harbour, Navy, Olive, Walnut, Muted rust, Slate. They also sell Hardtack, Grapes, and Grog. They only accept payment in Gold blocks.
 
+# Indigo Farming and Animal Husbandry
+
+Indigo Seeds can be found in buried pirate treasure chests. These seeds can be planted on irrigated Loam blocks. After 5 days, they will develop into a mature harvestable plant in stages. Harvesting produces 1–2 Indigo Seeds and 2–4 Indigo Leaf Bundles. 4 Indigo Leaf Bundles can be crafted into a Indigo Cake. Indigo Cakes can be sold to the Merchant Ship for 1 Gold per cake.
+
+The Merchant Ship sells 3 kinds of livestock at variable prices, Goat, Pig, and Chicken. Livestock breed in pairs when grouped together, and can be passengers on active ships like the Bobcat. Each breeding pair has a 70% chance to produce offspring over 3 in-game days. Immature offspring take 3 in-game days to grow into adult livestock.
+
 # Enemies
 
 While you cannot die in this game and nothing attacks your player directly, your constructed boats become targets for two types of enemies a short voyage from the initial spawn area. They will attempt to attack and sink your boats. If they manage to sink your boat, it will sink to the bottom, but all the undamaged blocks can then be recollected.
