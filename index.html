@@ -125,6 +125,7 @@ body.work-open #chat,body.chat-open #crosshair,body.chat-open #target{visibility
 #nsOffers button small { white-space:nowrap; color:var(--accent) }
 @media(max-width:620px) { .ns-offer-group { grid-template-columns:repeat(2,minmax(0,1fr)) } }
 @media(max-width:435px) { .ns-offer-group { grid-template-columns:minmax(0,1fr) } }
+.fl-shop-title { border-top:1px solid var(--line); padding-top:8px; margin:0; }
 #nsSpeech { position:absolute; z-index:2; transform:translate(-50%,-100%);
   padding:.26rem .55rem; border-radius:5px; width:max-content;
   max-width:min(26rem,calc(100vw - 16px)); white-space:normal;
@@ -353,6 +354,19 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
           </ul>
         </details>
         <details>
+          <summary>Farming &amp; livestock</summary>
+          <ul>
+            <li>Find Indigo Seeds in buried treasure. Right-click the top of Loam near
+              water to sow them. Left-click an immature plant to recover the seed,
+              or harvest the mature shrub after five irrigated days.</li>
+            <li>Craft Indigo Cake from four Indigo Leaf Bundles. Sell cakes and adult
+              livestock at the Merchant, beneath the hat offers.</li>
+            <li>Right-click a dry surface or a moored player ship to place livestock.
+              Keep two adults of the same kind close for a chance at an offspring
+              after three eligible days. Young animals grow over three days while placed.</li>
+          </ul>
+        </details>
+        <details>
           <summary>Multiplayer chat</summary>
           <ul>
             <li><kbd>Enter</kbd> opens chat and sends your message. <kbd>Esc</kbd>
@@ -423,7 +437,7 @@ body.av-rest #target,body.av-rest #crosshair { visibility:hidden }
     </div>
     <section id="nsShop" aria-label="Merchant shop" hidden>
       <p id="nsGold" class="muted"></p>
-      <div id="nsOffers" role="group" aria-label="Provisions and hats for sale"></div>
+      <div id="nsOffers" role="group" aria-label="Merchant offers and buyback"></div>
     </section>
     <section id="workHelp" hidden></section>
     <div id="nsInventoryLabel" class="label">Inventory</div>
@@ -2046,6 +2060,7 @@ class World {
     if(cubeBody(id)&&get(c.w,i)) this.setWet(x,y,z,0,c);
     write(c.b,i,id);
     this.noteLightBlock(x,y,z,id);
+    this.farm?.blockChanged(x,y,z,id);
     hbTrack(this,x,y,z,old,id);
     if(old===B.CAMPFIRE)c.fires.delete(i);
     if(id===B.CAMPFIRE)c.fires.add(i);
@@ -2062,6 +2077,7 @@ class World {
     if((n&&cubeBody(get(c.b,i)))||get(c.w,i)===n) return false;
     write(c.w,i,n);
     const lamps=this.lampCols.get(k);if(lamps)lamps.rev++;
+    this.farm?.wetChanged(x,y,z,n);
     // A generated wreck solid starts dry in this voxel. If mined and
     // refilled, retain that water as a delta, even after the column reloads.
     const base=clBaseWet(c,i);
@@ -2652,7 +2668,8 @@ class Inventory {
   }
   canAdd(id,n=1) {
     return isItem(id)&&Number.isSafeInteger(n)&&n>0&&
-      Number.isSafeInteger((this.counts.get(id)||0)+n);
+      Number.isSafeInteger((this.counts.get(id)||0)+n)&&
+      (!flYoung(id)||(this.counts.get(id)||0)+n<=FL_YOUNG_MAX);
   }
   add(id,n=1) {
     if(!this.canAdd(id,n)) return false;
@@ -2699,6 +2716,7 @@ class Simulation {
     this.naval=(world.naval??=new NVSea(this));
     this.debris=(world.debris??=new TWDebris(this));
     this.gravity=(world.gravity??=new PGGravity(this));
+    this.farm=(world.farm??=new FLFarm(this));
     avInit(this);
   }
   say(text) {this.notice=text; this.noticeVersion++;}
@@ -2965,7 +2983,26 @@ const WC_ITEMS=new Map([
   [WC_GULL_ITEM,"Seagull"]
 ]);
 
-const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1-mermaid-refuges-v1-raids-sails-material-gravity-v1-harbor-v1-seagulls-flight-perches-v2-cave-lakes-v1";
+// tidelands-patch: indigo-farming-livestock-v1
+// Inventory IDs are above the existing cave swimmers, not voxel IDs.
+const FL_SEED=286,FL_LEAF=287,FL_CAKE=288;
+const FL_ADULT=Object.freeze([289,290,291]),FL_YOUNG=Object.freeze([292,293,294]);
+const FL_FIRST=8; // Wildlife kinds 6 and 7 are the cave-swimmer render kinds.
+const FL_NAMES=["Chicken","Goat","Pig"],FL_BABIES=["Chick","Kid","Piglet"];
+const FL_ITEMS=new Map([[FL_SEED,"Indigo Seeds"],[FL_LEAF,"Indigo Leaf Bundle"],
+  [FL_CAKE,"Indigo Cake"],
+  ...FL_ADULT.map((id,i)=>[id,FL_NAMES[i]]),
+  ...FL_YOUNG.map((id,i)=>[id,FL_BABIES[i]])]);
+const FL_SPEC=[
+  {r:.37,h:.64,length:.70,width:.36,speed:.25},
+  {r:.53,h:1.03,length:1.02,width:.46,speed:.23},
+  {r:.55,h:.69,length:1.06,width:.53,speed:.20}
+];
+const flAnimal=k=>Number.isInteger(k)&&k>=FL_FIRST&&k<FL_FIRST+FL_SPEC.length;
+const flYoung=id=>FL_YOUNG.includes(id);
+const flCraftCell=id=>Number.isInteger(id)&&((id>=0&&id<blocks.length)||id===FL_LEAF);
+
+const WC_BUILD_SUFFIX="-wildlife-v1-naval-v1-pet-pump-v1-fixed-wreckage-v1-mermaid-refuges-v1-raids-sails-material-gravity-v1-harbor-v1-seagulls-flight-perches-v2-cave-lakes-v1-farming-livestock-v1";
 
 function wcShoulder(inv){
   return WC_BIRD_ITEMS.findIndex(
@@ -2975,7 +3012,7 @@ function wcShoulder(inv){
 
 const FISH_COLORS=[[255,112,31],[26,210,183],[42,102,244]];
 const NS_HAT_BASE=272, NS_HAT_COLORS=6, NS_HAT_COUNT=2*NS_HAT_COLORS;
-const ITEM_TYPE_COUNT=blocks.length-1+4+FISH_NAMES.length+WC_ITEMS.size+NS_HAT_COUNT;
+const ITEM_TYPE_COUNT=blocks.length-1+4+FISH_NAMES.length+WC_ITEMS.size+NS_HAT_COUNT+FL_ITEMS.size;
 const VIEW_DISTANCES=Object.freeze([48,64,96,160]);
 const VIEW_PREF="pirate-tidelands-view-distance-v1";
 
@@ -2990,10 +3027,11 @@ function isFishItem(id) {
 function isItem(id) {
   return Number.isSafeInteger(id)&&
     ((id>0&&id<blocks.length)||id===WATER_ITEM||id===TORCH_ITEM||
-      id===COMPASS_ITEM||id===WATER_PUMP_ITEM||isFishItem(id)||WC_ITEMS.has(id)||nsHatOK(id));
+      id===COMPASS_ITEM||id===WATER_PUMP_ITEM||isFishItem(id)||WC_ITEMS.has(id)||nsHatOK(id)||FL_ITEMS.has(id));
 }
 function itemName(id) {
   if(nsHatOK(id))return nsHatName(id);
+  if(FL_ITEMS.has(id))return FL_ITEMS.get(id);
   if(WC_ITEMS.has(id))return WC_ITEMS.get(id);
   if(id===COMPASS_ITEM)return "Compass";
   if(id===WATER_PUMP_ITEM)return "Water Pump";
@@ -3020,6 +3058,7 @@ function itemPixels(id,sex="male") {
       let rgb=null;
       if(nsHatOK(id))rgb=nsPixel(id,x,y,sex);
       else if(id===WATER_PUMP_ITEM)rgb=wpPixel(x,y);
+      else if(FL_ITEMS.has(id))rgb=flPixel(id,x,y);
       else if(id>=262){
         rgb=wcPixel(id,x,y);
       }else if(id===COMPASS_ITEM) {
@@ -3440,6 +3479,8 @@ Simulation.prototype.target=function(cam=this.camera()) {
   const limit=solid?.t??REACH;
   const fish=this.fish.trace(cam,limit);
   const animal=wcTarget(this,cam,fish?.t??limit);
+  const crop=this.farm?.trace(cam,animal?.t??fish?.t??limit);
+  if(crop)return crop;
   if(animal)return animal;
   if(fish) return fish; // Water is transparent to fish selection.
   return solid?.id===B.DOOR?solid:liquidRay(this.w,cam,Math.max(0,limit-EPS))||solid;
@@ -3554,6 +3595,7 @@ Simulation.prototype.edit=function(action,tgOnly=0) {
       return this.useFixture(hit);
     }
     if(!hit) return this.say("No item within reach.");
+    if(hit.crop)return this.farm.harvest(this,hit.crop);
     if(hit.wild)return this.wild.take(this,hit.wild);
     const amount=hit.water||1;
     if(!inv.canAdd(hit.id,amount)) return tgOnly?0:this.say("That inventory stack is full.");
@@ -3615,6 +3657,11 @@ Simulation.prototype.edit=function(action,tgOnly=0) {
   }
   if(inv.selected===WATER_ITEM) return this.placeWater(cam,solid);
   if(isFishItem(inv.selected)) return this.releaseFish(cam,solid);
+  if(inv.selected===FL_SEED)return this.farm.plant(this,solid);
+  if(inv.selected===FL_LEAF||inv.selected===FL_CAKE)
+    return this.say(inv.selected===FL_LEAF?"Use four bundles in Crafting.":"Sell Indigo Cakes to the Merchant.");
+  if(FL_ADULT.includes(inv.selected)||flYoung(inv.selected))
+    return flPlaceAnimal(this.wild,this,solid);
   if(WC_ITEMS.has(inv.selected))return this.wild.place(this,solid);
   if(isProvision(inv.selected)&&(!solid||solid.ny!==1||!cubeBody(solid.id)))
     return this.say("Set provisions on the top of a solid block.");
@@ -5723,6 +5770,7 @@ class Renderer {
     mul(this.vp,this.p,this.v);planes(this.fr,this.vp);
     this.cv.findCaps(stream,cam,ox,oz,distance);
     drawProvisions(this,sim,actors,cam,ox,oz,distance);
+    flDrawCrops(this,sim,actors,cam,ox,oz,distance);
 
     const sr=SUN_SHADOW_RADIUS,shadow=castShadows&&this.shadowOK&&sun.shadow>.001;
     if(shadow) {
@@ -6146,7 +6194,7 @@ class Streamer {
 }
 
 // Portable save format. Procedural terrain and renderer resources are never saved.
-const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=22;
+const SAVE_FORMAT="pirate-tidelands",SAVE_VERSION=23;
 const SAVE_BYTES=32*1024*1024,SAVE_ENTRIES=1_500_000;
 const SAVE_COORD=16_000_000,SAVE_SECTION=Math.ceil(SAVE_COORD/SUB)+8;
 const SAVE_PACKED=N*N*H-1;
@@ -6171,6 +6219,7 @@ function saveMaterialMax(version){
 }
 function saveItemOK(id,version){
   if(!isItem(id))return false;
+  if(FL_ITEMS.has(id))return version>=23;
   if(nsHatOK(id))return version>=18;
   if(id===WATER_PUMP_ITEM)return version>=13;
   if(id===WC_GULL_ITEM)return version>=16;
@@ -6254,9 +6303,9 @@ function encodeGame(game) {
   const holds=new Map();
   for(const v of fleet.ships){
     const h=savedHold(v);holds.set(v,h);chargeSave(budget,h.length+v.cells.size);
-    for(const c of v.list)if(c.storage)chargeSave(budget,CHEST_SLOTS);
+    for(const c of v.list)if(c.storage)flChargeChest(budget,c.storage);
   }
-  for(const p of w.edits.values())for(const e of p.values())if(e.storage)chargeSave(budget,CHEST_SLOTS);
+  for(const p of w.edits.values())for(const e of p.values())if(e.storage)flChargeChest(budget,e.storage);
   const text=JSON.stringify({
     format:SAVE_FORMAT,version:SAVE_VERSION,
     settings:{viewDistance:game.settings.viewDistance,view:s.shoulder?"shoulder":"first"},
@@ -6266,6 +6315,7 @@ function encodeGame(game) {
     ordnance:{version:3,balls:s.ordnance.balls.map(b=>b.slice())},
     naval:s.naval.snapshot(budget),
     commerce:nsSave(s,ids,budget),
+    farming:s.farm.snapshot(budget),
     debris:s.debris.snapshot(budget),
     gravity:s.gravity.snapshot(budget),
     world:{...w.editSnapshot(),clock:w.clock},
@@ -6273,7 +6323,7 @@ function encodeGame(game) {
       yaw:s.yaw,pitch:s.pitch,rider:link(p.rider),driver:link(p.driver),seat:p.seat,
       climb:packGrip(s,link),tgGold:tgGoldCell(s)},
     timing:{phase:s.phase,fluidTime:s.fluidTime,boatTime:s.boatTime},
-    inventory:{counts:[...s.inv.counts],selected:s.inv.selected},
+    inventory:{counts:[...s.inv.counts],selected:s.inv.selected,young:flPackInventory(s.inv)},
     // Array indices are save-local ship IDs; order also preserves fleet stepping order.
     ships:fleet.ships.map(v=>({
       x:v.x,y:v.y,z:v.z,px:v.px,pz:v.pz,yaw:v.yaw,
@@ -6320,7 +6370,7 @@ function readSavedShip(v,version,budget,debris=false) {
     bedSetSavedPart(cell,q,version,true);
     readLadderPart(cell,q,version);
     hbReadMeta(cell,q,version);
-    if(cell.id===B.CHEST){cell.storage=savedChest(q.storage,version);chargeSave(budget,CHEST_SLOTS);}
+    if(cell.id===B.CHEST){cell.storage=savedChest(q.storage,version,budget);chargeSave(budget,CHEST_SLOTS);}
     else saveOK(q.storage===undefined,"Storage can only belong to a chest.");
     cells.set(k,cell);
   }
@@ -6375,7 +6425,7 @@ function decodeGame(text) {
   try {a=JSON.parse(text.replace(/^\uFEFF/,""));}
   catch(_) {throw new Error("The file is not valid JSON.");}
   saveOK(saveObject(a)&&a.format===SAVE_FORMAT,"This is not a Pirate Tidelands save.");
-  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
+  saveOK([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,SAVE_VERSION].includes(a.version),`Unsupported save format version. This game expects version ${SAVE_VERSION}.`);
   const w=a.world,p=a.player,t=a.timing,inv=a.inventory,f=a.fluid;
   saveOK([w,p,t,inv,f].every(saveObject),"The save is missing required sections.");
   saveOK(w.blockEdge===EDGE&&(w.generatorVersion===LEGACY_GENERATOR||
@@ -6419,7 +6469,7 @@ function decodeGame(text) {
     if(e.id===B.CHEST){
       saveOK(e.placed||(a.version>=17&&isCoastGenerator(w.generatorVersion)&&
         e.base===B.CHEST),"Invalid Storage Chest provenance.");
-      edit.storage=savedChest(e.storage,a.version);chargeSave(budget,CHEST_SLOTS);
+      edit.storage=savedChest(e.storage,a.version,budget);chargeSave(budget,CHEST_SLOTS);
     }else saveOK(e.storage===undefined,"Storage can only belong to a chest.");
     if(e.id===B.BED)saveOK(e.placed,"A bed must be a placed block.");
     bedSetSavedPart(edit,e,a.version);
@@ -6465,6 +6515,7 @@ function decodeGame(text) {
   enhancements.debris=twReadSave(a,budget);
   enhancements.gravity=pgReadGravity(a,budget);
   enhancements.commerce=nsReadSave(a,ships,enhancements.naval,budget);
+  enhancements.farming=flReadFarm(a,budget,enhancements.wildlife,enhancements.commerce);
   const npcCount=Number(!!enhancements.naval?.pirate)+Number(!!enhancements.commerce?.merchant);
   saveOK(ships.length-npcCount<=MAX_PLAYER_SHIPS,"Invalid number of player ships.");
   const shipLink=v=>v===null||saveInt(v,0,ships.length-1);
@@ -6495,6 +6546,7 @@ function decodeGame(text) {
   }
   saveOK(inv.selected===0?![...counts.values()].some(n=>n>0):counts.get(inv.selected)>0,
     "Invalid selected inventory item.");
+  const flYoungStock=flReadInventory(inv.young,counts,a.version,budget);
 
   saveOK(saveInt(f.turn,0,Number.MAX_SAFE_INTEGER)&&saveInt(f.cursor,0,Number.MAX_SAFE_INTEGER),
     "Invalid fluid scheduler.");
@@ -6514,7 +6566,7 @@ function decodeGame(text) {
   }
 
   return {seed:w.seed,generatorVersion:w.generatorVersion,clock:w.clock,
-    solids,water,player:p,timing:t,counts,selected:inv.selected,
+    solids,water,player:p,timing:t,counts,selected:inv.selected,flYoungStock,
     ships,todo,edges,currents,loaded,turn:f.turn,cursor:f.cursor,...enhancements};
 }
 
@@ -6526,7 +6578,7 @@ const watertight=id=>isHullPart(id)&&!isProvision(id)&&id!==B.SAIL&&id!==B.CHEST
   id!==B.BED&&id!==B.COPPER_LANTERN&&id!==B.LADDER&&!isCannon(id);
 const CHEST_SLOTS=9;
 const emptyChest=()=>Array(CHEST_SLOTS).fill(null);
-const copyChest=slots=>slots.map(s=>s?{id:s.id,count:s.count}:null);
+const copyChest=slots=>slots.map(flCopyStack);
 
 function makeHold(v,old){
   const x=v.min[0]-1,y=v.min[1]-1,z=v.min[2]-1;
@@ -6885,11 +6937,12 @@ const RECIPES=[
   [B.LADDER,4,["plank",0,"plank",0]],
   [B.DOCK_PLANKS,1,[B.BEAM,B.BEAM,B.BEAM,B.BEAM]],
   [B.LIGHTHOUSE,1,[B.COPPER_LANTERN,B.COPPER_LANTERN,B.COPPER_LANTERN,B.COPPER_LANTERN]],
-  [B.DOOR,1,[B.MAGNETITE,"plank","plank","plank"]]
+  [B.DOOR,1,[B.MAGNETITE,"plank","plank","plank"]],
+  [FL_CAKE,1,[FL_LEAF,FL_LEAF,FL_LEAF,FL_LEAF]]
 ];
 function matchCraft(ids){
   if(!Array.isArray(ids)||ids.length!==4||
-     !ids.every(id=>Number.isInteger(id)&&id>=0&&id<blocks.length))return null;
+     !ids.every(flCraftCell))return null;
   let x=2,y=2;
   for(let i=0;i<4;i++)if(ids[i]){x=Math.min(x,i&1);y=Math.min(y,i>>1);}
   if(x===2)return null;
@@ -6924,7 +6977,7 @@ function exchange(inv,spent,gain){
   inv.rev++;
   return true;
 }
-function savedChest(value,version){
+function savedChest(value,version,budget=null){
   saveOK(Array.isArray(value)&&value.length===CHEST_SLOTS,"Invalid chest storage.");
   return value.map(s=>{
     if(version<4){
@@ -6934,6 +6987,8 @@ function savedChest(value,version){
     if(s===null)return null;
     saveOK(saveObject(s)&&saveItemOK(s.id,version)&&
       saveInt(s.count,1,Number.MAX_SAFE_INTEGER),"Invalid chest stack.");
+    if(flYoung(s.id))return {id:s.id,count:s.count,ages:flReadAges(s.ages,s.count,budget)};
+    saveOK(s.ages===undefined,"Unexpected juvenile ages in a chest.");
     return {id:s.id,count:s.count};
   });
 }
@@ -7079,6 +7134,10 @@ Simulation.prototype.runUi=function(){
       if(!Number.isSafeInteger(roomIn+n)){
         this.say("The destination stack is full.");continue;
       }
+      const young=flYoung(id)?flYoungTransfer(this.inv,old,id,n,take):null;
+      if(flYoung(id)&&!young){
+        this.say("That juvenile stack cannot fit. Try transferring one at a time.");continue;
+      }
       const pair=[[id,n]];
       if(!exchange(this.inv,take?[]:pair,take?pair:[])){
         this.say("Transfer failed: check inventory.");continue;
@@ -7086,7 +7145,8 @@ Simulation.prototype.runUi=function(){
       const left=(old?.count??0)+(take?-n:n);
       // Replace records rather than mutating them: a queued click holds the
       // exact slot record it was rendered for.
-      a[i]=left?{id,count:left}:null;
+      if(young)flSetAges(this.inv,id,young.held);
+      a[i]=left?(young?{id,count:left,ages:young.stored}:{id,count:left}):null;
       if(take&&id===B.GOLD&&!cmd.ref.ship)tgPruneGold(this.w);
       this.say(`${take?"Took":"Stored"} ${itemName(id)} × ${itemCount(id,n)}.`);
     }
@@ -7553,6 +7613,10 @@ function avMesh(sex){
 
   if(sex===PC_OPEN||sex===PC_CLOSED){
     wcGeometry(WC_CAT,loft,oval,box,true,sex===PC_CLOSED);
+    return new Float32Array(out);
+  }
+  if(sex.startsWith("fl:")){
+    flMesh(sex.slice(3),loft,oval,box);
     return new Float32Array(out);
   }
   if(sex.startsWith("provision:")){
@@ -9209,8 +9273,8 @@ const WC_SPAWN_MIN=[3,13,9,12,8,12];
 const WC_SPAWN_SPAN=[3,13,12,10,9,8];
 
 // Foot-based physical dimensions for terrestrial animals.
-const WC_RADIUS=[1.38,.205,.115,.145,0,.19];
-const WC_HEIGHT=[1.95,.64,.37,.19,0,.43];
+const WC_RADIUS=[1.38,.205,.115,.145,0,.19,0,0,...FL_SPEC.map(q=>q.r)];
+const WC_HEIGHT=[1.95,.64,.37,.19,0,.43,0,0,...FL_SPEC.map(q=>q.h)];
 
 // Center-based aquatic clearance.
 // Mermaid clearance is not a serialized fish variant.
@@ -9333,7 +9397,8 @@ function wcItem(e){
   return 0;
 }
 
-function wcLabel(e){
+function wcLabel(e,now=0){
+  if(flAnimal(e.k))return itemName(flAnimalItem(e,now));
   if(e.k===WC_CAT)return e.placed?"Pet Bobcat":"Bobcat";
   if(e.k===WC_BIRD)return e.placed?"Pet Parrot":"Parrot";
   if(e.k===WC_CRAB)return "Crab";
@@ -10191,6 +10256,11 @@ function wcRender(renderer,s,actors,figures,cam,ox,oz,distance){
   for(const e of wildlife.active){
     if(e.k===WC_GULL)continue;
     const p=wcDisplay(e,alpha);
+    if(flAnimal(e.k)){
+      if(Math.hypot(p.x-cam.x,p.z-cam.z)<=limit)
+        actors.push(flAnimalPacket(renderer,s,e,p,ox,oz));
+      continue;
+    }
     add(e.k,e.skin,"wild:"+e.id,p,e.mode,e.phase);
     if(e.k===WC_MER)drawnMermaids.add(e.id);
   }
@@ -10333,12 +10403,13 @@ function wcTarget(s,cam,limit){
       dims=[.31,.20,.39,-.012];
     }
 
-    const h=p.pc?pcPick(cam,p,e.mode,s.w.clock,e.phase,limit):wcTestBox(cam,p,...dims,limit);
+    const h=flAnimal(e.k)?flAnimalPick(cam,s,e,p,limit):
+      p.pc?pcPick(cam,p,e.mode,s.w.clock,e.phase,limit):wcTestBox(cam,p,...dims,limit);
 
     if(h){
       best={
         kind:"wildlife",wild:e,
-        id:wcItem(e),t:h.t,wcBox:h.box
+        id:flAnimal(e.k)?flAnimalItem(e,flNow(s)):wcItem(e),t:h.t,wcBox:h.box
       };
       limit=h.t;
     }
@@ -10394,6 +10465,7 @@ function wcPack(e,shipID,full){
     );
   }
 
+  if(flAnimal(e.k))row.push(e.flAdultAt??0);
   if(full&&e.k===WC_GULL)row.push(e.goal?.slice()??null,e.hbSpeed??0);
   if(!full&&e.k===WC_GULL)row.push(e.hbLift??0);
 
@@ -10412,6 +10484,7 @@ function wcReadRow(row,resolve,full,version=SAVE_VERSION){
   saveOK(
     Array.isArray(row)&&(
       row.length===(full?21:12)||
+      (version>=23&&flAnimal(row[1])&&row.length===(full?22:13))||
       row.length===(full?23:14)||(!full&&(row.length===13||row.length===16))
     ),
     "Invalid wildlife record."
@@ -10425,12 +10498,12 @@ function wcReadRow(row,resolve,full,version=SAVE_VERSION){
 
   saveOK(
     saveInt(id,1,Number.MAX_SAFE_INTEGER-1)&&
-    (saveInt(k,0,3)||(version>=16&&k===WC_GULL))&&
-    saveInt(skin,0,k===WC_CRAB?2:k===WC_CAT||k===WC_GULL?0:3)&&
+    (saveInt(k,0,3)||(version>=16&&k===WC_GULL)||(version>=23&&flAnimal(k)&&placed===true))&&
+    saveInt(skin,0,k===WC_CRAB?2:k===WC_CAT||k===WC_GULL||flAnimal(k)?0:3)&&
     saveBool(placed)&&
     !(placed&&k===WC_MER)&&
     (sid===null||(ship!==null&&ship!==undefined&&
-      placed&&(k===WC_CAT||k===WC_BIRD)))&&
+      placed&&(k===WC_CAT||k===WC_BIRD||flAnimal(k))))&&
     [x,y,z].every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))&&
     saveNum(yaw,-TAU*2,TAU*2)&&
     saveNum(pitch,-1.6,1.6)&&
@@ -10488,6 +10561,15 @@ function wcReadRow(row,resolve,full,version=SAVE_VERSION){
       origin,timer,nap,fear,dir,vy,
       arc:arc?.slice()??null
     });
+  }
+
+  if(flAnimal(k)){
+    const at=row[full?21:12];
+    saveOK(row.length===(full?22:13)&&saveNum(at,0,Number.MAX_SAFE_INTEGER)&&
+      ["idle","walk","fall"].includes(e.mode)&&e.arc===null&&e.bed===null,
+      "Invalid livestock movement or age.");
+    e.flAdultAt=at;
+    return wcSnap(e);
   }
 
   if(k===WC_GULL){
@@ -10722,7 +10804,7 @@ class WCWorld{
         p[0],p[1]-.035,p[2],.07,.038
       );
 
-      if(deck){
+      if(deck&&(!flAnimal(e.k)||flShipOK(this.s,deck))){
         const local=deck.local(...p);
         e.ship=deck;
         [e.x,e.y,e.z]=local;
@@ -10739,7 +10821,7 @@ class WCWorld{
   onLaunch(v,x0,y0,z0){
     for(const e of this.entities.values()){
       if(!e.placed||e.ship||
-         (e.k!==WC_CAT&&e.k!==WC_BIRD))continue;
+         (e.k!==WC_CAT&&e.k!==WC_BIRD&&!flAnimal(e.k)))continue;
 
       const ix=voxel(e.x)-x0;
       const iy=voxel(e.y-.025)-y0;
@@ -12056,6 +12138,7 @@ class WCWorld{
        this.entities.get(e.id)!==e)return;
 
     if(e.k===WC_GULL)return hbCatchGull(this,s,e);
+    if(flAnimal(e.k))return flTakeAnimal(this,s,e);
 
     const id=wcItem(e);
 
@@ -12177,6 +12260,7 @@ class WCWorld{
     e.wait=Math.max(0,(e.wait||0)-WC_DT);
 
     if(e.k===WC_GULL){hbGullTick(this,e);return;}
+    if(flAnimal(e.k)){flWalk(this,e);return;}
 
     if(e.arc){
       this.advanceArc(e);
@@ -12229,6 +12313,7 @@ class WCWorld{
       for(const e of this.active){
         if(this.entities.has(e.id))this.tick(e);
       }
+      this.s.farm.tick(WC_DT);
     }
   }
 
@@ -12980,6 +13065,7 @@ function buildSession(seed,saved=null) {
         rider:p.rider===null?null:boats.ships[p.rider],driver:p.driver===null?null:boats.ships[p.driver]};
       s.yaw=p.yaw;s.pitch=p.pitch;s.phase=t.phase;s.fluidTime=t.fluidTime;s.boatTime=t.boatTime;
       s.inv.counts=saved.counts;s.inv.selected=saved.selected;
+      s.inv.flYoung=saved.flYoungStock;
       s.weather=new Weather(seed,saved.weatherSeed);
       if(saved.fish) s.fish.restore(saved.fish);
       if(saved.wildlife)s.wild.restore(saved.wildlife,boats.ships);
@@ -12997,6 +13083,7 @@ function buildSession(seed,saved=null) {
       s.gravity.restore(saved.gravity);
     }
     st.prime(s.p,!saved);
+    if(saved)s.farm.restore(saved.farming);
     if(saved?.player.climb){
       const q=saved.player.climb,v=q.ship===null?null:boats.ships[q.ship];
       s.climb=findLadder(s,{...q,ship:v},0,0);
@@ -13455,7 +13542,7 @@ function fillCraftHelp(){
   }
   const note=document.createElement("p");note.className="muted";
   note.textContent="Patterns can slide but not rotate. Mix oak or pine logs and planks. "+
-    "Fiber: oak foliage, pine needles, or cactus. Stone: granite or gravel.";
+    "Fiber: oak foliage, pine needles, or cactus. Stone: granite or gravel. "
   help.replaceChildren(table,note);
 }
 fillCraftHelp();
@@ -13530,7 +13617,7 @@ function renderWork(force=false){
   const scroll=workItems.scrollTop;
   workItems.replaceChildren();
   for(const [id,n] of inv.counts){
-    if(n<=0||(craft&&(id>=blocks.length||isProvision(id))))continue;
+    if(n<=0||(craft&&(!flCraftCell(id)||isProvision(id))))continue;
     const b=workButton(itemName(id)+" × "+itemCount(id,n),"item"+id,()=>{
       if(craft){
         const i=a.cursor>=0&&!a.grid[a.cursor]?a.cursor:a.grid.indexOf(0);
@@ -13692,6 +13779,7 @@ function hotbar(){
     el.append(msg);$("held").textContent="";return;
   }
   $("held").textContent=`${itemName(inv.selected)} × ${itemCount(inv.selected,stock[sel][1])}${inv.selected===WATER_ITEM?" blocks":isFishItem(inv.selected)?" · Right click into water":
+    FL_ITEMS.has(inv.selected)?flHeld(inv.selected):
     inv.selected===WC_CAT_ITEM?" · Right click on dry ground":
     inv.selected===WC_GULL_ITEM?" · Right click on dry sand to release":
     inv.selected===WC_CRAB_ITEM?" · Right click on sand":
@@ -13722,8 +13810,8 @@ function hud(now,hit,pose=null) {
       (f.torch===2?"Lit":f.torch===1?"Extinguished":"Stowed");
     if($("held").textContent!==held)$("held").textContent=held;
   }
-  const label=hit?hit.wild?
-    wcLabel(hit.wild)+(hit.wild.placed?
+  const label=hit?hit.crop?sim.farm.label(hit.crop):hit.wild?
+    wcLabel(hit.wild,flNow(sim))+(hit.wild.placed?
       " · Left click to collect":" · Left click to catch"):
     hit.fish?
     itemName(hit.id)+" · Left click to collect":hit.water?
@@ -13919,7 +14007,8 @@ function mpPackPlayer(s,persistent=false,g=session){
     rider:mpID(rider),driver:mpID(driver),seat:driver?p.seat?.slice():null};
   const result={id:s.mpId||"host",name:s.mpName||"Pirate",p:body,
     yaw:mpWrap(s.yaw),pitch:s.pitch,look:avCopy(s.look),
-    inventory:{counts:[...s.inv.counts],selected:s.inv.selected,rev:s.inv.rev},
+    inventory:{counts:[...s.inv.counts],selected:s.inv.selected,rev:s.inv.rev,
+      young:flPackInventory(s.inv)},
     tgGold:tgGoldCell(s)};
   if(persistent)return result;
   result.tgSpeech=tgPrivateSpeech(s);
@@ -13969,6 +14058,7 @@ function mpValidatePlayer(q,ids,version=SAVE_VERSION){
   }
   saveOK(inv.selected===0?![...stock.values()].some(n=>n>0):
     stock.get(inv.selected)>0,"Invalid multiplayer selection.");
+  return flReadInventory(inv.young,stock,version);
 }
 function mpMergeStorage(old,src){
   if(old&&src&&Array.isArray(old.storage)&&Array.isArray(src.storage)){
@@ -14053,6 +14143,7 @@ const MP={
   blocks:new Map(),water:new Map(),flows:new Map(),chests:new Map(),
   knownShips:new Map(),knownHolds:new Map(),knownFish:new Set(),knownWild:new Map(),
   knownDebris:new Set(),shotSerial:0,
+  knownFarm:new Map(),
   fxSerial:0,fxCache:new Map(),sounds:[],sleeping:null,undo:null,selfPose:null,
   renderPeers:null,physicsAt:0,loads:[],physicsWorld:null,bannerAt:0,autoJoin:null,
 
@@ -14060,6 +14151,7 @@ const MP={
     this.blocks.clear();this.water.clear();this.flows.clear();this.chests.clear();
     this.knownShips.clear();this.knownHolds.clear();this.knownFish.clear();this.knownWild.clear();
     this.knownDebris.clear();
+    this.knownFarm.clear();
     this.sounds.length=0;
     this.seq=0;
   },
@@ -14384,7 +14476,8 @@ const MP={
     save.player={...p.p,rider:link(p.p.rider),driver:link(p.p.driver),
       yaw:p.yaw,pitch:p.pitch,climb:null,tgGold:p.tgGold};
     save.character=p.look;
-    save.inventory={counts:p.inventory.counts,selected:p.inventory.selected};
+    save.inventory={counts:p.inventory.counts,selected:p.inventory.selected,
+      young:p.inventory.young};
     save.settings.viewDistance=a.mpSettings.distance;
     save.settings.view=a.shoulder?"shoulder":"first";
     save.multiplayer.guests=[]; // Never put host reservations or their tokens on the wire.
@@ -14394,7 +14487,7 @@ const MP={
     const scratch=Object.assign(Object.create(this),{
       blocks:new Map(),water:new Map(),flows:new Map(),chests:new Map(),
       knownShips:new Map(),knownHolds:new Map(),knownFish:new Set(),knownWild:new Map(),
-      knownDebris:new Set()
+      knownDebris:new Set(),knownFarm:new Map()
     });
     const shared=scratch.captureState(true,true);shared.seq=this.seq;
     l.sync=mpRandom();l.deadline=mpNow()+300000;
@@ -14537,7 +14630,7 @@ const MP={
       if(this.paused||document.hidden||now-this.lastPacketAt>=1500)continue;
       if(cmd.kind==="craft")ui.push({kind:"craft",grid:cmd.grid.slice()});
       else if(cmd.kind==="shop"&&cmd.ref?.ship)ui.push({
-        kind:"shop",ship:mpID(cmd.ref.ship),visit:cmd.ref.visit,item:cmd.item
+        kind:"shop",ship:mpID(cmd.ref.ship),visit:cmd.ref.visit,item:cmd.item,sell:cmd.sell===true
       });
       else if(cmd.kind==="chest")ui.push({
         kind:"chest",ref:mpRef(cmd.ref),slot:cmd.slot,item:cmd.item,n:cmd.n,
@@ -14654,6 +14747,7 @@ const MP={
     const players=this.hostActors().map(a=>mpPackPlayer(a));
     const result={kind:"state",epoch:this.epoch,seq:++this.seq,
       wildlife:sim.wild.network(this.knownWild,full),
+      farming:sim.farm.network(this.knownFarm,full),
       harbor:hbPackMotions(world),
       naval:world.naval.network(full,baseline),
       debris:world.debris.network(this.knownDebris,full,baseline),
@@ -14823,7 +14917,7 @@ const MP={
     }
     const mine=b.players.find(q=>q.id===this.selfId);
     mpAssert(playerIDs.has("host")&&mine,"Missing host or local guest record.");
-    mpValidatePlayer(mine,ids);
+    const flStock=mpValidatePlayer(mine,ids);
     sim.tgGold=tgReadCell(mine.tgGold);sim.tgSpeech=tgReadCell(mine.tgSpeech);
     mpAssert(saveNum(mine.stepLag,0,STEP_VIEW_MAX+EPS)&&
       saveNum(mine.stepLagVelocity,-100,100),"Invalid step-view state.");
@@ -14845,6 +14939,7 @@ const MP={
     if(sim.mpInventoryRevision!==mine.inventory.rev||initial){
       if(keys.has(WP_HELD)&&mine.inventory.selected!==WATER_PUMP_ITEM)wpCancelPlay();
       sim.inv.counts=new Map(mine.inventory.counts);sim.inv.selected=mine.inventory.selected;
+      sim.inv.flYoung=flStock;
       sim.inv.rev++;sim.mpInventoryRevision=mine.inventory.rev;
     }
     if(sim.mpNoticeRevision!==mine.noticeRev){
@@ -14888,7 +14983,9 @@ const MP={
     }
     mpAssert(sim.fish.entities.size<=FISH_TOTAL_MAX,"Too many fish.");
     sim.fish.acc=0;sim.fish.refreshActive();
+    sim.farm.applyNetwork(b.farming,initial);
     sim.wild.applyNetwork(b.wildlife,ids,initial);
+    flReadHerd(sim.wild.entities.values(),sim.farm.remoteNow);
     hbApplyMotions(world,b.harbor,ids,b.clock);
 
     world.naval.applyNetwork(b.naval);
@@ -15214,11 +15311,12 @@ function mpRemoteUI(s){
   for(const cmd of s.mpUi.splice(0)){
     if(cmd.kind==="craft"){
       if(!Array.isArray(cmd.grid)||cmd.grid.length!==4||
-        !cmd.grid.every(n=>saveInt(n,0,blocks.length-1)))continue;
+        !cmd.grid.every(flCraftCell))continue;
       s.uiActions.push({kind:"craft",grid:cmd.grid.slice()});
     }else if(cmd.kind==="shop"&&nsBuyWire(cmd)){
       const ship=s.fleet.ships.find(v=>v.mpId===cmd.ship);
-      if(ship)s.uiActions.push({kind:"shop",ref:{ship,visit:cmd.visit},item:cmd.item});
+      if(ship)s.uiActions.push({kind:"shop",ref:{ship,visit:cmd.visit},
+        item:cmd.item,sell:cmd.sell===true});
       else s.say("That merchant has left.");
     }else if(cmd.kind==="chest"){
       const ref=mpResolveRef(cmd.ref),slots=ref&&s.resolveChest(ref);
@@ -15449,6 +15547,7 @@ function mpMakeGuest(hello,id,saved,onChest){
   if(saved){
     a.inv.counts=new Map(saved.inventory.counts);
     a.inv.selected=saved.inventory.selected;a.inv.rev++;
+    a.inv.flYoung=flReadInventory(saved.inventory.young,a.inv.counts,SAVE_VERSION);
     a.tgGold=tgRestoreGold(world,saved.tgGold);
     const {x,y,z}=saved.p;
     a.yaw=saved.yaw;a.pitch=saved.pitch;gunLimitPitch(a);
@@ -15510,7 +15609,8 @@ decodeGame=function(text){
         (e.resume===null?e.id===legacyID:mpResumeOK(e.resume)&&!tokens.has(e.resume)),
         "Invalid saved guest reservation.");
       used.add(e.id);if(e.resume!==null)tokens.add(e.resume);
-      mpValidatePlayer(e.player,ids,a.version);
+      const flStock=mpValidatePlayer(e.player,ids,a.version);
+      e.player.inventory.young=flPackInventory({flYoung:flStock});
       e.player.tgGold=a.version>=21?tgReadCell(e.player.tgGold):null;
     }
     result.mp={nextShip:m.nextShip,spawn:m.spawn.slice(),guests:mpClone(rows)};
@@ -15632,6 +15732,7 @@ FishSystem.prototype.trySpawn=function(){
 const mpOverlap=Simulation.prototype.playerOverlaps;
 Simulation.prototype.playerOverlaps=function(x,y,z,c=1,s=0){
   if(this.wild?.occupied(x,y,z))return true;
+  if(this.farm?.overlapsBlock(x,y,z,c,s))return true;
   for(const actor of mpActors(this.w,this)){
     if(mpOverlap.call(actor,x,y,z,c,s))return true;
     const bed=actor.rest?.bed;
@@ -18528,7 +18629,7 @@ class NVSea{
     this.lastRegion=null;
 
     this.encounter=null;
-    this.nsCal={day:0,last:null,booked:null,serial:0,prices:null};
+    this.nsCal={day:0,last:null,booked:null,serial:0,prices:null,flPrices:null};
     this.raidDebug={gate:"initial",spawned:0,lastEnd:"none",rejects:Object.create(null)};
   }
 
@@ -19912,6 +20013,8 @@ function coastRegisterChest(w,x,y,z){
   if(!edits)w.edits.set(k,edits=new Map());
   const storage=emptyChest();
   storage[0]={id:B.GOLD,count:t.count};
+  const seeds=flSeedLoot(w,t);
+  if(seeds)storage[1]={id:FL_SEED,count:seeds};
   // This is a storage override, not player placement or a same-ID voxel
   // write. It stays a terrain fixture even after somebody opens it.
   edits.set(i,{base:B.CHEST,id:B.CHEST,placed:false,storage,mpChestRev:0});
@@ -21948,7 +22051,7 @@ class TWDebris{
     chargeSave(budget,this.bodies.size);
     for(const v of this.bodies.values()){
       chargeSave(budget,v.cells.size);
-      for(const q of v.list)if(q.storage)chargeSave(budget,CHEST_SLOTS);
+      for(const q of v.list)if(q.storage)flChargeChest(budget,q.storage);
     }
     return {version:1,nextId:this.nextId,bodies:[...this.bodies.values()].map(twBodyRow)};
   }
@@ -22462,7 +22565,8 @@ function hbToggleDoor(s,hit){
   }
   for(const [a,b,c,n] of cols){
     if(!v&&(b<0||b+n>H||!w.col(a,c)))return s.say("The door's swing area is not fully streamed.");
-    for(let j=b;j<b+n;j++)if(g.id(a,j,c)&&!skip.has(key3(a,j,c)))
+    for(let j=b;j<b+n;j++)if((g.id(a,j,c)&&!skip.has(key3(a,j,c)))||
+      (!v&&w.farm?.coverAt(a,j,c)))
       return s.say("The door's swing is obstructed.");
     const p=[(a+.5)*EDGE,b*EDGE,(c+.5)*EDGE],pos=v?v.world(...p):p;
     if(hbGuard(g,...pos,HALF,n*EDGE,v?.c??1,v?.s??0))return s.say("Another door is swinging there.");
@@ -24573,6 +24677,7 @@ function nsServed(nav,m){
   const c=nav.nsCal;
   if(c.last===null||c.last<m.day){
     c.last=m.day;c.prices=m.prices.slice();
+    c.flPrices=m.flPrices.slice();
   }
 }
 function nsPark(nav,v,m,p,goal,speed){
@@ -24846,7 +24951,8 @@ function nsMerchantTick(nav){
   if(dawn>eta){nav.nsPlanAt=now+clamp((dawn-eta)*.75,.25,3);return;}
   const id=++cal.serial;
   boat.nsMerchant={...plan,visit:id,day:cal.day,state:"in",leg:1,
-    look:nsMerchantLook(nav,id),prices:nsPrices(nav,id)};
+    look:nsMerchantLook(nav,id),prices:nsPrices(nav,id),
+    flPrices:flPrices(w.gen.s,id,cal.day,cal.flPrices)};
   cal.booked=cal.day;
   [boat.x,boat.z]=plan.route[0];
   boat.setYaw(nsBearing(plan.route[0],plan.route[1]));
@@ -24895,11 +25001,13 @@ const NS_PROVISION_PRICES=Object.freeze({[B.HARDTACK]:1,[B.GROG]:2,[B.GRAPES]:2}
 const NS_OFFER_GROUPS=Object.freeze([
   ["Provisions",[B.GRAPES,B.HARDTACK,B.GROG]],
   ...["Pirate Hats","Merchant Hats"].map((label,style)=>[label,
-    Array.from({length:NS_HAT_COLORS},(_,i)=>NS_HAT_BASE+style*NS_HAT_COLORS+i)])
+    Array.from({length:NS_HAT_COLORS},(_,i)=>NS_HAT_BASE+style*NS_HAT_COLORS+i)]),
+  ["Livestock",FL_ADULT]
 ]);
-const nsOfferOK=id=>isProvision(id)||nsHatOK(id);
+const nsOfferOK=id=>isProvision(id)||nsHatOK(id)||FL_ADULT.includes(id);
 const nsOfferPrice=(m,id)=>isProvision(id)?NS_PROVISION_PRICES[id]:
-  nsHatOK(id)?m.prices[id-NS_HAT_BASE]:undefined;
+  nsHatOK(id)?m.prices[id-NS_HAT_BASE]:
+  FL_ADULT.includes(id)?m.flPrices[FL_ADULT.indexOf(id)]:undefined;
 
 function nsShopReach(s,ref){
   const v=ref?.ship,m=v?.nsMerchant;
@@ -24927,15 +25035,23 @@ function nsOpenTrade(s,v){
   // client to report that it closed a dialogue or lost its connection.
   v.nsHailUntil=s.w.clock+8;
 }
-const nsBuyWire=c=>mpShipID(c.ship)&&nsVisitID(c.visit)&&nsOfferOK(c.item);
+const nsBuyWire=c=>mpShipID(c.ship)&&nsVisitID(c.visit)&&
+  (c.sell===true?flSellOK(c.item):(c.sell===undefined||c.sell===false)&&nsOfferOK(c.item));
 function nsBuy(s,cmd){
   if(MP.role==="guest")return;
-  const ref=cmd.ref,item=cmd.item;
+  const ref=cmd.ref,item=cmd.item,sell=cmd.sell===true;
   if(!ref?.ship||s.nsShopRef?.ship!==ref.ship||s.nsShopRef?.visit!==ref.visit||
-     !nsShopReach(s,ref)||!nsOfferOK(item))
-    return s.say("That merchant visit is no longer available.");
-  const m=ref.ship.nsMerchant,price=nsOfferPrice(m,item);
-  if(!saveInt(price,isProvision(item)?1:2,10))return s.say("That offer is unavailable.");
+     !nsShopReach(s,ref)||!(sell?flSellOK(item):nsOfferOK(item)))
+    return s.say("That merchant visit or offer is no longer available.");
+  const m=ref.ship.nsMerchant,price=sell?flSalePrice(m,item):nsOfferPrice(m,item);
+  if(!saveInt(price,sell||isProvision(item)?1:2,10))return s.say("That offer is unavailable.");
+  if(sell){
+    if(!(s.inv.counts.get(item)>0))return s.say("You don't have that item to sell.");
+    if(!exchange(s.inv,[[item,1]],[[B.GOLD,price]]))
+      return s.say("Sale failed. The Gold stack is full.");
+    nsServed(s.naval,m);
+    return s.say(`Sold ${itemName(item)} for ${price} Gold.`);
+  }
   if((s.inv.counts.get(B.GOLD)||0)<price)
     return s.say(`You need ${price} Gold block${price===1?"":"s"}.`);
   if(!exchange(s.inv,[[B.GOLD,price]],[[item,1]]))
@@ -24972,12 +25088,18 @@ function nsRenderShop(force){
     gold=inv.counts.get(B.GOLD)||0,visit=a.ref.ship.nsMerchant;
   $("workTitle").textContent="Merchant Shop";
   $("workInstructions").textContent=
-    "Set provisions on a solid surface or a moored deck. The first hat you carry is worn automatically.";
+    "Set provisions or livestock on a dry solid surface or a moored deck. "+
+    "The first hat you carry is worn automatically. Sell Indigo Cakes and adult livestock below.";
   $("workMain").hidden=$("workHelp").hidden=$("nsInventoryLabel").hidden=workItems.hidden=true;
   $("nsShop").hidden=false;
   $("nsGold").textContent=`Your Gold: ${gold} block${gold===1?"":"s"}`;
   const groups=document.createDocumentFragment();
+  const heading=text=>{
+    const h=document.createElement("h3");
+    h.className="label fl-shop-title";h.textContent=text;groups.append(h);
+  };
   for(const [groupLabel,ids] of NS_OFFER_GROUPS){
+    if(ids===FL_ADULT)heading("Livestock");
     const group=document.createElement("div");
     group.className="ns-offer-group";
     group.setAttribute("role","group");group.setAttribute("aria-label",groupLabel);
@@ -24995,6 +25117,23 @@ function nsRenderShop(force){
     }
     groups.append(group);
   }
+  heading("Sell to the Merchant");
+  const sells=document.createElement("div");
+  sells.className="ns-offer-group";
+  sells.setAttribute("role","group");sells.setAttribute("aria-label","Sell to the Merchant");
+  for(const id of [FL_CAKE,...FL_ADULT]){
+    const price=flSalePrice(visit,id),label=itemName(id),n=inv.counts.get(id)||0;
+    const b=workButton(`Sell ${label} for ${price} Gold. You have ${n}.`,"sell"+id,()=>{
+      if(work!==a)return;
+      if(!sim.submitUi({kind:"shop",ref:a.ref,item:id,sell:true}))
+        $("workMsg").textContent="Wait for the last trade to finish.";
+    });
+    b.disabled=n<=0||!inv.canAdd(B.GOLD,price);
+    const name=document.createElement("span"),cost=document.createElement("small");
+    name.textContent=`Sell ${label} (${n})`;cost.textContent=`+${price} Gold`;
+    b.append(workIcon(id),name,cost);sells.append(b);
+  }
+  groups.append(sells);
   offers.replaceChildren(groups);
   if(focused){
     const b=[...offers.querySelectorAll("[data-work-focus]")]
@@ -25088,15 +25227,17 @@ const nsDockOK=d=>Array.isArray(d)&&d.length===5&&
 function nsPackOffer(v){
   const m=v.nsMerchant;
   return m?{visit:m.visit,day:m.day,state:m.state,look:avCopy(m.look),
-    prices:m.prices.slice(),dock:m.dock.slice()}:null;
+    prices:m.prices.slice(),flPrices:m.flPrices.slice(),dock:m.dock.slice()}:null;
 }
-function nsReadOffer(m){
+function nsReadOffer(m,version=SAVE_VERSION,seed=0){
   if(m===null)return null;
   saveOK(saveObject(m)&&nsVisitID(m.visit)&&nsDayOK(m.day)&&
     ["in","berthed","out"].includes(m.state)&&avValid(m.look)&&
-    nsPricesOK(m.prices)&&nsDockOK(m.dock),"Invalid merchant visit.");
+    nsPricesOK(m.prices)&&nsDockOK(m.dock)&&(version<23||flPricesOK(m.flPrices)),
+    "Invalid merchant visit.");
   return {visit:m.visit,day:m.day,state:m.state,look:avCopy(m.look),
-    prices:m.prices.slice(),dock:m.dock.slice()};
+    prices:m.prices.slice(),dock:m.dock.slice(),
+    flPrices:version>=23?m.flPrices.slice():flPrices(seed,m.visit,m.day)};
 }
 function nsMerchantRecordOK(m,record,cells,hostile){
   return !hostile&&!record.wreck&&record.moored===(m.state==="berthed")&&
@@ -25115,6 +25256,7 @@ function nsSave(s,ids,budget){
   const state=pirate?.nsState??"combat";
   chargeSave(budget,1+Number(!!pirate)+Number(!!pirate?.tgClue)+(v?NS_HAT_COUNT+6:0));
   return {version:1,day,last,booked,serial,prices:prices?.slice()??null,
+    flPrices:s.naval.nsCal.flPrices?.slice()??null,
     raid:pirate?{state,left:state==="surrender"?
       clamp(pirate.nsEnd-s.w.clock,0,NS_SURRENDER):0,tgClue:tgPackClue(pirate.tgClue)}:null,
     merchant:v?{...nsPackOffer(v),ship:ids.get(v),leg:v.nsMerchant.leg,
@@ -25128,7 +25270,8 @@ function nsReadSave(a,ships,naval,budget){
     (q.booked===null||saveInt(q.booked,q.last??0,q.day))&&
     (q.last===null||q.booked!==null)&&
     saveInt(q.serial,0,Number.MAX_SAFE_INTEGER-1)&&
-    (q.last===null?q.prices===null:nsPricesOK(q.prices)),
+    (q.last===null?q.prices===null:nsPricesOK(q.prices))&&
+    (a.version<23||q.flPrices===null||q.last!==null&&flPricesOK(q.flPrices)),
     "Invalid merchant calendar.");
   const raid=q.raid;
   saveOK(naval?.pirate?saveObject(raid)&&nsRaidOK(raid.state)&&
@@ -25136,7 +25279,7 @@ function nsReadSave(a,ships,naval,budget){
     raid===null,"Invalid pirate encounter outcome.");
   const tgClue=raid&&a.version>=21?tgReadClue(raid.tgClue):null;
   saveOK(!tgClue||raid.state==="surrender","A Gold clue needs an active surrender.");
-  const m=nsReadOffer(q.merchant);
+  const m=nsReadOffer(q.merchant,a.version,seedNumber(a.world.seed));
   chargeSave(budget,1+Number(!!raid)+Number(!!tgClue)+(m?NS_HAT_COUNT+6:0));
   if(m){
     const src=q.merchant;
@@ -25153,12 +25296,13 @@ function nsReadSave(a,ships,naval,budget){
     Object.assign(m,{ship:src.ship,leg:src.leg,route:src.route.map(p=>p.slice())});
   }
   return {day:q.day,last:q.last,booked:q.booked,serial:q.serial,
-    prices:q.prices?.slice()??null,merchant:m,raid:raid?{...raid,tgClue}:null};
+    prices:q.prices?.slice()??null,flPrices:a.version>=23?q.flPrices?.slice()??null:null,
+    merchant:m,raid:raid?{...raid,tgClue}:null};
 }
 function nsRestore(s,data){
   if(!data)return;
   const {day,last,booked,serial,prices}=data;
-  s.naval.nsCal={day,last,booked,serial,prices};
+  s.naval.nsCal={day,last,booked,serial,prices,flPrices:data.flPrices??null};
   if(data.raid&&s.naval.encounter?.nvPirate){
     const a=s.naval.encounter.nvPirate;
     a.nsState=data.raid.state;
@@ -25730,6 +25874,893 @@ function tgRollClue(nav,v,boarder,roll){
   if(!origin.every(n=>saveNum(n,-SAVE_COORD,SAVE_COORD))||!(roll()<.5))return;
   v.nvPirate.tgClue={to:tgOwner(boarder),origin,cell:null};
   tgStepClue(nav,v);
+}
+
+// Indigo and livestock. Simulation owns all mutations; drawing is read-only.
+const FL_WATER_RADIUS=5,FL_WATER_HEIGHT=1,FL_WATER_MIN=4,FL_HEADROOM=3,
+  FL_GROW=5,FL_MATURE=3,FL_BREED=3,FL_MATE_RANGE=3,FL_BIRTH_CHANCE=.70,
+  FL_SEED_CHANCE=.50,FL_ROAM=1.35,FL_PLOT_MAX=2048,FL_HERD_MAX=128,
+  FL_YOUNG_MAX=256,FL_CHECK=.25,FL_TOL=1e-9;
+const FL_STAGE_BOX=[[.095,.065],[.115,.21],[.155,.39],[.195,.61],[.232,.88],[.247,1.18]];
+const FL_STAGE_NAME=["Planted seed","Sprout","Seedling","Branching plant","Flowering shrub","Mature shrub"];
+
+function flNow(s){
+  return s.farm?.remoteNow??(s.naval.nsCal.day+s.phase);
+}
+function flAge(e,now){
+  return clamp(FL_MATURE-(e.flAdultAt-now),0,FL_MATURE);
+}
+function flAnimalItem(e,now){
+  return (flAge(e,now)>=FL_MATURE?FL_ADULT:FL_YOUNG)[e.k-FL_FIRST];
+}
+function flHeld(id){
+  if(id===FL_SEED)return " · Right click the top of Loam to sow";
+  if(id===FL_LEAF)return " · Four bundles make one Indigo Cake";
+  if(id===FL_CAKE)return " · Sells for 1 Gold";
+  return " · Right click dry ground or a moored deck";
+}
+function flSeedLoot(w,t){
+  const salt=w.gen.s^0x301e56aa;
+  return rnd(t.x,t.y,t.z,salt)<FL_SEED_CHANCE?
+    1+hash(t.x,t.y,t.z,salt^0x42a6bd13)%3:0;
+}
+function flPricesOK(a){
+  return Array.isArray(a)&&a.length===FL_ADULT.length&&a.every(n=>saveInt(n,2,10));
+}
+function flPrices(seed,visit,day,old=null){
+  return FL_ADULT.map((_,i)=>{
+    const p=2+hash(i+1,visit,day,seed^0x12af8d51)%(old?8:9);
+    return old&&p>=old[i]?p+1:p;
+  });
+}
+const flSellOK=id=>id===FL_CAKE||FL_ADULT.includes(id);
+const flSalePrice=(m,id)=>id===FL_CAKE?1:
+  FL_ADULT.includes(id)?m.flPrices[FL_ADULT.indexOf(id)]-1:undefined;
+
+// Only juvenile stacks have an age ledger. FIFO means a split stack, a
+// one-unit chest transfer and a release all choose the same next animal.
+function flSetAges(inv,id,ages){
+  const m=inv.flYoung??=new Map();
+  if(ages.length)m.set(id,ages);else m.delete(id);
+}
+function flPackInventory(inv){
+  return Array.from(inv.flYoung||[],([id,ages])=>[id,ages.slice()]);
+}
+function flReadAges(ages,n,budget=null){
+  saveOK(saveInt(n,1,FL_YOUNG_MAX)&&Array.isArray(ages)&&ages.length===n&&
+    ages.every(t=>saveNum(t,0,FL_MATURE)&&t<FL_MATURE),
+    "Invalid juvenile stack or growth ages.");
+  if(budget)chargeSave(budget,n);
+  return ages.slice();
+}
+function flReadInventory(rows,counts,version,budget=null){
+  const out=new Map();
+  if(version<23)return out;
+  saveOK(Array.isArray(rows)&&rows.length<=FL_YOUNG.length,"Missing or invalid juvenile inventory.");
+  for(const row of rows){
+    saveOK(Array.isArray(row)&&row.length===2&&flYoung(row[0])&&!out.has(row[0]),
+      "Duplicate or invalid juvenile inventory item.");
+    out.set(row[0],flReadAges(row[1],counts.get(row[0]),budget));
+  }
+  for(const id of FL_YOUNG)
+    saveOK((counts.get(id)||0)===(out.get(id)?.length??0),"Juvenile inventory does not match its ages.");
+  return out;
+}
+function flCopyStack(q){
+  return q?{id:q.id,count:q.count,...(q.ages?{ages:q.ages.slice()}:{})}:null;
+}
+function flChargeChest(budget,slots){
+  chargeSave(budget,CHEST_SLOTS+slots.reduce((n,q)=>n+(q?.ages?.length??0),0));
+}
+function flYoungTransfer(inv,old,id,n,take){
+  const held=inv.flYoung?.get(id)||[],stored=old?.ages||[];
+  if(held.length!==(inv.counts.get(id)||0)||stored.length!==(old?.count??0))return null;
+  const from=take?stored:held,to=take?held:stored;
+  if(n>from.length||to.length+n>FL_YOUNG_MAX)return null;
+  const left=from.slice(n),right=to.concat(from.slice(0,n));
+  return take?{held:right,stored:left}:{held:left,stored:right};
+}
+
+const FL_PAINT={
+  crop:["#4e6b37","#638d43","#829d58","#bb689b","#e19cb8","#77604a","#4a684a"],
+  chicken:["#eee0c4","#b18c66","#c34b43","#e09b38","#332824","#fff0d5"],
+  chick:["#f5d448","#edb82e","#ffe887","#dd8929","#302723","#fff3a8"],
+  goat:["#e4dccc","#b9a994","#957c64","#564b43","#2e2926","#fbefd9"],
+  pig:["#d8928f","#bc716f","#eeaaa6","#8b5959","#32242a","#ffd0c3"]
+};
+const FL_COLORS=new Map();
+function flColors(key){
+  if(!FL_COLORS.has(key)){
+    const p=new Float32Array(AV_COLORS*3);
+    FL_PAINT[key].forEach((hex,i)=>p.set(avRGB(hex),3*i));
+    FL_COLORS.set(key,p);
+  }
+  return FL_COLORS.get(key);
+}
+const FL_ART={
+  seed:["........","...5....","..555...","..55.5..","...555..","...55...","........","........"],
+  leaf:["...2....","..222.1.",".221.11.",".112111.","..1111..","..555...","...5....","........"],
+  cake:["........","..3333..",".344443.",".334433.",".333333.",".555555.","..5555..","........"],
+  chicken:["....22..","...000..","...0403.",".000003.",".00100..","..000...","..3.3...","........"],
+  chick:["........","...222..","..22043.","..22033.",".20000..","..000...","..3.3...","........"],
+  goat:[".2..2...","..22....","..0504..",".001003.",".00000..",".0303...","..3.3...","........"],
+  pig:["........","..1..1..",".00204..",".000222.",".010243.","..0002..","..3.3...","........"]
+};
+const FL_ART_SPECIES=["chicken","goat","pig"];
+function flPixel(id,x,y){
+  const a=FL_ADULT.indexOf(id),j=FL_YOUNG.indexOf(id);
+  const key=id===FL_SEED?"seed":id===FL_LEAF?"leaf":id===FL_CAKE?"cake":
+    j===0?"chick":FL_ART_SPECIES[a<0?j:a];
+  const k=FL_ART[key]?.[y]?.[x];
+  if(k===undefined||k===".")return null;
+  const ink=key==="cake"?["#17162c","#22234d","#303968","#414b89","#7386be","#2b345e"]:
+    FL_PAINT[FL_PAINT[key]?key:"crop"];
+  return avRGB(ink[+k]).map(n=>Math.round(n*255));
+}
+
+function flPlantMesh(stage,loft,oval){
+  const [r,h]=FL_STAGE_BOX[stage];
+  if(stage===0){
+    oval(0,5,0,.023,0,.048,.022,.033,4,8);
+    oval(0,5,.041,.014,-.021,.023,.013,.018,4,7);
+    return;
+  }
+  loft(0,0,[[0,.014,.014],[h*.48,.012,.012],[h*.91,.005,.006,.013]],7);
+  const branches=[0,2,4,5,6,7][stage];
+  for(let i=0;i<branches;i++){
+    const a=i*2.39996323,c=Math.cos(a),s=Math.sin(a);
+    const y=h*(.20+.51*i/Math.max(1,branches-1)),rise=h*.15;
+    const len=r*(i===branches-1?.69:.79);
+    loft(0,0,[[y,.008,.009],[y+rise*.55,.007,.006,c*len*.56,s*len*.56],
+      [y+rise,.003,.004,c*len,s*len]],6);
+    // Paired oval leaflets and a terminal leaflet on each compound leaf.
+    for(const f of [.40,.69])for(const side of [-1,1]){
+      oval(0,i%3===0?2:1,f*c*len-side*s*r*.16,y+rise*f,
+        f*s*len+side*c*r*.16,r*.19,h*.022,r*.155,4,7);
+    }
+    oval(0,2,c*len,y+rise,s*len,r*.15,h*.023,r*.14,4,7);
+    if(stage>=4&&i>=2&&i%2===0){
+      const x=c*len*.78,z=s*len*.78,base=y+rise*.78;
+      loft(0,0,[[base,.004,.004,x,z],[base+h*.13,.003,.003,x,z]],6);
+      for(let j=1;j<=4;j++)
+        oval(0,3+(j&1),x+.013*Math.cos(j*2.4),base+h*(.025+j*.024),
+          z+.013*Math.sin(j*2.4),.016,.021,.014,4,7);
+    }
+    if(stage===5&&i%2===1)
+      oval(0,6,c*len*.82,y+rise*.70,s*len*.82,.014,.045,.012,4,7);
+  }
+}
+function flAnimalMesh(k,chick,loft,oval,box){
+  if(k===0){
+    oval(0,0,0,.259,.006,.148,.143,.213,7,12);
+    oval(0,5,0,.227,-.091,.112,.099,.116,6,10);
+    oval(1,0,0,chick?.407:.422,-.151,chick?.119:.090,.105,.099,7,12);
+    oval(1,3,0,.394,-.246,.045,.026,.061,5,8);
+    if(!chick){
+      for(let j=0;j<3;j++)oval(1,2,0,.527+j*.008,-.197+j*.037,.025,.047-j*.005,.027,5,8);
+      oval(1,2,0,.349,-.203,.028,.033,.026,5,8);
+    }
+    for(const q of [-1,1]){
+      oval(1,4,q*(chick?.080:.071),.440,-.211,.021,.021,.017,4,8);
+      oval(0,chick?2:1,q*.119,.261,.047,.043,.081,.121,6,9);
+      oval(0,chick?0:1,q*.044,.330,.208,.040,.079,.106,5,9);
+      const leg=q<0?2:3;
+      box(leg,3,q*.063,.074,-.011,.025,.140,.026);
+      box(leg,3,q*.063,.013,-.041,.048,.023,.083);
+    }
+    return;
+  }
+  const goat=k===1,h=goat?.481:.345;
+  oval(0,0,0,h,.016,goat?.190:.219,goat?.206:.208,.384,8,14);
+  oval(0,1,0,h-.081,.027,.166,.137,.296,6,10);
+  if(goat){
+    oval(0,0,0,.571,-.202,.139,.209,.138,7,10);
+    oval(1,0,0,.724,-.298,.129,.130,.146,7,12);
+    oval(1,2,0,.658,-.407,.085,.066,.085,6,10);
+    oval(1,3,0,.594,-.382,.039,.084,.035,5,8);
+    oval(0,2,0,.621,.371,.044,.076,.083,5,8);
+    for(const q of [-1,1]){
+      oval(1,1,q*.130,.753,-.266,.080,.036,.037,5,8);
+      loft(1,2,[[.801,.034,.027,q*.068,-.288],[.884,.025,.025,q*.078,-.242],
+        [.970,.011,.014,q*.090,-.211],[.994,.003,.005,q*.100,-.204]],8);
+      oval(1,4,q*.103,.752,-.385,.018,.015,.025,4,8);
+    }
+  }else{
+    oval(1,0,0,.375,-.293,.169,.137,.151,7,12);
+    oval(1,2,0,.331,-.438,.111,.072,.066,6,10);
+    for(const q of [-1,1]){
+      loft(1,1,[[.432,.057,.033,q*.102,-.297],[.515,.041,.025,q*.125,-.285],
+        [.581,.011,.011,q*.146,-.301]],7);
+      oval(1,4,q*.105,.415,-.387,.018,.018,.022,4,8);
+      oval(1,3,q*.044,.338,-.494,.019,.016,.009,4,8);
+    }
+    for(let j=0;j<8;j++){
+      const a=j*.68;
+      oval(0,1,Math.sin(a)*.058,.413+(1-Math.cos(a))*.040,
+        .386+j*.013,.022,.021,.026,4,7);
+    }
+  }
+  for(const q of [-1,1])for(let row=0;row<2;row++){
+    const i=2+(q>0?1:0)+2*row,x=q*(goat?.104:.132),z=row?.221:-.213;
+    loft(i,0,[[.030,.044,.052,x,z],[goat?.198:.128,.048,.054,x,z],
+      [goat?.392:.292,.066,.075,x,z]],8);
+    box(i,3,x,.027,z-.010,.092,.052,.109);
+  }
+}
+function flMesh(key,loft,oval,box){
+  if(key.startsWith("crop"))flPlantMesh(+key.slice(4),loft,oval);
+  else flAnimalMesh(key==="chick"?0:+key,key==="chick",loft,oval,box);
+}
+function flAnimalPacket(r,s,e,p,ox,oz){
+  const k=e.k-FL_FIRST,age=flAge(e,flNow(s)),young=age<FL_MATURE;
+  const chick=k===0&&young,key=chick?"chick":String(k);
+  const scale=lerp(.52,1,age/FL_MATURE),t=s.w.clock+e.phase;
+  const root=avMatrix(p.x-ox,p.y,p.z-oz,p.yaw+Math.PI*.5);
+  for(let j=0;j<12;j++)root[j]*=scale;
+  const bones=new Float32Array(AV_BONES*16);
+  for(let i=0;i<AV_BONES;i++)bones.set(root,i*16);
+  const joint=(i,x,y,z,pitch,yaw=0)=>{
+    const m=avPivot(avMatrix(x,y,z,yaw,pitch),x,y,z);
+    mul(bones.subarray(i*16,i*16+16),root,m);
+  };
+  const nod=k===0?.31*Math.pow(.5+.5*Math.sin(t*1.6),14):.075*Math.sin(t*1.75);
+  joint(1,0,k===0?.337:k===1?.653:.357,k===0?-.1:-.25,nod,.11*Math.sin(t));
+  const gait=e.mode==="walk"?.33*Math.sin(t*5.1):0;
+  for(let i=0;i<(k===0?2:4);i++){
+    const rear=i>=2,q=i&1?1:-1;
+    joint(2+i,q*(k===0?.063:k===1?.104:.132),
+      k===0?.155:k===1?.33:.25,k===0?-.011:rear?.221:-.213,q*(rear?-1:1)*gait);
+  }
+  const a={id:"wild:"+e.id,mesh:r.avatarDraw.mesh("fl:"+key),bones,
+    colors:flColors(chick?"chick":FL_ART_SPECIES[k])};
+  a.bounds=avWorldBounds(a);
+  return a;
+}
+function flAnimalPick(cam,s,e,p,limit){
+  const k=e.k-FL_FIRST,q=FL_SPEC[k],age=flAge(e,flNow(s));
+  const scale=lerp(.52,1,age/FL_MATURE),chick=k===0&&age<FL_MATURE;
+  return wcTestBox(cam,p,(chick?.58:q.length)*scale,(chick?.55:q.h)*scale,
+    q.width*scale,-.005,limit);
+}
+
+// The water test uses eighths of an actual terrain voxel, not a generator
+// prediction or World.source(), which only identifies replenishing cells.
+const FL_WATER_OFFSETS=[];
+for(let dz=-Math.ceil(FL_WATER_RADIUS/EDGE);dz<=FL_WATER_RADIUS/EDGE;dz++)
+  for(let dx=-Math.ceil(FL_WATER_RADIUS/EDGE);dx<=FL_WATER_RADIUS/EDGE;dx++)
+    if((dx*dx+dz*dz)*EDGE*EDGE<=FL_WATER_RADIUS**2)FL_WATER_OFFSETS.push([dx,dz]);
+FL_WATER_OFFSETS.sort((a,b)=>(a[0]**2+a[1]**2)-(b[0]**2+b[1]**2));
+
+const flPlotCell=a=>tgCellOK(a)&&a[1]+FL_HEADROOM<H;
+const flCropAge=(p,now)=>clamp(p.age+(p.src?Math.max(0,now-p.since):0),0,FL_GROW);
+const flStage=(p,now)=>p.stage??Math.min(FL_GROW,Math.floor(flCropAge(p,now)+FL_TOL));
+const flPairKey=(a,b)=>a+":"+b;
+function flSourceFits(p,x,y,z,n){
+  return n>=FL_WATER_MIN&&((x-p.x)**2+(z-p.z)**2)*EDGE*EDGE<=FL_WATER_RADIUS**2&&
+    Math.abs((y+n/8-(p.y+1))*EDGE)<=FL_WATER_HEIGHT+FL_TOL;
+}
+
+class FLFarm{
+  constructor(s){
+    this.s=s;this.w=s.w;
+    this.plots=new Map();this.columns=new Map();this.witnesses=new Map();
+    this.pairs=new Map();this.next=1;this.cursor=0;this.acc=0;this.pairAt=null;
+    this.remoteNow=null;
+  }
+  index(map,key,p,add){
+    let row=map.get(key);
+    if(add){if(!row)map.set(key,row=new Set());row.add(p);}
+    else if(row){row.delete(p);if(!row.size)map.delete(key);}
+  }
+  insert(p){
+    this.plots.set(key3(p.x,p.y,p.z),p);
+    this.index(this.columns,key2(section(p.x),section(p.z)),p,true);
+  }
+  stop(p,now){
+    if(!p.src)return;
+    p.age=flCropAge(p,now);
+    this.index(this.witnesses,key3(...p.src),p,false);
+    p.src=null;p.since=now;
+  }
+  irrigate(p,src,now){
+    this.stop(p,now);
+    p.src=src.slice();p.since=now;
+    this.index(this.witnesses,key3(...src),p,true);
+  }
+  remove(p){
+    this.stop(p,flNow(this.s));
+    this.plots.delete(key3(p.x,p.y,p.z));
+    this.index(this.columns,key2(section(p.x),section(p.z)),p,false);
+  }
+  coverAt(x,y,z){
+    for(let j=1;j<=FL_HEADROOM;j++)
+      if(this.plots.has(key3(x,y-j,z)))return true;
+    return false;
+  }
+  overlapsBlock(x,y,z,c,s){
+    if(!this.plots.size)return false;
+    const r=HALF*(Math.abs(c)+Math.abs(s));
+    for(let j=voxel(y+EPS);j<=voxel(y+EDGE-EPS);j++)
+      for(let b=voxel(z-r+EPS);b<=voxel(z+r-EPS);b++)
+        for(let a=voxel(x-r+EPS);a<=voxel(x+r-EPS);a++)
+          if(this.coverAt(a,j,b)&&squares((a+.5)*EDGE-x,(b+.5)*EDGE-z,HALF,HALF,c,s))
+            return true;
+    return false;
+  }
+  blockChanged(x,y,z,id){
+    if(!this.plots.size||this.remoteNow!==null)return;
+    const p=this.plots.get(key3(x,y,z));
+    if(p&&id!==B.DIRT)this.remove(p);
+    if(id!==B.AIR)for(let j=1;j<=FL_HEADROOM;j++){
+      const q=this.plots.get(key3(x,y-j,z));
+      if(q)this.stop(q,flNow(this.s));
+    }
+  }
+  wetChanged(x,y,z,n){
+    if(!this.plots.size||this.remoteNow!==null)return;
+    const now=flNow(this.s);
+    const base=n&&this.plots.get(key3(x,y-1,z));
+    if(base)this.stop(base,now);
+    const set=this.witnesses.get(key3(x,y,z));
+    if(set)for(const p of set)
+      if(!flSourceFits(p,x,y,z,n))this.stop(p,now);
+  }
+  clear(p){
+    const w=this.w,{x,y,z}=p;
+    if(w.wet(x,y+1,z))return false;
+    for(let j=1;j<=FL_HEADROOM;j++)if(w.id(x,y+j,z)!==B.AIR)return false;
+    return true;
+  }
+  findWater(p){
+    const w=this.w,d=Math.ceil(FL_WATER_HEIGHT/EDGE)+1;
+    const low=Math.max(0,p.y+1-d),high=Math.min(H-1,p.y+1+d);
+    for(const [dx,dz] of FL_WATER_OFFSETS){
+      const x=p.x+dx,z=p.z+dz,c=w.col(x,z);
+      if(!c||Math.abs((x+.5)*EDGE)>SAVE_COORD||Math.abs((z+.5)*EDGE)>SAVE_COORD)continue;
+      for(let y=low;y<=high;y++){
+        const i=pack(x,y,z),n=get(c.w,i);
+        if(flSourceFits(p,x,y,z,n)&&!cubeBody(get(c.b,i)))return [x,y,z];
+      }
+    }
+    return null;
+  }
+  recheck(p,now){
+    const w=this.w;
+    if(!w.col(p.x,p.z))return;
+    if(w.id(p.x,p.y,p.z)!==B.DIRT){this.remove(p);return;}
+    if(!this.clear(p)){this.stop(p,now);return;}
+    if(flCropAge(p,now)>=FL_GROW-FL_TOL){
+      this.stop(p,now);p.age=FL_GROW;return;
+    }
+    if(p.src){
+      const [x,y,z]=p.src;
+      // A previously verified witness remains valid while streamed out.
+      // World.setWet invalidates that exact witness even on a cold edit.
+      if(!w.col(x,z)||flSourceFits(p,x,y,z,w.wet(x,y,z)))return;
+      this.stop(p,now);
+    }
+    const src=this.findWater(p);
+    if(src)this.irrigate(p,src,now);
+  }
+  plant(s,h){
+    if(MP.role==="guest"||!(s.inv.counts.get(FL_SEED)>0))return;
+    if(!h||h.ship||h.ny!==1||h.id!==B.DIRT)
+      return s.say("Sow Indigo Seeds on the top of a Loam block.");
+    const {x,y,z}=h,w=this.w,key=key3(x,y,z);
+    if(!flPlotCell([x,y,z])||!w.col(x,z)||w.id(x,y,z)!==B.DIRT||
+       nvLockedCell(w,x,y,z)||nvLockedCell(w,x,y+1,z))
+      return s.say("This Loam is not available for planting.");
+    if(this.plots.has(key))return s.say("There is already an indigo plant here.");
+    if(this.plots.size>=FL_PLOT_MAX||this.next>=Number.MAX_SAFE_INTEGER-1)
+      return s.say("The world’s indigo plot limit has been reached.");
+    const now=flNow(s),p={x,y,z,serial:this.next,age:0,src:null,since:now};
+    const [wx,wy,wz]=[(x+.5)*EDGE,(y+1)*EDGE,(z+.5)*EDGE];
+    if(!this.clear(p)||hbGuard(w,wx,wy,wz,HALF,FL_HEADROOM*EDGE)||
+       s.fleet.overlap(wx,wy,wz,HALF,FL_HEADROOM*EDGE)||s.playerOverlaps(wx,wy,wz))
+      return s.say("Indigo needs dry, clear room above the Loam.");
+    if(!s.inv.take(FL_SEED))return;
+    this.next++;this.insert(p);this.recheck(p,now);
+    s.say(p.src?"Indigo planted · irrigated.":"Indigo planted · no nearby water. Left-click to recover the seed.");
+  }
+  harvest(s,p){
+    if(MP.role==="guest"||this.plots.get(key3(p.x,p.y,p.z))!==p)return;
+    if(flStage(p,flNow(s))<FL_GROW){
+      if(!s.inv.add(FL_SEED))return s.say("The Indigo Seeds stack is full.");
+      this.remove(p);return s.say("Recovered 1 Indigo Seed.");
+    }
+    const salt=this.w.gen.s^hash(p.serial,p.y,87,0x17bf045c);
+    const seeds=1+(hash(p.x,p.y,p.z,salt)&1);
+    const leaves=2+hash(p.x,p.y,p.z,salt^0x2369aa12)%3;
+    if(!exchange(s.inv,[],[[FL_SEED,seeds],[FL_LEAF,leaves]]))
+      return s.say("Make room for both the Indigo Seeds and the Leaf Bundles.");
+    this.remove(p);
+    s.say(`Harvested ${seeds} Indigo Seed${seeds===1?"":"s"} and ${leaves} Indigo Leaf Bundles.`);
+  }
+  *near(x,z,range){
+    if(!this.columns.size)return;
+    for(let b=Math.floor((z-range)/SUB);b<=Math.floor((z+range)/SUB);b++)
+      for(let a=Math.floor((x-range)/SUB);a<=Math.floor((x+range)/SUB);a++){
+        const row=this.columns.get(key2(a,b));
+        if(row)for(const p of row)yield p;
+      }
+  }
+  trace(cam,limit){
+    let best=null;
+    const now=flNow(this.s);
+    for(const p of this.near(cam.x,cam.z,limit+EDGE)){
+      if(this.w.id(p.x,p.y,p.z)!==B.DIRT)continue;
+      const [r,h]=FL_STAGE_BOX[flStage(p,now)],x=(p.x+.5)*EDGE,y=(p.y+1)*EDGE,z=(p.z+.5)*EDGE;
+      const q=boxRay([cam.x,cam.y,cam.z],cam.f,[x-r,y,z-r],[x+r,y+h,z+r]);
+      if(!q)continue;
+      const t=q.near>=.02?q.near:q.far;
+      if(t<.02||t>=limit-.001)continue;
+      limit=t;
+      best={kind:"crop",crop:p,id:FL_SEED,x:p.x,y:p.y+1,z:p.z,t,
+        wcBox:{p:[x-r,y,z-r],c:1,s:0,size:[2*r,h,2*r]}};
+    }
+    return best;
+  }
+  label(p){
+    const k=flStage(p,flNow(this.s));
+    return `Indigo · ${FL_STAGE_NAME[k]}`+(k===FL_GROW?" · Left click to harvest":
+      (p.wet??!!p.src)?" · Irrigated · Left click to recover seed":
+        " · Growth paused · Left click to recover seed");
+  }
+  unpair(id){
+    for(const [key,p] of this.pairs)if(p.a===id||p.b===id)this.pairs.delete(key);
+  }
+  tick(dt){
+    this.acc+=dt;
+    if(this.acc+EPS<FL_CHECK)return;
+    this.acc=Math.max(0,this.acc-FL_CHECK);
+    const now=flNow(this.s);
+    if(this.plots.size){
+      const rows=[...this.plots.values()];
+      for(let j=0;j<Math.min(16,rows.length);j++)this.recheck(rows[this.cursor++%rows.length],now);
+    }
+    this.breed(now);
+  }
+  breed(now,roll=null){
+    const W=this.s.wild,entities=W.entities,prior=this.pairAt;
+    const elapsed=prior===null?0:Math.max(0,now-prior);
+    this.pairAt=now;
+    const ready=new Map(),used=new Set();
+    for(const e of entities.values())if(flAnimal(e.k)&&flAge(e,now)>=FL_MATURE)
+      ready.set(e.id,flAdultSite(W,e));
+
+    for(const [key,p] of this.pairs){
+      const a=entities.get(p.a),b=entities.get(p.b);
+      const status=flPairSite(W,a,b,ready);
+      if(status<0){this.pairs.delete(key);continue;}
+      used.add(p.a);used.add(p.b);
+      if(status===0){p.verified=false;continue;}
+      if(!p.ready){
+        if(p.verified)p.days=Math.min(FL_BREED,p.days+elapsed);
+        if(p.days+FL_TOL>=FL_BREED){
+          p.cycle=(p.cycle+1)>>>0;
+          const sample=roll?roll():rnd(p.a,p.b,p.cycle,this.w.gen.s^0x3e84d352);
+          p.ready=sample<FL_BIRTH_CHANCE;p.days=p.ready?FL_BREED:0;
+        }
+      }
+      p.verified=true;
+      // A successful roll waits for room, not another roll each tick.
+      if(p.ready&&flBirth(W,a,b,now)){p.ready=false;p.days=0;}
+    }
+
+    const adults=[...ready].filter(([,status])=>status===1).map(([id])=>entities.get(id))
+      .sort((a,b)=>a.id-b.id);
+    for(let i=0;i<adults.length;i++){
+      const a=adults[i];if(used.has(a.id))continue;
+      for(let j=i+1;j<adults.length;j++){
+        const b=adults[j];if(used.has(b.id)||flPairSite(W,a,b,ready)!==1)continue;
+        this.pairs.set(flPairKey(a.id,b.id),{a:a.id,b:b.id,days:0,cycle:0,ready:false,verified:true});
+        used.add(a.id);used.add(b.id);break;
+      }
+    }
+  }
+  snapshot(budget){
+    const now=flNow(this.s);
+    const plots=Array.from(this.plots.values(),p=>
+      [p.x,p.y,p.z,p.serial,flCropAge(p,now),p.src?.slice()??null]);
+    const pairs=Array.from(this.pairs.values(),p=>[p.a,p.b,p.days,p.cycle,p.ready]);
+    chargeSave(budget,plots.length+pairs.length);
+    return {version:1,next:this.next,plots,pairs};
+  }
+  restore(data){
+    if(!data)return;
+    const now=flNow(this.s);
+    this.next=data.next;this.pairAt=now;
+    for(const [x,y,z,serial,age,src] of data.plots){
+      const p={x,y,z,serial,age,src:null,since:now};
+      this.insert(p);
+      if(src)this.irrigate(p,src,now);
+      // Reverify loaded sites; leave cold sites alone until streamed.
+      // Do not rescan for *new* water at every dry plot during hydration.
+      if(this.w.col(x,z)){
+        if(this.w.id(x,y,z)!==B.DIRT)this.remove(p);
+        else if(!this.clear(p)||src&&this.w.col(src[0],src[2])&&
+          !flSourceFits(p,...src,this.w.wet(...src)))this.stop(p,now);
+      }
+    }
+    for(const [a,b,days,cycle,ready] of data.pairs)
+      this.pairs.set(flPairKey(a,b),{a,b,days,cycle,ready,verified:false});
+  }
+  network(known,full){
+    const now=flNow(this.s),changed=[],removed=[];
+    for(const [key,cell] of known)if(!this.plots.has(key)){
+      removed.push(cell.slice(0,3));known.delete(key);
+    }
+    for(const [key,p] of this.plots){
+      const stage=flStage(p,now),wet=!!p.src&&stage<FL_GROW,old=known.get(key);
+      if(full||!old||old[3]!==stage||old[4]!==wet){
+        const row=[p.x,p.y,p.z,stage,wet];
+        changed.push(row);known.set(key,row);
+      }
+    }
+    return {now,changed,removed};
+  }
+  applyNetwork(q,initial){
+    saveOK(saveObject(q)&&saveNum(q.now,0,Number.MAX_SAFE_INTEGER)&&
+      Array.isArray(q.changed)&&q.changed.length<=FL_PLOT_MAX&&
+      Array.isArray(q.removed)&&q.removed.length<=FL_PLOT_MAX,
+      "Invalid indigo replication packet.");
+    if(initial){
+      this.plots.clear();this.columns.clear();this.witnesses.clear();
+    }
+    this.remoteNow=q.now;
+    const seen=new Set();
+    for(const cell of q.removed){
+      saveOK(flPlotCell(cell),"Invalid removed indigo plot.");
+      const key=key3(...cell);
+      saveOK(!seen.has(key),"Duplicate indigo removal.");seen.add(key);
+      const p=this.plots.get(key);if(p)this.remove(p);
+    }
+    for(const row of q.changed){
+      saveOK(Array.isArray(row)&&row.length===5&&flPlotCell(row.slice(0,3))&&
+        saveInt(row[3],0,FL_GROW)&&saveBool(row[4]),"Invalid replicated indigo plot.");
+      const [x,y,z,stage,wet]=row,key=key3(x,y,z);
+      saveOK(!seen.has(key),"Duplicate indigo update.");seen.add(key);
+      const before=this.plots.get(key);
+      if(before)Object.assign(before,{stage,wet});
+      else this.insert({x,y,z,stage,wet,src:null,age:0,since:q.now});
+    }
+    saveOK(this.plots.size<=FL_PLOT_MAX,"Too many indigo plots.");
+  }
+}
+
+function flReadHerd(entities,now){
+  let n=0;
+  for(const e of entities)if(flAnimal(e.k)){
+    n++;
+    saveOK(saveNum(e.flAdultAt,0,Math.min(Number.MAX_SAFE_INTEGER,now+FL_MATURE+EPS)),
+      "Invalid livestock maturity deadline.");
+  }
+  saveOK(n<=FL_HERD_MAX,"Too many placed livestock.");
+}
+function flReadFarm(a,budget,wild,commerce){
+  if(a.version<23)return null;
+  const f=a.farming,now=(commerce?.day??0)+a.timing.phase;
+  saveOK(saveObject(f)&&f.version===1&&saveInt(f.next,1,Number.MAX_SAFE_INTEGER-1)&&
+    Array.isArray(f.plots)&&f.plots.length<=FL_PLOT_MAX&&
+    Array.isArray(f.pairs)&&f.pairs.length<=FL_HERD_MAX/2,"Invalid farming state.");
+  flReadHerd(wild.entities,now);
+  chargeSave(budget,f.plots.length+f.pairs.length);
+  const plots=new Set(),serials=new Set();
+  for(const row of f.plots){
+    saveOK(Array.isArray(row)&&row.length===6&&flPlotCell(row.slice(0,3))&&
+      saveInt(row[3],1,f.next-1)&&saveNum(row[4],0,FL_GROW),"Invalid saved indigo plot.");
+    const [x,y,z,serial,,src]=row,key=key3(x,y,z);
+    saveOK(!plots.has(key)&&!serials.has(serial)&&
+      (src===null||tgCellOK(src)&&
+        [4,5,6,7,8].some(n=>flSourceFits({x,y,z},...src,n))),
+      "Duplicate indigo plot or invalid irrigation witness.");
+    plots.add(key);serials.add(serial);
+  }
+  const ids=new Map(wild.entities.filter(e=>flAnimal(e.k)).map(e=>[e.id,e])),used=new Set();
+  for(const row of f.pairs){
+    saveOK(Array.isArray(row)&&row.length===5,"Invalid livestock pair.");
+    const [a,b,days,cycle,ready]=row;
+    saveOK(ids.has(a)&&ids.has(b)&&a<b&&ids.get(a).k===ids.get(b).k&&
+      !used.has(a)&&!used.has(b)&&saveNum(days,0,FL_BREED)&&
+      saveInt(cycle,0,4294967295)&&saveBool(ready)&&ready===(days===FL_BREED),
+      "Invalid or duplicate livestock pair.");
+    used.add(a);used.add(b);
+  }
+  return f;
+}
+function flDrawCrops(r,s,actors,cam,ox,oz,distance){
+  const range=Math.min(distance,40),now=flNow(s);
+  for(const p of s.farm.near(cam.x,cam.z,range)){
+    if(s.w.id(p.x,p.y,p.z)!==B.DIRT)continue;
+    const x=(p.x+.5)*EDGE,y=(p.y+1)*EDGE,z=(p.z+.5)*EDGE,stage=flStage(p,now);
+    if((x-cam.x)**2+(z-cam.z)**2>range*range)continue;
+    const [a,h]=FL_STAGE_BOX[stage],X=x-ox,Z=z-oz;
+    if(!visible(r.fr,X-a,y,Z-a,X+a,y+h,Z+a))continue;
+    const packet={id:"fl-crop:"+key3(p.x,p.y,p.z),bones:avMatrix(X,y,Z),
+      mesh:r.avatarDraw.mesh("fl:crop"+stage),colors:flColors("crop")};
+    packet.bounds=avWorldBounds(packet);actors.push(packet);
+  }
+}
+
+function flShipOK(s,v){
+  return !v||(!v.wreck&&!v.nvPirate&&!v.nvTower&&!v.nsMerchant&&s.fleet.ships.includes(v));
+}
+function flHerdRoom(W){
+  if(W.entities.size>=WC_MAX||W.nextId>=Number.MAX_SAFE_INTEGER-1)return false;
+  let n=0;for(const e of W.entities.values())if(flAnimal(e.k)&&++n>=FL_HERD_MAX)return false;
+  return true;
+}
+function flAnimalSpace(W,e,x,y,z,all=true){
+  // Reserve adult clearance from the outset so a juvenile can mature on
+  // the same deck. The visible model and picking box still scale with age.
+  if(!W.stand(e,x,y,z))return false;
+  const p=wcWorldPoint(e,x,y,z),[a,b,c]=p,r=WC_RADIUS[e.k],h=WC_HEIGHT[e.k];
+  for(const {p:u} of mpActors(W.w,W.s))
+    if(u.y+BODY>b+EPS&&u.y<b+h-EPS&&Math.abs(a-u.x)<r+RADIUS&&Math.abs(c-u.z)<r+RADIUS)
+      return false;
+  for(const k of all?W.entities.values():W.active){
+    if(k===e||k.k===WC_MER)continue;
+    const [A,Bb,C]=wcWorldPoint(k);
+    if(b+h>Bb+EPS&&b<Bb+WC_HEIGHT[k.k]-EPS&&
+       Math.hypot(a-A,c-C)<r+WC_RADIUS[k.k]+.04)return false;
+  }
+  return true;
+}
+function flPlaceAnimal(W,s,hit){
+  if(MP.role==="guest")return;
+  const inv=s.inv,id=inv.selected,j=FL_YOUNG.indexOf(id),i=j<0?FL_ADULT.indexOf(id):j;
+  if(i<0||!(inv.counts.get(id)>0))return;
+  const v=hit?.ship??null;
+  if(!hit||hit.ny!==1||!cubeBody(hit.id))return s.say("Aim at a clear, supported top surface.");
+  if(v&&(!flShipOK(s,v)||!v.moored))return s.say("Use a dry deck on a moored player ship.");
+  if(!flHerdRoom(W))return s.say("The world’s livestock limit has been reached.");
+  const k=FL_FIRST+i,x=(hit.x+.5)*EDGE,y=(hit.y+1)*EDGE,z=(hit.z+.5)*EDGE;
+  const test={k,ship:v,placed:true};
+  const [wx,,wz]=wcWorldPoint(test,x,y,z);
+  if(!flAnimalSpace(W,test,x,y,z))return s.say("Leave dry, clear, supported room for the animal.");
+  if(W.count(k,wx,wz,WC_RANGE,true)>=24)return s.say("Too many livestock of this kind nearby.");
+  const ages=j<0?null:inv.flYoung?.get(id);
+  if(j>=0&&ages?.length!==inv.counts.get(id))return s.say("That juvenile stack is unavailable.");
+  const e=W.make(k,0,x,y,z,true,v,null);
+  if(!e)return;
+  if(!inv.take(id)){W.remove(e);return;}
+  e.flAdultAt=j<0?0:flNow(s)+(FL_MATURE-ages[0]);
+  if(ages)flSetAges(inv,id,ages.slice(1));
+  e.yaw=e.dir=wcAngle(s.yaw-Math.PI*.5-(v?.yaw??0));
+  wcSnap(e);W.refresh();s.say(itemName(id)+" placed.");
+}
+function flTakeAnimal(W,s,e){
+  if(MP.role==="guest")return;
+  const now=flNow(s),id=flAnimalItem(e,now),age=flAge(e,now);
+  const ages=s.inv.flYoung?.get(id)||[];
+  if(flYoung(id)&&ages.length!==(s.inv.counts.get(id)||0))
+    return s.say("That juvenile stack is unavailable.");
+  if(!s.inv.add(id))return s.say("That livestock stack is full.");
+  if(flYoung(id))flSetAges(s.inv,id,ages.concat(age));
+  s.farm.unpair(e.id);W.remove(e);
+  s.say(itemName(id)+" collected. Right-click a dry surface or moored deck to place it.");
+}
+function flWalk(W,e){
+  if(e.ship&&(!flShipOK(W.s,e.ship)||!cubeBody(W.support(e)))){
+    const p=wcWorldPoint(e),yaw=wcAngle(e.yaw+e.ship.yaw);
+    e.ship=null;[e.x,e.y,e.z]=p;e.home=p.slice();e.yaw=e.dir=yaw;
+    e.mode="fall";e.timer=0;e.vy=0;wcSnap(e);
+  }
+  if(!W.stand(e,e.x,e.y,e.z)){W.fall(e);return;}
+  if(e.mode==="fall"){e.mode="idle";e.timer=.8;e.vy=0;}
+  if(e.timer<=0){
+    if(e.mode==="walk"||W.random()<.32){
+      e.mode="idle";e.timer=W.between(3.3,9);return;
+    }
+    const dx=e.home[0]-e.x,dz=e.home[2]-e.z;
+    e.dir=Math.hypot(dx,dz)>FL_ROAM*.8?
+      wcAngle(Math.atan2(dz,dx)+W.between(-.43,.43)):W.between(-Math.PI,Math.PI);
+    e.mode="walk";e.timer=W.between(1.3,3.6);
+  }
+  if(e.mode!=="walk")return;
+  const speed=FL_SPEC[e.k-FL_FIRST].speed*(flAge(e,flNow(W.s))<FL_MATURE?.73:1);
+  e.yaw=nvTurnTowards(e.yaw,e.dir,1.9*WC_DT);
+  const x=e.x+Math.cos(e.yaw)*speed*WC_DT,z=e.z+Math.sin(e.yaw)*speed*WC_DT;
+  if(Math.hypot(x-e.home[0],z-e.home[2])>FL_ROAM||!flAnimalSpace(W,e,x,e.y,z,false)){
+    e.mode="idle";e.timer=W.between(1.3,3.4);return;
+  }
+  e.x=x;e.z=z;
+}
+// Tri-state eligibility: a cold column pauses an existing pair, while
+// known loss of proximity, dry support, or access breaks it.
+function flAdultSite(W,e){
+  if(!flShipOK(W.s,e.ship))return -1;
+  const [x,,z]=wcWorldPoint(e),r=WC_RADIUS[e.k]+EDGE*.1;
+  for(const a of [-r,r])for(const b of [-r,r])
+    if(!W.w.col(voxel(x+a),voxel(z+b)))return 0;
+  return W.stand(e,e.x,e.y,e.z)?1:-1;
+}
+function flPairSite(W,a,b,ready){
+  if(!a||!b||a.k!==b.k||a.ship!==b.ship||!ready.has(a.id)||!ready.has(b.id)||
+     Math.abs(a.y-b.y)>EDGE+.01||wcDistance(wcPos(a),wcPos(b))>FL_MATE_RANGE)return -1;
+  const room=Math.min(ready.get(a.id),ready.get(b.id));
+  if(room<1)return room;
+  const grid=a.ship||W.w,o=[a.x,a.y+.24,a.z],d=[b.x-a.x,b.y-a.y,b.z-a.z],n=Math.hypot(...d);
+  if(n<EPS)return -1;
+  const hit=ray(o,d.map(k=>k/n),n,(x,y,z)=>{
+    if(grid===W.w&&!grid.col(x,z))return {unknown:true};
+    return cubeBody(grid.id(x,y,z))?{}:null;
+  });
+  return hit?(hit.unknown?0:-1):1;
+}
+function flBirth(W,a,b,now){
+  if(!flHerdRoom(W))return false;
+  const v=a.ship,k=a.k,p={k,ship:v,placed:true},grid=v||W.w;
+  const x=(a.x+b.x)*.5,z=(a.z+b.z)*.5,y=a.y;
+  const [wx,,wz]=wcWorldPoint(p,x,y,z);
+  if(W.count(k,wx,wz,WC_RANGE,true)>=24)return false;
+  for(const r of [.60,.91,1.23,1.55])for(let j=0;j<8;j++){
+    const angle=j*TAU/8+a.phase,X=x+Math.cos(angle)*r,Z=z+Math.sin(angle)*r;
+    for(const Y of y===b.y?[y]:[y,b.y]){
+      if(!flAnimalSpace(W,p,X,Y,Z))continue;
+      const d=[X-a.x,Y-a.y,Z-a.z],n=Math.hypot(...d);
+      if(n<.1||n>FL_MATE_RANGE||ray([a.x,a.y+.24,a.z],d.map(k=>k/n),n,
+        (x,y,z)=>cubeBody(grid.id(x,y,z))?{}:null))continue;
+      const e=W.make(k,0,X,Y,Z,true,v,null);
+      if(e){e.flAdultAt=now+FL_MATURE;return true;}
+      return false;
+    }
+  }
+  return false;
+}
+
+function flRegression(){
+  const check=(ok,msg)=>saveOK(ok,"Farming regression: "+msg);
+  const w=new World("farming-regression"),fluid=new Fluid(w),fleet=new Fleet(w);
+  const floor=65;
+  w.gen.structureColumn=()=>null;
+  w.gen.column=(cx,cz)=>{
+    const b=new Array(LEVELS),a=b[floor>>4]=new Uint8Array(4096);
+    a.fill(B.DIRT,(floor&15)*256,((floor&15)+1)*256);
+    return {cx,cz,b,w:new Array(LEVELS),g:new Uint16Array(256).fill(floor+1),
+      top:new Uint16Array(256),res:new Uint8Array(256),fx:new Int8Array(256),
+      fz:new Int8Array(256),ripples:new Map()};
+  };
+  const s=new Simulation(w,fluid,fleet),F=s.farm,W=s.wild;
+  s.naval.at=()=>null;w.mpActors=[s];
+  for(let z=-1;z<=2;z++)for(let x=-1;x<=2;x++)w.load(x,z);
+  Object.assign(s.p,{x:4,y:33,z:4,driver:null,rider:null});
+  const game={world:w,fluid,fleet,sim:s,settings:{viewDistance:64},resumeCurrents:new Map()};
+  const legacy=JSON.parse(encodeGame(game).text);legacy.version=22;
+  delete legacy.farming;delete legacy.commerce.flPrices;delete legacy.inventory.young;
+  check(decodeGame(JSON.stringify(legacy)).farming===null&&!saveItemOK(FL_SEED,22),"v22 migration");
+  const when=t=>{s.naval.nsCal.day=Math.floor(t);s.phase=t-Math.floor(t);};
+  const loot=Array.from({length:96},(_,x)=>flSeedLoot(w,{x,y:floor,z:-14}));
+  check(loot.includes(0)&&loot.includes(1)&&loot.includes(2)&&loot.includes(3),"buried-chest roll");
+  s.inv.add(FL_SEED,2);
+  F.plant(s,{x:0,y:floor,z:0,id:B.GRASS,ny:1});
+  check(!F.plots.size&&s.inv.counts.get(FL_SEED)===2,"planting accepted non-Loam");
+  const h={x:0,y:floor,z:0,id:B.DIRT,ny:1};
+  when(0);F.plant(s,h);
+  const getPlot=()=>F.plots.get(key3(0,floor,0));
+  check(getPlot()&&!getPlot().src,"dry planting");
+  when(2);
+  s.camera=()=>({x:HALF,y:35,z:HALF,f:[0,-1,0]});
+  check(s.target()?.crop===getPlot()&&s.edit("primary",B.DIRT)===0,"crop ray or mine-repeat guard");
+  s.edit("primary");
+  check(!F.plots.size&&s.inv.counts.get(FL_SEED)===2,"dry seed recovery");
+  delete s.camera;
+
+  w.setWet(11,floor+1,0,8);w.setWet(10,floor+1,0,3);
+  F.plant(s,h);const p=getPlot();
+  check(p&&!p.src,"out-of-range or thin water counted");
+  w.setWet(10,floor+1,0,4);F.recheck(p,flNow(s));
+  check(p.src?.[0]===10,"5-unit water source did not qualify");
+  when(3);w.setWet(10,floor+1,0,0);
+  when(6);check(flCropAge(p,flNow(s))===1,"dry interval accrued growth");
+  w.setWet(10,floor+1,0,8);F.recheck(p,flNow(s));
+  const savedCrop=decodeGame(encodeGame(game).text).farming.plots[0];
+  check(savedCrop[4]===1&&savedCrop[5][0]===10,"growth/water witness save");
+  const known=new Map(),replica=new FLFarm(s);
+  replica.applyNetwork(F.network(known,true),true);
+  check(replica.plots.size===1&&flStage(replica.plots.values().next().value,0)===1,
+    "replicated crop stage");
+  const col=w.col(0,0);w.cols.delete(key2(0,0));
+  when(9.99);check(flStage(p,flNow(s))===4,"crop matured early");
+  when(10);w.cols.set(key2(0,0),col);
+  check(flStage(p,flNow(s))===5,"five irrigated days, including streamed-out time");
+  F.harvest(s,p);
+  check(!F.plots.size&&s.inv.counts.get(FL_LEAF)>=2&&s.inv.counts.get(FL_LEAF)<=4,
+    "mature harvest");
+  replica.applyNetwork(F.network(known,false),false);
+  check(!replica.plots.size,"replicated harvest removal");
+  check(matchCraft(Array(4).fill(FL_LEAF))?.[0]===FL_CAKE&&
+    !matchCraft([FL_LEAF,FL_LEAF,FL_LEAF,0]),"indigo recipe");
+  s.inv.add(FL_LEAF,4-s.inv.counts.get(FL_LEAF)||0);
+  s.submitUi({kind:"craft",grid:Array(4).fill(FL_LEAF)});s.runUi();
+  check(s.inv.counts.get(FL_CAKE)===1,"cake craft transaction");
+
+  // A real merchant hull and reach test, without starting a voyage.
+  const merchant=nsMerchantHull(12,0,0),ref={ship:merchant,visit:1};
+  merchant.moored=true;
+  merchant.nsMerchant={visit:1,day:10,state:"berthed",prices:Array(NS_HAT_COUNT).fill(3),
+    flPrices:[3,5,7]};
+  fleet.ships.push(merchant);
+  const [mx,my,mz]=merchant.world(merchant.px,3*EDGE+3*EPS,15.5*EDGE);
+  Object.assign(s.p,{x:mx,y:my,z:mz,rider:merchant});
+  s.nsShopRef=ref;s.inv.add(B.GOLD,10);
+  check(nsShopReach(s,ref),"merchant reach");
+  nsBuy(s,{ref,item:FL_CAKE,sell:true});
+  nsBuy(s,{ref,item:FL_ADULT[1]});
+  nsBuy(s,{ref,item:FL_ADULT[1],sell:true});
+  nsBuy(s,{ref,item:FL_YOUNG[0],sell:true});
+  check(s.inv.counts.get(B.GOLD)===10&&!s.inv.counts.get(FL_CAKE)&&!s.inv.counts.get(FL_ADULT[1]),
+    "cake, livestock buyback or juvenile rejection");
+  nsBuy(s,{ref:{ship:merchant,visit:2},item:FL_ADULT[1]});
+  check(s.inv.counts.get(B.GOLD)===10,"stale visit took Gold");
+  check(flPrices(w.gen.s,2,13,[3,5,7]).every((q,i)=>q!==[3,5,7][i]),"livestock price reroll");
+  // This artificial offer isn't a saved voyage.
+  Object.assign(s.naval.nsCal,{last:null,prices:null,flPrices:null});
+  fleet.drop(merchant);
+  Object.assign(s.p,{x:4,y:33,z:4,rider:null});
+
+  const a=W.make(FL_FIRST,0,1.25,33,.25,true),b=W.make(FL_FIRST,0,2.75,33,.25,true);
+  a.flAdultAt=b.flAdultAt=0;
+  F.breed(10);
+  check(F.pairs.size===1,"eligible chicken pair");
+  when(12.99);F.breed(flNow(s),()=>0);
+  check(W.entities.size===2,"pair produced a chick early");
+  when(13);F.breed(flNow(s),()=>0);
+  const child=[...W.entities.values()].find(e=>e!==a&&e!==b);
+  check(child&&flAnimalItem(child,13)===FL_YOUNG[0]&&child.flAdultAt===16,"three-day birth");
+  const yellow=flColors("chick");
+  check(yellow[0]>.85&&yellow[1]>.65&&yellow[2]<.4&&avMesh("fl:chick").length>0&&
+    itemPixels(FL_YOUNG[0]).some((n,i)=>i%4===3&&n!==0),"yellow chick model/palette/icon");
+  when(14);W.take(s,child);
+  check(s.inv.flYoung.get(FL_YOUNG[0])[0]===1,"pickup kept juvenile age");
+  const stackPlan=flYoungTransfer(s.inv,null,FL_YOUNG[0],1,false);
+  check(stackPlan?.held.length===0&&stackPlan.stored[0]===1,"juvenile chest transfer plan");
+  const chest=[8,floor+1,8];w.setBlock(...chest,B.CHEST,true);
+  const slots=w.blockEdit(...chest).storage;
+  slots[0]={id:FL_YOUNG[0],count:1,ages:stackPlan.stored};
+  s.inv.take(FL_YOUNG[0]);flSetAges(s.inv,FL_YOUNG[0],[]);
+  let loaded=decodeGame(encodeGame(game).text);
+  check(loaded.solids.get("0,0").get(pack(...chest)).storage[0].ages[0]===1,
+    "juvenile chest save");
+  when(18);
+  const back=flYoungTransfer(s.inv,slots[0],FL_YOUNG[0],1,true);
+  s.inv.add(FL_YOUNG[0]);flSetAges(s.inv,FL_YOUNG[0],back.held);slots[0]=null;
+  const deck=new Map();
+  for(let z=0;z<4;z++)for(let x=0;x<6;x++)
+    deck.set(key3(x,0,z),{x,y:0,z,id:B.PLANK});
+  const v=new Ship(7,SEA,7,deck,6*HALF,4*HALF);
+  v.setYaw(.47);v.moored=true;fleet.ships.push(v);
+  s.inv.selected=FL_YOUNG[0];
+  flPlaceAnimal(W,s,{ship:v,x:2,y:0,z:1,ny:1,id:B.PLANK});
+  s.inv.add(FL_ADULT[2]);s.inv.selected=FL_ADULT[2];
+  flPlaceAnimal(W,s,{ship:v,x:5,y:0,z:3,ny:1,id:B.PLANK});
+  const chick=[...W.entities.values()].find(e=>e.ship===v&&e.k===FL_FIRST);
+  const pig=[...W.entities.values()].find(e=>e.ship===v&&e.k===FL_FIRST+2);
+  check(chick?.flAdultAt===20&&pig?.flAdultAt===0,"adult and juvenile deck placement");
+  const before=wcWorldPoint(chick);v.moored=false;v.x+=2;v.setYaw(1.2);
+  check(wcDistance(before,wcWorldPoint(chick))>1&&Math.abs(chick.x-1.25)<EPS,
+    "chick did not travel in hull-local coordinates");
+  loaded=decodeGame(encodeGame(game).text);
+  check(loaded.wildlife.entities.some(e=>e.id===chick.id&&e.ship===0&&e.flAdultAt===20),
+    "placed juvenile vessel save");
+  const wire=wcReadRow(wcPack(chick,"s1",false),id=>id==="s1"?v:undefined,false);
+  check(wire.ship===v&&wire.flAdultAt===20,"juvenile replica record");
+  when(19.99);check(flAnimalItem(chick,flNow(s))===FL_YOUNG[0],"chick matured early");
+  when(20);check(flAnimalItem(chick,flNow(s))===FL_ADULT[0],"carried age did not resume");
+  fleet.drop(v);W.repairShips();
+  check(chick.ship===null&&pig.ship===null,"livestock kept a deleted ship reference");
+  when(20.98);nsSetPhase(s,1.03);
+  check(Math.abs(flNow(s)-21.03)<EPS,"calendar rollover");
+}
+if(new URLSearchParams(location.search).get("farmTest")==="1"){
+  status("Running indigo and livestock regressions…");
+  setTimeout(()=>{
+    try{
+      flRegression();
+      status("PASS: indigo loot, planting, irrigation, maturation, harvest, trading, breeding, yellow chicks, deck transport and save/network records.");
+    }catch(e){console.error(e);status("FAIL: "+e.message);}
+  },0);
+  return;
 }
 
 // Run in an artificial world only when explicitly requested.
@@ -26346,8 +27377,8 @@ function coastRegression(){
       (count?ref.slots[0]?.id===B.GOLD&&ref.slots[0].count===count:
         ref.slots.every(q=>q===null)),"wrong chest contents");
   };
-  const take=(n,quantity)=>{
-    s.submitUi({kind:"chest",ref,slot:0,before:ref.slots[0],
+  const take=(n,quantity,slot=0)=>{
+    s.submitUi({kind:"chest",ref,slot,before:ref.slots[slot],
       direction:"take",quantity,n});
     s.runUi();
   };
@@ -26360,7 +27391,12 @@ function coastRegression(){
 
   open(t.count);take(1,"one");
   check(reload().counts.get(B.GOLD)===1,"Gold inventory save");
-  open(t.count-1);take(t.count-1,"stack");
+  open(t.count-1);
+  const seeds=flSeedLoot(w,t);
+  check((ref.slots[1]?.count??0)===seeds&&(!seeds||ref.slots[1].id===FL_SEED),
+    "indigo loot changed after save/restore");
+  if(seeds)take(seeds,"stack",1);
+  take(t.count-1,"stack");
   reload();open(0);
   s.edit("collect");reload();
   check(w.id(x,y,z)===B.AIR,"removed chest regenerated");
