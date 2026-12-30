@@ -10,6 +10,8 @@ A modern creative voxel sandbox where you can build and control massive pirate s
 
 Open index.html locally in a browser with WebGL 2 and click Play World. No server needed.
 
+For best visual effect, set the "View distance" to FAR or VERY FAR.
+
 # Hosted LAN Games (1 host + up to 3 guests)
 
 On the host computer, put tidelands_host.py beside the matching index.html and run: 
