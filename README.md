@@ -1,7 +1,9 @@
 # Volumetric Explorer - The Pirate Tidelands
+<img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/7cab3b3d-390d-4b4c-9b85-01e6a89f0152" />
 <img width="2048" height="1152" alt="image" src="https://github.com/user-attachments/assets/566194dc-014f-43c3-afd6-c02d6f3a03ef" />
 <img width="2048" height="1152" alt="image" src="https://github.com/user-attachments/assets/9bbccb15-ea4e-4dca-99d8-4419b6ba6178" />
 <img width="2048" height="1152" alt="image" src="https://github.com/user-attachments/assets/088304af-c83a-4459-972e-992f012e8d92" />
+<img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/e1b6b75f-2f30-407c-8e9e-ce1874b69fd7" />
 
 A modern creative voxel sandbox where you can build and control massive pirate ships and go on adventures with up to 4 players. 
 
@@ -236,9 +238,13 @@ Chicken (Domesticated, produces offspring, can buy and sell from Merchant Ships)
 
 The NPC Merchant Ship visits valid working 2x2 Dock Plank docks and sells Pirate and Merchant hats in the following colors: Harbour, Navy, Olive, Walnut, Muted rust, Slate. They also sell Hardtack, Grapes, and Grog. They only accept payment in Gold blocks.
 
-# Indigo Farming and Animal Husbandry
+# Inland Travelers
 
-Indigo Seeds can be found in buried pirate treasure chests. These seeds can be planted on irrigated Loam blocks. After 5 days, they will develop into a mature harvestable plant in stages. Harvesting produces 1–2 Indigo Seeds and 2–4 Indigo Leaf Bundles. 4 Indigo Leaf Bundles can be crafted into a Indigo Cake. Indigo Cakes can be sold to the Merchant Ship for 1 Gold per cake.
+You can encounter roughly one Inland Traveler per island. These are friendly indigenous native NPCs that can be used in social simulations. They have very good path finding and can be used as companions, villagers, or ship crew members. By talking to them, they will communicate their needs and guide you to building what they need to be happy.
+
+# Farming and Animal Husbandry
+
+Maize and Chili Pepper seeds can be found naturally growing inland. Indigo Seeds can be found in buried pirate treasure chests. These seeds can be planted on irrigated Loam blocks. After 5 days, they will develop into a mature harvestable plant in stages. Harvesting produces 1–2 Indigo Seeds and 2–4 Indigo Leaf Bundles. 4 Indigo Leaf Bundles can be crafted into a Indigo Cake. Indigo Cakes can be sold to the Merchant Ship for 1 Gold per cake. Maize and Chili Pepper can be traded with Inland Travelers to recruit them.
 
 The Merchant Ship sells 3 kinds of livestock at variable prices, Goat, Pig, and Chicken. Livestock breed in pairs when grouped together, and can be passengers on active ships like the Bobcat. Each breeding pair has a 70% chance to produce offspring over 3 in-game days. Immature offspring take 3 in-game days to grow into adult livestock.
 
