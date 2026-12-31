@@ -2,7 +2,6 @@
 <img width="2048" height="1152" alt="image" src="https://github.com/user-attachments/assets/566194dc-014f-43c3-afd6-c02d6f3a03ef" />
 <img width="2048" height="1152" alt="image" src="https://github.com/user-attachments/assets/9bbccb15-ea4e-4dca-99d8-4419b6ba6178" />
 <img width="2048" height="1152" alt="image" src="https://github.com/user-attachments/assets/088304af-c83a-4459-972e-992f012e8d92" />
-<img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/0bca6347-076c-4556-9847-a3c8a9fa245e" />
 
 A modern creative voxel sandbox where you can build and control massive pirate ships and go on adventures with up to 4 players. 
 
