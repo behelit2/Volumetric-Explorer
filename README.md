@@ -42,7 +42,7 @@ Reading the tables: One voxel is a cube 0.5 world units (u) on a side. Mass is i
 
 1. Watertight parts
 
-All eight occupy one voxel per item. They can seal a floor or wall, including below the waterline.
+All 9 occupy one voxel per item. They can seal a floor or wall, including below the waterline.
 
 ```
 Part         Mass  Float  What it does
