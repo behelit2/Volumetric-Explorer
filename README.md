@@ -62,6 +62,8 @@ Ship’s Helm  0.72  +0.28  The primary helm sets which way the ship considers f
 Clear Glass  1.06  −0.06  A see-through, solid, watertight window. It keeps water out but is slightly heavier than the lift it can supply.
 
 Red Glass    1.06  −0.06  A more strongly tinted window or decorative panel. Same collision, weight, and sealing behavior as Clear Glass.
+
+Door Block   0.56  +0.44  Values are per block. Fill a one-voxel-thick rectangle at least 2 × 2 to make a vertical door or floor hatch.
 ```
 
 2. Non-watertight fittings
@@ -92,6 +94,10 @@ Hardtack       1 x 1 x 1  -     -      Decorative food item.
 Grog           1 x 1 x 1  -     -      Decorative food item.
 
 Grapes         1 x 1 x 1  -     -      Decorative food item.
+
+Sign           1 cell     0.075 −0.075 Wall-mounted writing panel; adjacent panels can share one inscription.
+
+Mapping Table  2 × 2 × 2  0.68  −0.68  Publishes discoveries and opens the shared chart. Needs dry clearance and support under all four legs.
 ```
 
 3. Helm, sails, and deck systems
@@ -202,6 +208,10 @@ Door Block = Magnetite Ore + Plank + Plank + Plank
 
 Indigo Cake =	Indigo Leaf Bundle + Indigo Leaf Bundle + Indigo Leaf Bundle + Indigo Leaf Bundle
 
+Sign = Plank + Coal Ore
+
+Mapping Table = Plank + Plank + Maize + Indigo Cake
+
 # Wildlife / Animals (15)
 
 Bobcat (Can be captured as a pet)
@@ -240,17 +250,23 @@ The NPC Merchant Ship visits valid working 2x2 Dock Plank docks and sells Pirate
 
 # Inland Travelers
 
-You can encounter roughly one Inland Traveler per island. These are friendly indigenous native NPCs that can be used in social simulations. They have very good path finding and can be used as companions, villagers, or ship crew members. By talking to them, they will communicate their needs and guide you to building what they need to be happy.
+Look inland on islands with Cannon Towers. The game can generate one natural traveler per eligible tower region. Click a traveler to speak, choose Will you join me?, and share the requested 10–20 Maize or Chili Peppers. Recruited companions can follow you on land, swim, climb ladders, use working doors, and board a ship when they can reach a suitable deck position.
+
+To settle a companion, bring them near a free, dry, accessible bed under a roof or aboard a working player ship. Choose This is your home. Each resident needs their own bed, but they can share a working door, accessible chest, garden, and lit Campfire. Crew stay aboard their assigned ship when you go ashore. Hardtack, Grapes, or Grog placed aboard or stored in a nearby ship’s chest can replace a garden for crew. Ask How are you doing? to find out what is missing, or choose Follow Me. to release their bed assignment.
+
+An eligible adult NPC pair close together on land or aboard a working ship, with a spare usable bed, has a 70% chance to have a child after six eligible in-game days. Children stay with their families and grow into adults after six more in-game days, when they become available for conversation.
 
 # Farming and Animal Husbandry
 
-Maize and Chili Pepper seeds can be found naturally growing inland. Indigo Seeds can be found in buried pirate treasure chests. These seeds can be planted on irrigated Loam blocks. After 5 days, they will develop into a mature harvestable plant in stages. Harvesting produces 1–2 Indigo Seeds and 2–4 Indigo Leaf Bundles. 4 Indigo Leaf Bundles can be crafted into a Indigo Cake. Indigo Cakes can be sold to the Merchant Ship for 1 Gold per cake. Maize and Chili Pepper can be traded with Inland Travelers to recruit them.
+Crops: Find wild Maize and Chili Pepper inland, away from beaches and snow. Indigo Seeds are found in some buried treasure chests. Right-click the top of a Loam block to sow any of the three crops. Leave three clear voxels above the soil. Irrigation requires an at least half-full water cell within 5 u horizontally, with the cell’s water level within 1 u vertically of the soil surface.
 
-The Merchant Ship sells 3 kinds of livestock at variable prices, Goat, Pig, and Chicken. Livestock breed in pairs when grouped together, and can be passengers on active ships like the Bobcat. Each breeding pair has a 70% chance to produce offspring over 3 in-game days. Immature offspring take 3 in-game days to grow into adult livestock.
+Crops mature after five irrigated in-game days. Growth pauses without water. Left-click an immature plant to recover one seed, or harvest a ripe plant for 1–2 seeds and 2–4 units of its produce: Maize, Chili Peppers, or Indigo Leaf Bundles. Four Indigo Leaf Bundles make one Indigo Cake, which you can sell or use to craft a Mapping Table.
+
+Livestock: Place animals on dry, supported ground or a moored player ship. Two adults of the same species can pair when they are within 3 u of each other on the same land or ship and have a clear path between them. Each pair has a 70% chance of producing one offspring after three eligible in-game days, provided there is room. Chicks, kids, and piglets take three in-game days while placed to mature. Their age is preserved, but does not advance, in an inventory or chest.
 
 # Enemies
 
-While you cannot die in this game and nothing attacks your player directly, your constructed boats become targets for two types of enemies a short voyage from the initial spawn area. They will attempt to attack and sink your boats. If they manage to sink your boat, it will sink to the bottom, but all the undamaged blocks can then be recollected.
+Enemies target ships, not your character. If a ship sinks, its undamaged parts settle into the world as fixed wreckage. Once they settle, you can collect and reuse them, but you cannot pilot or relaunch the wreck as-is.
 
 Pirate Ships - Pirate ships will randomly spawn nearby in open seas. Encounters can be avoided by being near a Mermaid or by being near a dock built with "Dock Planks". If you manage to board a Pirate Ship and force their surrender, there is a 50% chance they will tell you where their Gold is, starting a treasure quest. The heading is indicated on a Compass by a yellow dot. They come in 3 varieties:
 
